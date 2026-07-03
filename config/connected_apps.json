@@ -179,21 +179,37 @@
     "name": "Solantir Terminal",
     "description": "Operator dashboard surfaces exposed to Fluxio through a capability-scoped bridge.",
     "bridge": {
-      "transport": "ipc",
-      "endpoint": "pipe://fluxio-solantir",
-      "healthcheck": "ping",
-      "event_stream": "events"
+      "transport": "workspace_bridge",
+      "endpoint": "local://solantir-terminal",
+      "healthcheck": "npm run typecheck",
+      "event_stream": "local-events",
+      "workspace_root": "Y:/projects/solantir-mindtower-fusion/Solantir",
+      "source_root": "Y:/projects/solantir-mindtower-fusion",
+      "app_subdir": "apps/terminal",
+      "nas_project_root": "Y:/projects/solantir-mindtower-fusion",
+      "verification_commands": [
+        "npm run typecheck",
+        "npm run test:data",
+        "npm run test:sidecar",
+        "npm run build"
+      ]
     },
     "auth": {
       "mode": "local_session",
-      "scopes": ["dashboard.read", "watchlist.write"]
+      "scopes": ["dashboard.read", "watchlist.write", "feeds.read", "camera.read", "briefing.read"]
     },
-    "permissions": ["task.run", "context.read", "approval.request"],
+    "permissions": ["task.run", "context.read", "approval.request", "feed.read", "delivery.receipt"],
     "tasks": [
+      {
+        "task_id": "verify-intelligence-feeds",
+        "label": "Verify intelligence feeds",
+        "description": "Run Solantir's app-native checks for RSS, live news, camera, briefing, and workspace data readiness.",
+        "requires_approval": false
+      },
       {
         "task_id": "refresh-watchlist",
         "label": "Refresh watchlist",
-        "description": "Run the app-native watchlist refresh workflow.",
+        "description": "Run the app-native watchlist refresh workflow after feed health is visible.",
         "requires_approval": true
       }
     ],
@@ -203,9 +219,32 @@
         "label": "Watchlist",
         "description": "Current analyst watchlist state.",
         "access": "read"
+      },
+      {
+        "surface_id": "intelligence-feeds",
+        "label": "Intelligence Feeds",
+        "description": "RSS, news, market, social, camera, and briefing pipeline readiness from the Solantir terminal workspace.",
+        "access": "read"
+      },
+      {
+        "surface_id": "runtime-readiness",
+        "label": "Runtime Readiness",
+        "description": "Solantir scripts, contracts, terminal package, and verification commands Fluxio can supervise.",
+        "access": "read"
       }
     ],
     "action_hooks": [
+      {
+        "hook_id": "verify-feeds",
+        "label": "Verify feeds",
+        "description": "Run Solantir's non-mutating feed and readiness checks from the NAS workspace.",
+        "mutability": "read",
+        "risk_level": "low",
+        "requires_approval": false,
+        "execution_kind": "command",
+        "execution_command": "npm run typecheck && npm run test:data && npm run test:sidecar && npm run build",
+        "health_url": "local://solantir-terminal/typecheck"
+      },
       {
         "hook_id": "ack-alert",
         "label": "Acknowledge alert",
@@ -217,7 +256,15 @@
     ],
     "ui_hints": {
       "category": "operations",
-      "requiresUserPresent": true
+      "bridgeRole": "intelligence_terminal",
+      "workspaceRoot": "Y:/projects/solantir-mindtower-fusion/Solantir",
+      "runtimeManager": "solantir-feed-and-briefing-manager",
+      "appUrl": "http://127.0.0.1:4173/",
+      "settingsUrl": "http://127.0.0.1:4173/settings.html",
+      "previewCommand": "npm run preview",
+      "requiresUserPresent": true,
+      "verificationLoop": true,
+      "primarySurfaces": ["RSS", "Live news", "Camera feeds", "Briefing studio", "Watchlists"]
     }
   }
 ]

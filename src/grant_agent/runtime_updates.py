@@ -120,3 +120,18 @@ def latest_hermes_release() -> dict[str, Any]:
         }
 
     return _cached("hermes", _builder)
+
+
+def latest_opencode_release() -> dict[str, Any]:
+    def _builder() -> dict[str, Any]:
+        try:
+            payload = _get_json("https://registry.npmjs.org/opencode-ai/latest")
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+            return {"version": "", "sourceUrl": "https://www.npmjs.com/package/opencode-ai"}
+        version = str(payload.get("version") or "").strip()
+        return {
+            "version": version,
+            "sourceUrl": "https://www.npmjs.com/package/opencode-ai",
+        }
+
+    return _cached("opencode", _builder)

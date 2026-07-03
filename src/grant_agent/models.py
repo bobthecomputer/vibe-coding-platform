@@ -125,6 +125,7 @@ class MissionVerificationPolicy:
 class MissionProof:
     summary: str = ""
     changed_files: list[str] = field(default_factory=list)
+    artifacts: list[Any] = field(default_factory=list)
     passed_checks: list[str] = field(default_factory=list)
     failed_checks: list[str] = field(default_factory=list)
     pending_approvals: list[str] = field(default_factory=list)
@@ -179,7 +180,9 @@ class MissionStateSnapshot:
     blocker_classification: dict[str, Any] = field(default_factory=dict)
     blocker_history: list[dict[str, Any]] = field(default_factory=list)
     provider_runtime_truth: dict[str, Any] = field(default_factory=dict)
+    lane_control_receipts: list[dict[str, Any]] = field(default_factory=list)
     code_execution: dict[str, Any] = field(default_factory=dict)
+    operator_value_feedback: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -193,6 +196,31 @@ class ApprovalEscalation:
     preview_message: str = ""
     last_sent_at: str | None = None
     last_error: str | None = None
+    delivery_receipts: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class DeliveryReceipt:
+    receipt_id: str
+    mission_id: str
+    channel: str
+    destination: str
+    event_kind: str
+    event_message: str
+    sent_at: str
+    status: str
+    error_message: str = ""
+    delivery_url: str = ""
+    retry_count: int = 0
+    origin_runtime: str = ""
+    origin_provider: str = ""
+    origin_model: str = ""
+    transport_provider: str = ""
+    producer: str = ""
+    mission_title: str = ""
+    source_session_id: str = ""
+    evidence_path: str = ""
+    screenshot_path: str = ""
 
 
 @dataclass
@@ -271,6 +299,12 @@ class ModelRouteConfig:
     budget_class: str = "balanced"
     fallback_policy: str = "same_provider"
     explanation: str = ""
+    task_type: str = "general_coding"
+    route_intent: str = ""
+    fit_score: int = 0
+    outcome_sample_count: int = 0
+    outcome_success_rate: int = 0
+    outcome_trend: str = ""
 
 
 @dataclass
@@ -345,6 +379,7 @@ class DelegatedSessionSnapshot:
     delegated_id: str
     runtime_id: str
     status: str
+    mission_id: str = ""
     detail: str = ""
     last_event: str = ""
     last_event_kind: str = ""
@@ -378,6 +413,7 @@ class DelegatedSessionSnapshot:
     handoff_count: int = 0
     handoff_reason: str = ""
     source_delegated_id: str = ""
+    changed_files: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -385,6 +421,7 @@ class DelegatedRuntimeSession:
     delegated_id: str
     runtime_id: str
     launch_command: str
+    mission_id: str = ""
     status: str = "queued"
     detail: str = ""
     created_at: str = field(default_factory=utc_now_iso)
@@ -423,6 +460,7 @@ class DelegatedRuntimeSession:
     handoff_count: int = 0
     handoff_reason: str = ""
     source_delegated_id: str = ""
+    changed_files: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -471,6 +509,12 @@ class RoutingDecision:
     model: str
     reason: str
     budget_class: str
+    task_type: str = "general_coding"
+    route_intent: str = ""
+    fit_score: int = 0
+    outcome_sample_count: int = 0
+    outcome_success_rate: int = 0
+    outcome_trend: str = ""
     timestamp: str = field(default_factory=utc_now_iso)
 
 
@@ -501,6 +545,10 @@ class AppActionHook:
     mutability: str = "read"
     risk_level: str = "low"
     requires_approval: bool = False
+    execution_kind: str = ""
+    execution_command: str = ""
+    health_url: str = ""
+    app_url: str = ""
 
 
 @dataclass
@@ -557,6 +605,7 @@ class ConnectedAppSession:
     source_kind: str = "connected_app"
     app_root: str = ""
     context_preview: list[dict[str, Any]] = field(default_factory=list)
+    action_hooks: list[dict[str, Any]] = field(default_factory=list)
     task_history: list[dict[str, Any]] = field(default_factory=list)
     latest_task_result: dict[str, Any] = field(default_factory=dict)
     approval_callback: dict[str, Any] = field(default_factory=dict)
@@ -761,6 +810,7 @@ class Mission:
     plan_revisions: list[PlanRevision] = field(default_factory=list)
     derived_tasks: list[DerivedTask] = field(default_factory=list)
     improvement_queue: list[ImprovementQueueItem] = field(default_factory=list)
+    planned_file_scope: list[str] = field(default_factory=list)
     skill_usage: list[SkillUsageRecord] = field(default_factory=list)
     learned_skill_events: list[dict[str, Any]] = field(default_factory=list)
     action_history: list[ActionExecutionRecord] = field(default_factory=list)

@@ -14,6 +14,7 @@ from grant_agent.fluxio_harness import (
     recommended_model_routes,
     resolve_efficiency_autotune_policy,
 )
+from grant_agent.models import ModelRouteConfig
 from grant_agent.session_store import SessionStore
 from grant_agent.skill_library import SkillLibrary
 from grant_agent.skills import SkillRegistry
@@ -48,6 +49,46 @@ class FluxioHarnessTests(unittest.TestCase):
             session_store=SessionStore(root / ".agent_runs"),
             verification_runner=VerificationRunner(),
             skill_library=SkillLibrary(root=root, registry=SkillRegistry(config_dir / "skills.json")),
+        )
+
+    def test_skill_library_ignores_empty_control_json_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            config_dir = root / "config"
+            config_dir.mkdir(parents=True, exist_ok=True)
+            (config_dir / "skills.json").write_text("[]", encoding="utf-8")
+            control_dir = root / ".agent_control"
+            control_dir.mkdir()
+            (control_dir / "learned_skills.json").write_text("", encoding="utf-8")
+
+            library = SkillLibrary(root=root, registry=SkillRegistry(config_dir / "skills.json"))
+
+            self.assertEqual(library.learned_skills, [])
+
+    def test_openai_codex_provider_does_not_force_repeated_handoff(self) -> None:
+        session = type(
+            "Session",
+            (),
+            {
+                "target_phase": "execute",
+                "target_provider": "openai-codex",
+                "target_model": "gpt-5.4-mini",
+                "target_effort": "medium",
+            },
+        )()
+        desired = ModelRouteConfig(
+            role="executor",
+            provider="openai",
+            model="gpt-5.4-mini",
+            effort="medium",
+        )
+
+        self.assertFalse(
+            FluxioHarness._delegated_route_mismatch(
+                session,
+                desired_phase="execute",
+                desired_route=desired,
+            )
         )
 
     def test_harness_runs_and_promotes_learned_skills(self) -> None:

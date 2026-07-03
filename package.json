@@ -9,6 +9,15 @@
     "web:backend": "python scripts/run_web_backend.py",
     "web:serve": "npm run frontend:build && python scripts/run_web_backend.py",
     "nas:setup": "python scripts/nas_setup.py",
+    "verify:browser": "node scripts/control_route_smoke.mjs",
+    "verify:control": "python scripts/verify_control_workspace.py",
+    "verify:authenticated-live-agent": "python scripts/verify_authenticated_live_agent.py",
+    "verify:real-agent-conversation": "python scripts/verify_real_agent_conversation_proof.py",
+    "verify:real-agent-conversation:opencode": "python scripts/verify_real_agent_conversation_proof.py --runtime opencode --fresh-runtime",
+    "verify:real-agent-conversation:all-bags": "python scripts/verify_real_agent_conversation_proof.py --runtime auto --fresh-runtime --with-browser --require-all-bags",
+    "verify:solantir-preview": "python scripts/verify_solantir_preview.py",
+    "verify:workbench-bridge": "python scripts/verify_workbench_program_bridge.py --with-browser --run-runtime-flow",
+    "import:real-agent-proof": "python scripts/import_real_agent_proof_bundle.py",
     "verify:desktop": "python -m pytest tests -q && npm run frontend:build && npm run tauri build -- --debug",
     "dev": "tauri dev",
     "dev:live": "powershell -NoProfile -Command \"Get-Process vibe-coding-platform,cargo -ErrorAction SilentlyContinue | Stop-Process -Force\"; tauri dev",
@@ -17,6 +26,17 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build"
   },
+  "files": [
+    "scripts/verify_authenticated_live_agent.py",
+    "scripts/verify_real_agent_conversation_proof.py",
+    "scripts/import_real_agent_proof_bundle.py",
+    "scripts/verify_solantir_preview.py",
+    "scripts/verify_workbench_program_bridge.py",
+    "scripts/run_web_backend.py",
+    "src",
+    "web/dist",
+    "src-tauri"
+  ],
   "dependencies": {
     "@base-ui/react": "^1.2.0",
     "@phosphor-icons/react": "^2.1.10",

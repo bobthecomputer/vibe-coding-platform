@@ -57,13 +57,25 @@ def unpack_node(tarball: Path, runtime_root: Path) -> Path:
         root_names = {member.name.split("/", 1)[0] for member in members if member.name}
         if len(root_names) != 1:
             raise SystemExit("Unexpected Node.js tarball layout.")
+        node_root = runtime_root / next(iter(root_names))
+        current_link = runtime_root / "node-current"
+        if (node_root / "bin" / "node").exists():
+            if current_link.exists() or current_link.is_symlink():
+                if current_link.is_symlink() or current_link.is_file():
+                    current_link.unlink()
+                else:
+                    shutil.rmtree(current_link)
+            try:
+                current_link.symlink_to(node_root.name, target_is_directory=True)
+            except OSError:
+                shutil.copytree(node_root, current_link)
+            return current_link
         runtime_root_resolved = runtime_root.resolve()
         for member in members:
             target = (runtime_root / member.name).resolve()
             if not str(target).startswith(str(runtime_root_resolved)):
                 raise SystemExit("Unsafe path found in Node.js tarball.")
         archive.extractall(runtime_root)
-    node_root = runtime_root / next(iter(root_names))
     current_link = runtime_root / "node-current"
     if current_link.exists() or current_link.is_symlink():
         if current_link.is_symlink() or current_link.is_file():

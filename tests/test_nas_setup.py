@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import tarfile
+import tempfile
 import unittest
 from unittest import mock
 
@@ -78,6 +80,7 @@ class NasSetupTests(unittest.TestCase):
             entries = nas_runtime_doctor.runtime_path_entries([])
 
         self.assertIn(str(runtime_bin.resolve()), entries)
+        self.assertIn(str((ROOT.parent.parent / "runtime" / "bin").resolve()), entries)
 
     def test_runtime_installer_maps_linux_arch_and_node_url(self) -> None:
         self.assertEqual(install_nas_runtime_stack.node_platform_arch("x86_64"), "x64")
@@ -86,6 +89,25 @@ class NasSetupTests(unittest.TestCase):
             install_nas_runtime_stack.node_dist_url("22.22.0", "x64"),
             "https://nodejs.org/dist/v22.22.0/node-v22.22.0-linux-x64.tar.xz",
         )
+
+    def test_runtime_installer_reuses_existing_node_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            runtime_root = root / "runtime"
+            node_root = runtime_root / "node-v22.22.0-linux-x64"
+            node_bin = node_root / "bin"
+            node_bin.mkdir(parents=True)
+            (node_bin / "node").write_text("node", encoding="utf-8")
+            tarball = root / "node.tar.xz"
+            with tarfile.open(tarball, "w:xz") as archive:
+                payload = root / "payload.txt"
+                payload.write_text("payload", encoding="utf-8")
+                archive.add(payload, "node-v22.22.0-linux-x64/README.md")
+
+            current = install_nas_runtime_stack.unpack_node(tarball, runtime_root)
+
+            self.assertEqual(current, runtime_root / "node-current")
+            self.assertTrue((current / "bin" / "node").exists())
 
 
 if __name__ == "__main__":

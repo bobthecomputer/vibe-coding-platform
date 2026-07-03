@@ -14,6 +14,7 @@ from .mission_control import (
     _build_git_actions,
     _inspect_workspace_git,
     _profile_parameter_snapshot,
+    workspace_inspection_path,
 )
 from .app_capability_standard import build_connected_apps_snapshot
 from .models import (
@@ -208,7 +209,7 @@ def _resolve_action_spec(
         workspace = store.get_workspace(workspace_id)
         if workspace is None:
             raise ValueError(f"Unknown workspace id: {workspace_id}")
-        actions = _build_validation_actions(Path(workspace.root_path))
+        actions = _build_validation_actions(workspace_inspection_path(workspace))
         action = next((item for item in actions if item.get("actionId") == action_id), None)
         if action is None:
             raise ValueError(f"Unknown validation action id: {action_id}")
@@ -219,9 +220,10 @@ def _resolve_action_spec(
     if workspace is None:
         raise ValueError(f"Unknown workspace id: {workspace_id}")
     profiles = ProfileRegistry(root / "config" / "profiles.json")
-    profile = profiles.resolve(workspace.user_profile, Path(workspace.root_path))
+    inspection_root = workspace_inspection_path(workspace)
+    profile = profiles.resolve(workspace.user_profile, inspection_root)
     profile_parameters = _profile_parameter_snapshot(workspace.user_profile, profile)
-    git_snapshot = _inspect_workspace_git(Path(workspace.root_path))
+    git_snapshot = _inspect_workspace_git(inspection_root)
     actions = _build_git_actions(git_snapshot, profile_parameters)
     action = next((item for item in actions if item.get("actionId") == action_id), None)
     if action is None:
@@ -495,7 +497,7 @@ def _run_action(
         record.executed_at = utc_now_iso()
         return record
 
-    execution_root = Path(workspace.root_path).resolve() if workspace is not None else root
+    execution_root = workspace_inspection_path(workspace) if workspace is not None else root
     timeout_seconds = _timeout_for_action(spec)
     batch_commands = list(spec.get("batchCommands", []))
     command = str(spec.get("command", "")).strip()
@@ -904,7 +906,7 @@ def _build_proposal(
         reason=str(spec.get("detail") or spec.get("description") or ""),
         status="proposed",
         event_id=f"evt_{uuid.uuid4().hex[:10]}",
-        target_path=str(Path(workspace.root_path).resolve() if workspace is not None else root),
+        target_path=str(workspace_inspection_path(workspace) if workspace is not None else root),
         target_scope="workspace" if workspace is not None else "setup",
         mutability_class=mutability_class,
         policy_decision="requires_approval" if spec.get("requiresApproval") else "auto_run",

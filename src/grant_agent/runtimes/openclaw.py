@@ -3,10 +3,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import re
-import shlex
+import shutil
 from pathlib import Path
 
 from ..models import Mission, RuntimeCapability, RuntimeInstallStatus, WorkspaceProfile
@@ -16,17 +15,33 @@ from ..runtime_updates import (
     latest_openclaw_release,
     normalize_openclaw_version,
 )
-from .base import AgentRuntimeAdapter, mission_phase_route, shell_join
+from .base import (
+    AgentRuntimeAdapter,
+    build_mission_resume_objective,
+    mission_phase_route,
+    _direct_runtime_command,
+    runtime_bin_candidates,
+    runtime_lookup_path,
+    runtime_subprocess_env,
+    shell_join,
+    shell_with_runtime_path,
+)
 
 OPENCLAW_PROVIDER_MAP = {
     "openai": "openai-codex",
     "openai-codex": "openai-codex",
     "openrouter": "openrouter",
+    "opencon": "openrouter",
+    "opencon-pro": "openrouter",
+    "openconpro": "openrouter",
     "anthropic": "anthropic",
     "gemini": "gemini",
     "minimax": "minimax",
     "minimax-portal": "minimax-portal",
     "minimax-cn": "minimax",
+    "opencode": "opencode",
+    "opencode-go": "opencode-go",
+    "opencodego": "opencode-go",
     "huggingface": "huggingface",
     "zai": "zai",
     "kimi-coding": "kimi-coding",
@@ -34,6 +49,26 @@ OPENCLAW_PROVIDER_MAP = {
     "xiaomi": "xiaomi",
     "arcee": "arcee",
 }
+
+OPENROUTER_NESTED_MODEL_PREFIXES = (
+    "z-ai/",
+    "deepseek/",
+    "qwen/",
+    "google/",
+    "anthropic/",
+    "meta-llama/",
+    "moonshotai/",
+)
+
+
+def _runtime_which(command_name: str, workspace_root: Path) -> str | None:
+    candidates = runtime_bin_candidates(workspace_root)
+    direct = _direct_runtime_command(command_name, candidates)
+    if direct:
+        return direct
+    if candidates:
+        return shutil.which(command_name, path=runtime_lookup_path(workspace_root))
+    return shutil.which(command_name)
 
 
 def read_openclaw_package_version(command: str | None) -> str | None:
@@ -76,6 +111,18 @@ class OpenClawRuntimeAdapter(AgentRuntimeAdapter):
                 detail="Bundled, managed, and workspace skills are supported.",
             ),
             RuntimeCapability(
+                key="provider_usage_quota",
+                label="Provider usage and quota",
+                available=True,
+                detail="OpenClaw can report provider usage when auth endpoints expose it through status commands.",
+            ),
+            RuntimeCapability(
+                key="opencode_go_provider",
+                label="OpenCodeGo provider",
+                available=True,
+                detail="OpenClaw routes opencode-go models when OPENCODE_API_KEY or OpenClaw provider auth is configured.",
+            ),
+            RuntimeCapability(
                 key="multi_channel",
                 label="Multi-channel routing",
                 available=True,
@@ -84,7 +131,7 @@ class OpenClawRuntimeAdapter(AgentRuntimeAdapter):
         ]
 
     def detect(self, workspace_root: Path) -> RuntimeInstallStatus:
-        command = shutil.which("openclaw")
+        command = _runtime_which("openclaw", workspace_root)
         version = read_openclaw_package_version(command)
         issues: list[str] = []
         if command and not version:
@@ -94,8 +141,11 @@ class OpenClawRuntimeAdapter(AgentRuntimeAdapter):
                     cwd=str(workspace_root),
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=8,
                     check=False,
+                    env=runtime_subprocess_env(workspace_root),
                     **hidden_windows_subprocess_kwargs(),
                 )
                 version = normalize_openclaw_version(
@@ -103,7 +153,7 @@ class OpenClawRuntimeAdapter(AgentRuntimeAdapter):
                 )
             except Exception as exc:  # pragma: no cover - defensive
                 issues.append(f"Unable to read OpenClaw version: {exc}")
-        else:
+        elif not command:
             issues.append("OpenClaw CLI was not found on PATH.")
 
         latest_release = latest_openclaw_release()
@@ -199,7 +249,7 @@ class OpenClawRuntimeAdapter(AgentRuntimeAdapter):
         return {
             "launch_command": self._mission_launch_command(
                 mission.mission_id,
-                f"Resume mission {mission.mission_id}: {mission.objective}",
+                build_mission_resume_objective(mission),
                 workspace.root_path,
                 route_contract=route_contract,
             ),
@@ -223,12 +273,14 @@ class OpenClawRuntimeAdapter(AgentRuntimeAdapter):
         *,
         route_contract: dict[str, str] | None = None,
     ) -> str:
+        workspace_path = Path(workspace_root)
+        openclaw_command = _runtime_which("openclaw", workspace_path) or "openclaw"
         session_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"fluxio_{mission_id}") or "fluxio"
         route_contract = route_contract or {}
         thinking = self._thinking_level(route_contract.get("effort", ""))
         model_id = self._canonical_model_id(route_contract)
         run_args = [
-            "openclaw",
+            openclaw_command,
             "agent",
             "--session-id",
             session_id,
@@ -246,7 +298,7 @@ class OpenClawRuntimeAdapter(AgentRuntimeAdapter):
         agent_id = self._agent_id(mission_id, model_id)
         run_args[2:2] = ["--agent", agent_id]
         add_args = [
-            "openclaw",
+            openclaw_command,
             "agents",
             "add",
             agent_id,
@@ -258,7 +310,7 @@ class OpenClawRuntimeAdapter(AgentRuntimeAdapter):
             "--json",
         ]
         set_args = [
-            "openclaw",
+            openclaw_command,
             "models",
             "--agent",
             agent_id,
@@ -269,33 +321,66 @@ class OpenClawRuntimeAdapter(AgentRuntimeAdapter):
         set_cmd = shell_join(set_args)
         run_cmd = shell_join(run_args)
         if os.name == "nt":
-            return f"({add_cmd} >nul 2>nul || {set_cmd} >nul 2>nul) && {run_cmd}"
-        return f"({add_cmd} >/dev/null 2>&1 || {set_cmd} >/dev/null 2>&1) && {run_cmd}"
+            return shell_join(
+                [
+                    "cmd",
+                    "/d",
+                    "/s",
+                    "/c",
+                    f"({add_cmd} >nul 2>nul || {set_cmd} >nul 2>nul) && {run_cmd}",
+                ]
+            )
+        else:
+            command = f"({add_cmd} >/dev/null 2>&1 || {set_cmd} >/dev/null 2>&1) && {run_cmd}"
+            return shell_join(["sh", "-lc", shell_with_runtime_path(command, workspace_path)])
 
     def _route_contract(self, mission: Mission) -> dict[str, str]:
         route = mission_phase_route(mission)
         provider = self._normalize_provider(route.get("provider", ""))
-        model = str(route.get("model", "")).strip()
+        model = self._normalize_model(provider, route.get("model", ""))
         return {
             "phase": str(route.get("phase", "")).strip().lower(),
             "role": str(route.get("role", "")).strip().lower(),
             "provider": provider,
             "model": model,
-            "canonical_model_id": (
-                f"{provider}/{model}" if provider and model and "/" not in model else model
-            ),
+            "canonical_model_id": self._normalize_model_id(provider, model),
             "effort": str(route.get("effort", "")).strip().lower(),
         }
 
     def _normalize_provider(self, provider: str) -> str:
         return OPENCLAW_PROVIDER_MAP.get(str(provider or "").strip().lower(), "")
 
+    def _normalize_model(self, provider: str, model: object) -> str:
+        value = str(model or "").strip()
+        normalized = value.lower()
+        if provider == "openrouter":
+            if normalized in {"glm-5.2", "glm5.2", "glm_5.2"}:
+                return "z-ai/glm-5.2"
+            if normalized in {"glm-5", "glm5", "glm_5"}:
+                return "z-ai/glm-5"
+            if normalized.startswith("openrouter/"):
+                return value.split("/", 1)[1]
+        return value
+
+    def _normalize_model_id(self, provider: str, model: str) -> str:
+        value = str(model or "").strip()
+        if not value:
+            return ""
+        if provider and value.startswith(f"{provider}/"):
+            return value
+        if provider == "openrouter" and value.startswith(OPENROUTER_NESTED_MODEL_PREFIXES):
+            return f"openrouter/{value}"
+        if "/" in value:
+            return value
+        return f"{provider}/{value}" if provider else value
+
     def _canonical_model_id(self, route_contract: dict[str, str]) -> str:
-        model = str(route_contract.get("model", "")).strip()
-        if "/" in model:
-            return model
+        canonical = str(route_contract.get("canonical_model_id") or "").strip()
+        if canonical:
+            return canonical
         provider = str(route_contract.get("provider", "")).strip()
-        return f"{provider}/{model}" if provider and model else model
+        model = self._normalize_model(provider, route_contract.get("model", ""))
+        return self._normalize_model_id(provider, model)
 
     def _thinking_level(self, effort: str) -> str:
         normalized = str(effort or "").strip().lower()

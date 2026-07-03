@@ -9,12 +9,25 @@ from pathlib import Path
 from ..models import Mission, RuntimeCapability, RuntimeInstallStatus, WorkspaceProfile
 from ..subprocess_utils import hidden_windows_subprocess_kwargs
 from ..runtime_updates import compare_version_tokens, latest_hermes_release, normalize_hermes_version
-from .base import AgentRuntimeAdapter, mission_phase_route, shell_join
+from .base import (
+    AgentRuntimeAdapter,
+    build_mission_resume_objective,
+    mission_phase_route,
+    _direct_runtime_command,
+    runtime_bin_candidates,
+    runtime_lookup_path,
+    runtime_subprocess_env,
+    shell_join,
+    shell_with_runtime_path,
+)
 
 HERMES_PROVIDER_MAP = {
     "openai": "openai-codex",
     "openai-codex": "openai-codex",
     "openrouter": "openrouter",
+    "opencon": "openrouter",
+    "opencon-pro": "openrouter",
+    "openconpro": "openrouter",
     "nous": "nous",
     "copilot-acp": "copilot-acp",
     "copilot": "copilot",
@@ -25,11 +38,25 @@ HERMES_PROVIDER_MAP = {
     "kimi-coding": "kimi-coding",
     "kimi-coding-cn": "kimi-coding-cn",
     "minimax": "minimax",
+    "minimax-oauth": "minimax-oauth",
     "minimax-cn": "minimax-cn",
+    "opencode": "opencode",
+    "opencode-go": "opencode-go",
+    "opencodego": "opencode-go",
     "kilocode": "kilocode",
     "xiaomi": "xiaomi",
     "arcee": "arcee",
 }
+
+
+def _runtime_which(command_name: str, workspace_root: Path) -> str | None:
+    candidates = runtime_bin_candidates(workspace_root)
+    direct = _direct_runtime_command(command_name, candidates)
+    if direct:
+        return direct
+    if candidates:
+        return shutil.which(command_name, path=runtime_lookup_path(workspace_root))
+    return shutil.which(command_name)
 
 
 class HermesRuntimeAdapter(AgentRuntimeAdapter):
@@ -51,6 +78,12 @@ class HermesRuntimeAdapter(AgentRuntimeAdapter):
                 detail="Hermes learns and recalls skills across sessions.",
             ),
             RuntimeCapability(
+                key="code_mod_skills",
+                label="Code-mod skills",
+                available=True,
+                detail="Hermes can route coding work through bundled SKILL.md procedures such as simplify-code, test-driven-development, codex, and opencode when present.",
+            ),
+            RuntimeCapability(
                 key="delegation",
                 label="Delegation",
                 available=True,
@@ -59,7 +92,7 @@ class HermesRuntimeAdapter(AgentRuntimeAdapter):
         ]
 
     def detect(self, workspace_root: Path) -> RuntimeInstallStatus:
-        command = shutil.which("hermes")
+        command = _runtime_which("hermes", workspace_root)
         version_output = None
         detected_in_wsl = False
         issues: list[str] = []
@@ -70,8 +103,11 @@ class HermesRuntimeAdapter(AgentRuntimeAdapter):
                     cwd=str(workspace_root),
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=8,
                     check=False,
+                    env=runtime_subprocess_env(workspace_root),
                     **hidden_windows_subprocess_kwargs(),
                 )
                 version_output = (completed.stdout or completed.stderr).strip() or None
@@ -153,14 +189,19 @@ class HermesRuntimeAdapter(AgentRuntimeAdapter):
         return status
 
     def update(self, workspace_root: Path) -> dict[str, str]:
-        if shutil.which("hermes"):
+        command = _runtime_which("hermes", workspace_root)
+        if command:
+            managed_upgrade = self._managed_package_upgrade_snippet(command, workspace_root)
+            update_command = "hermes update"
+            if managed_upgrade:
+                update_command = f"{update_command}; {managed_upgrade}"
             return {
-                "command": "hermes update",
+                "command": shell_with_runtime_path(update_command, workspace_root),
                 "follow_up": "hermes --version",
             }
         if self._wsl_hermes_available():
             return {
-                "command": 'wsl bash -lc "hermes update"',
+                "command": 'wsl bash -lc "hermes update; if hermes --version 2>&1 | grep -qi \'update available\'; then command -v uv >/dev/null 2>&1 && uv pip install --upgrade hermes-agent; fi; hermes --version"',
                 "follow_up": 'wsl bash -lc "hermes --version"',
             }
         return {
@@ -168,12 +209,60 @@ class HermesRuntimeAdapter(AgentRuntimeAdapter):
             "follow_up": "hermes --version",
         }
 
+    def _managed_package_upgrade_snippet(self, command: str, workspace_root: Path) -> str:
+        if os.name == "nt":
+            return ""
+        python_path = self._managed_venv_python(command, workspace_root)
+        if python_path is None:
+            return ""
+        return self._package_upgrade_snippet(python_path)
+
+    @staticmethod
+    def _package_upgrade_snippet(python_path: Path) -> str:
+        quoted_python = shlex.quote(str(python_path))
+        return (
+            'HERMES_VERSION_OUTPUT="$(hermes --version 2>&1 || true)"; '
+            'printf "%s\\n" "$HERMES_VERSION_OUTPUT"; '
+            'if printf "%s\\n" "$HERMES_VERSION_OUTPUT" | grep -qi "update available"; then '
+            'UV_CMD="$(command -v uv || true)"; '
+            'if [ -n "$UV_CMD" ]; then '
+            f'"$UV_CMD" pip install --python {quoted_python} --upgrade hermes-agent; '
+            'else echo "Hermes package upgrade skipped: uv not found" >&2; '
+            "fi; "
+            "fi; "
+            "hermes --version"
+        )
+
+    def _managed_venv_python(self, command: str, workspace_root: Path) -> Path | None:
+        if command.startswith("wsl:"):
+            return None
+        command_path = Path(command).expanduser()
+        roots: list[Path] = []
+        if command_path.is_absolute():
+            roots.append(command_path.parent.parent)
+        roots.extend(runtime_bin.parent for runtime_bin in runtime_bin_candidates(workspace_root))
+        seen: set[str] = set()
+        for root in roots:
+            key = str(root)
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates = [
+                root / "hermes-agent" / "venv" / "bin" / "python",
+                root / "hermes-agent" / "venv" / "Scripts" / "python.exe",
+            ]
+            for candidate in candidates:
+                if candidate.exists():
+                    return candidate
+        return None
+
     def start_mission(
         self, mission: Mission, workspace: WorkspaceProfile
     ) -> dict[str, object]:
         route_contract = self._route_contract(mission)
         launch_command = self._mission_launch_command(
             mission.objective,
+            workspace_root=workspace.root_path,
             route_contract=route_contract,
         )
         return {
@@ -203,11 +292,12 @@ class HermesRuntimeAdapter(AgentRuntimeAdapter):
     def resume_mission(
         self, mission: Mission, workspace: WorkspaceProfile
     ) -> dict[str, object]:
-        objective = f"Resume mission {mission.mission_id}: {mission.objective}"
+        objective = build_mission_resume_objective(mission)
         route_contract = self._route_contract(mission)
         return {
             "launch_command": self._mission_launch_command(
                 objective,
+                workspace_root=workspace.root_path,
                 route_contract=route_contract,
             ),
             "workspace": workspace.root_path,
@@ -226,19 +316,23 @@ class HermesRuntimeAdapter(AgentRuntimeAdapter):
         self,
         objective: str,
         *,
+        workspace_root: str = ".",
         route_contract: dict[str, str] | None = None,
     ) -> str:
         route_contract = route_contract or {}
         provider = self._normalize_provider(route_contract.get("provider", ""))
-        model = str(route_contract.get("model", "")).strip()
-        native_args = ["hermes", "chat", "-q", objective, "-Q"]
+        model = self._normalize_model(provider, route_contract.get("model", ""))
+        native_args = ["hermes", "chat", "-q", objective, "-Q", "--accept-hooks"]
         if model:
             native_args.extend(["--model", model])
         if provider:
             native_args.extend(["--provider", provider])
+        root = Path(workspace_root)
+        hermes_command = _runtime_which("hermes", root)
+        if hermes_command:
+            native_args[0] = hermes_command
+            return shell_join(native_args)
         hermes_chat_cmd = shell_join(native_args)
-        if shutil.which("hermes"):
-            return hermes_chat_cmd
         if self._wsl_hermes_available():
             return f"wsl bash -lc {shlex.quote(hermes_chat_cmd)}"
         return hermes_chat_cmd
@@ -249,12 +343,61 @@ class HermesRuntimeAdapter(AgentRuntimeAdapter):
             "phase": str(route.get("phase", "")).strip().lower(),
             "role": str(route.get("role", "")).strip().lower(),
             "provider": self._normalize_provider(route.get("provider", "")),
-            "model": str(route.get("model", "")).strip(),
+            "model": self._normalize_model(
+                self._normalize_provider(route.get("provider", "")),
+                route.get("model", ""),
+            ),
             "effort": str(route.get("effort", "")).strip().lower(),
         }
 
     def _normalize_provider(self, provider: str) -> str:
         return HERMES_PROVIDER_MAP.get(str(provider or "").strip().lower(), "")
+
+    def _normalize_model(self, provider: str, model: object) -> str:
+        value = str(model or "").strip()
+        if provider == "opencode-go" and value.lower().startswith(("opencode-go/", "opencodego/", "opencode/")):
+            value = value.split("/", 1)[1]
+        if provider == "opencode-go":
+            opencode_go_aliases = {
+                "glm-5.2": "openrouter/z-ai/glm-5.2",
+                "glm5.2": "openrouter/z-ai/glm-5.2",
+                "glm_5.2": "openrouter/z-ai/glm-5.2",
+                "glm-5": "openrouter/z-ai/glm-5",
+                "glm5": "openrouter/z-ai/glm-5",
+                "glm_5": "openrouter/z-ai/glm-5",
+                "kimi-k2.5": "openrouter/moonshotai/kimi-k2.5",
+                "kimi-k2": "openrouter/moonshotai/kimi-k2",
+                "minimax-m2.5": "minimax-coding-plan/MiniMax-M2.5",
+            }
+            return opencode_go_aliases.get(value.lower(), value)
+        if provider == "openrouter":
+            normalized = value.lower()
+            if normalized in {"glm-5.2", "glm5.2", "glm_5.2", "openrouter/z-ai/glm-5.2"}:
+                return "z-ai/glm-5.2"
+            if normalized.startswith("openrouter/"):
+                return value.split("/", 1)[1]
+        if provider == "openai-codex":
+            normalized = value.lower()
+            if normalized in {"gpt-5.5-codex", "gpt-5.5-codex-high"}:
+                return "gpt-5.5"
+            if normalized in {"gpt-5.3-codex", "gpt-5.3"}:
+                return "gpt-5.3-codex-spark"
+        if provider in {"minimax", "minimax-oauth", "minimax-cn"}:
+            normalized = value.lower()
+            if normalized in {"minimax-m3", "minimax/minimax-m3"}:
+                return "MiniMax-M3"
+            if normalized in {
+                "minimax-m2.7",
+                "minimax-m2.7-highspeed",
+                "minimax/minimax-m2.7",
+                "minimax/minimax-m2.7-highspeed",
+            }:
+                return "MiniMax-M3"
+            if normalized in {"minimax-m2.5", "minimax/minimax-m2.5"}:
+                return "MiniMax-M2.5"
+            if normalized in {"minimax-m2.5-free", "minimax/minimax-m2.5-free"}:
+                return "MiniMax-M2.5-free"
+        return value
 
     def _route_summary(self, route_contract: dict[str, str]) -> str:
         model = str(route_contract.get("model", "")).strip()
@@ -283,6 +426,8 @@ class HermesRuntimeAdapter(AgentRuntimeAdapter):
                 [wsl, "bash", "-lc", "command -v hermes >/dev/null 2>&1"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=8,
                 check=False,
                 **hidden_windows_subprocess_kwargs(),
@@ -307,6 +452,8 @@ class HermesRuntimeAdapter(AgentRuntimeAdapter):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=10,
                 check=False,
                 **hidden_windows_subprocess_kwargs(),

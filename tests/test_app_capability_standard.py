@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
 from grant_agent.app_capability_standard import build_connected_apps_snapshot
+from grant_agent.models import utc_now_iso
 
 
 class AppCapabilityStandardTests(unittest.TestCase):
@@ -135,25 +136,28 @@ class AppCapabilityStandardTests(unittest.TestCase):
                             "name": "Solantir Terminal",
                             "description": "Follow-on bridge",
                             "bridge": {
-                                "transport": "ipc",
-                                "endpoint": "pipe://fluxio-solantir",
-                                "healthcheck": "ping",
-                                "event_stream": "events",
+                                "transport": "workspace_bridge",
+                                "endpoint": "local://solantir-terminal",
+                                "healthcheck": "npm run typecheck",
+                                "event_stream": "local-events",
+                                "workspace_root": str(workspace_root.parent / "Solantir"),
+                                "app_subdir": "apps/terminal",
+                                "verification_commands": ["npm run typecheck", "npm run test:data"],
                             },
                             "auth": {"mode": "local_session", "scopes": ["watchlist.write"]},
-                            "permissions": ["task.run", "context.read", "approval.request"],
+                            "permissions": ["task.run", "context.read", "approval.request", "feed.read", "delivery.receipt"],
                             "tasks": [
                                 {
-                                    "task_id": "refresh-watchlist",
-                                    "label": "Refresh watchlist",
-                                    "description": "Watchlist",
+                                    "task_id": "verify-intelligence-feeds",
+                                    "label": "Verify intelligence feeds",
+                                    "description": "Verify feeds",
                                 }
                             ],
                             "context_surfaces": [
                                 {
-                                    "surface_id": "watchlist",
-                                    "label": "Watchlist",
-                                    "description": "Watchlist",
+                                    "surface_id": "intelligence-feeds",
+                                    "label": "Intelligence Feeds",
+                                    "description": "Feed readiness",
                                     "access": "read",
                                 }
                             ],
@@ -181,13 +185,116 @@ class AppCapabilityStandardTests(unittest.TestCase):
                 json.dumps({"name": "oratio-viva-ui", "version": "0.1.0"}),
                 encoding="utf-8",
             )
+            solantir_root = workspace_root.parent / "Solantir"
+            solantir_terminal_root = solantir_root / "apps" / "terminal"
+            (solantir_terminal_root / "src" / "config").mkdir(parents=True)
+            (solantir_terminal_root / "src" / "services").mkdir(parents=True)
+            (solantir_terminal_root / "src" / "components").mkdir(parents=True)
+            (solantir_terminal_root / "tests").mkdir(parents=True)
+            (solantir_terminal_root / "dist").mkdir(parents=True)
+            (solantir_root / "packages" / "contracts" / "src").mkdir(parents=True)
+            (solantir_root / "package.json").write_text(
+                json.dumps({"name": "solantir-terminal", "version": "1.0.0"}),
+                encoding="utf-8",
+            )
+            (solantir_terminal_root / "package.json").write_text(
+                json.dumps(
+                    {
+                        "name": "solantir-terminal-app",
+                        "version": "2.5.6",
+                        "scripts": {
+                            "typecheck": "tsc --noEmit",
+                            "test:data": "node --test tests/*.test.mjs",
+                            "test:sidecar": "node --test tests/desktop-runtime-contract.test.mjs",
+                            "build": "node scripts/build-variant.mjs",
+                            "preview": "node scripts/vite-variant.mjs preview",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (solantir_terminal_root / "vite.config.ts").write_text(
+                (
+                    "const path='/api/rss-proxy'; function rssProxyPlugin(){return {name:'rss-proxy-local'}};\n"
+                    "const handleYoutubeLive = async () => {}; function youtubeLivePlugin(){return {configurePreviewServer(server){server.middlewares.use(handleYoutubeLive);}}}\n"
+                ),
+                encoding="utf-8",
+            )
+            (solantir_terminal_root / "settings.html").write_text("<main>settings</main>\n", encoding="utf-8")
+            (solantir_terminal_root / "tests" / "feed-camera-contract.test.mjs").write_text(
+                "import test from 'node:test'; test('feed camera', () => {});\n",
+                encoding="utf-8",
+            )
+            (solantir_terminal_root / "tests" / "desktop-runtime-contract.test.mjs").write_text(
+                "import test from 'node:test'; test('desktop runtime', () => {});\n",
+                encoding="utf-8",
+            )
+            (solantir_terminal_root / "dist" / "index.html").write_text("<main>app</main>\n", encoding="utf-8")
+            (solantir_terminal_root / "dist" / "settings.html").write_text("<main>settings</main>\n", encoding="utf-8")
+            (solantir_terminal_root / "dist" / "sw.js").write_text("self.addEventListener('install', () => {});\n", encoding="utf-8")
+            (solantir_root / "packages" / "contracts" / "src" / "solantir.ts").write_text(
+                "export interface NormalizedFeedItem { id: string }\n",
+                encoding="utf-8",
+            )
+            (solantir_terminal_root / "src" / "config" / "feeds.ts").write_text(
+                "export const feeds = [{ name: 'Reuters', url: 'https://example.com/rss' }]\n",
+                encoding="utf-8",
+            )
+            (solantir_terminal_root / "src" / "services" / "rss.ts").write_text(
+                "export async function fetchFeed() { return [] }\n",
+                encoding="utf-8",
+            )
+            (solantir_terminal_root / "src" / "components" / "LiveNewsPanel.ts").write_text(
+                "const src = '/api/youtube/embed?videoId=abc'; export class LiveNewsPanel {}\n",
+                encoding="utf-8",
+            )
+            (solantir_terminal_root / "src" / "components" / "LiveWebcamsPanel.ts").write_text(
+                "import { fetchLiveVideoId } from '@/services/live-news'; const src = 'youtube-nocookie.com/embed/abc'; fetchLiveVideoId(feed.channelHandle); const copy = 'webcam-feed-status Live lookup unavailable - Open camera feed'; export class LiveWebcamsPanel {}\n",
+                encoding="utf-8",
+            )
+            (solantir_terminal_root / "src" / "services" / "briefing-studio.ts").write_text(
+                "export function getBriefingStudioState() { return {} }\n",
+                encoding="utf-8",
+            )
+            proof_dir = workspace_root / ".agent_control" / "solantir_preview_proofs"
+            proof_dir.mkdir(parents=True)
+            proof_dir.joinpath("latest.json").write_text(
+                json.dumps(
+                    {
+                        "schema": "fluxio.solantir.preview_verification.v1",
+                        "status": "passed",
+                        "checkedAt": utc_now_iso(),
+                        "terminalRoot": str(solantir_terminal_root),
+                        "summary": "7/7 Solantir preview checks passed.",
+                        "checks": [{"id": "rss-proxy-live-fetch", "passed": True}],
+                    }
+                ),
+                encoding="utf-8",
+            )
 
             snapshot = build_connected_apps_snapshot(workspace_root)
 
             sessions = {item["app_id"]: item for item in snapshot["connectedSessions"]}
             self.assertEqual(sessions["oratio-viva"]["status"], "connected")
             self.assertNotIn("mind-tower", sessions)
-            self.assertEqual(sessions["solantir-terminal"]["status"], "follow_on_manifest")
+            self.assertEqual(sessions["solantir-terminal"]["status"], "available")
+            self.assertEqual(sessions["solantir-terminal"]["bridge_health"], "workspace_ready")
+            self.assertEqual(
+                sessions["solantir-terminal"]["latest_task_result"]["payload"]["deliveryReceipt"]["command"],
+                "record_delivery_receipt_command",
+            )
+            solantir_payload = sessions["solantir-terminal"]["latest_task_result"]["payload"]
+            self.assertEqual(solantir_payload["verificationProof"]["status"], "verified")
+            self.assertTrue(solantir_payload["rssProxyReady"])
+            self.assertTrue(solantir_payload["feedCameraContractReady"])
+            self.assertTrue(solantir_payload["livePreviewVerified"])
+            self.assertTrue(solantir_payload["livePreviewProof"]["ready"])
+            self.assertTrue(solantir_payload["desktopRuntimeContractReady"])
+            self.assertTrue(solantir_payload["buildArtifactsReady"])
+            self.assertEqual(solantir_payload["browserPreview"]["url"], "http://127.0.0.1:4173/")
+            self.assertIn("Intelligence Feeds", {item["label"] for item in sessions["solantir-terminal"]["context_preview"]})
+            self.assertIn("Solantir Terminal workspace bridge is ready", snapshot["recommendation"])
+            self.assertNotIn("manifest-only", snapshot["recommendation"])
             self.assertEqual(
                 sessions["oratio-viva"]["task_history"][0]["sourceKind"],
                 "connected_app",
@@ -496,7 +603,7 @@ class AppCapabilityStandardTests(unittest.TestCase):
                                 "event_stream": "/api/job",
                                 "workspace_root": "C:/Users/paul/Projects/Cowork",
                                 "source_root": "C:/Users/paul/Projects",
-                                "target_root": "Y:/projects",
+                                "target_root": "Q:/fluxio-missing-nas-projects",
                                 "remote_project_root": str(remote_root),
                             },
                             "auth": {"mode": "local_session", "scopes": ["sync.status"]},

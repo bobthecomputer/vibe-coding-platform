@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -15,12 +16,14 @@ class VerificationRunner:
 
     def run(self, commands: list[str], workdir: Path) -> list[VerificationResult]:
         results: list[VerificationResult] = []
+        pytest_python = _resolve_pytest_python(workdir)
         for command in commands:
-            risk_level = risk_level_for_command(command)
+            normalized_command = _normalize_verification_command(command, pytest_python)
+            risk_level = risk_level_for_command(normalized_command)
             if risk_level == "high":
                 results.append(
                     VerificationResult(
-                        command=command,
+                        command=normalized_command,
                         return_code=126,
                         stdout="",
                         stderr="Blocked high-risk command by safety policy.",
@@ -34,7 +37,7 @@ class VerificationRunner:
             start = time.monotonic()
             try:
                 completed = subprocess.run(  # noqa: S603
-                    command,
+                    normalized_command,
                     shell=True,
                     cwd=str(workdir),
                     capture_output=True,
@@ -49,7 +52,7 @@ class VerificationRunner:
                 timeout_note = f"Command timed out after {self.default_timeout_seconds} seconds."
                 results.append(
                     VerificationResult(
-                        command=command,
+                        command=normalized_command,
                         return_code=124,
                         stdout=stdout.strip(),
                         stderr=(f"{stderr.strip()}\n{timeout_note}".strip()),
@@ -63,7 +66,7 @@ class VerificationRunner:
             duration_ms = int((time.monotonic() - start) * 1000)
             results.append(
                 VerificationResult(
-                    command=command,
+                    command=normalized_command,
                     return_code=completed.returncode,
                     stdout=completed.stdout.strip(),
                     stderr=completed.stderr.strip(),
@@ -75,12 +78,76 @@ class VerificationRunner:
         return results
 
 
+def _normalize_verification_command(command: str, pytest_python: str) -> str:
+    text = str(command or "").strip()
+    if not text:
+        return text
+    if text == "pytest" or text.startswith("pytest "):
+        suffix = text[len("pytest") :].strip()
+        return f'"{pytest_python}" -m pytest {suffix}'.strip()
+    if text == "python -m pytest" or text.startswith("python -m pytest "):
+        suffix = text[len("python -m pytest") :].strip()
+        return f'"{pytest_python}" -m pytest {suffix}'.strip()
+    return text
+
+
+def _resolve_pytest_python(workdir: Path) -> str:
+    candidates = [
+        Path(sys.executable),
+        workdir / ".venv" / "bin" / "python",
+        workdir / "venv" / "bin" / "python",
+        workdir.parent / "runtime" / "bin" / "python",
+        workdir.parent / "syntelos" / "runtime" / "bin" / "python",
+    ]
+    seen: set[str] = set()
+    for candidate in candidates:
+        resolved = str(candidate)
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if not Path(candidate).exists():
+            continue
+        try:
+            probe = subprocess.run(  # noqa: S603
+                [str(candidate), "-c", "import pytest"],
+                cwd=str(workdir),
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if probe.returncode == 0:
+            return str(candidate)
+    return sys.executable
+
+
 def detect_default_verification_commands(workdir: Path) -> list[str]:
     commands: list[str] = []
     has_pyproject = (workdir / "pyproject.toml").exists()
     has_tests_dir = (workdir / "tests").exists()
+    if has_pyproject and (workdir / "src").exists():
+        commands.append("python -m compileall -q src")
     if has_pyproject and has_tests_dir:
-        commands.append("python -m unittest discover -s tests")
+        pytest_python = _resolve_pytest_python(workdir)
+        pytest_available = False
+        try:
+            probe = subprocess.run(  # noqa: S603
+                [pytest_python, "-c", "import pytest"],
+                cwd=str(workdir),
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            pytest_available = probe.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            pytest_available = False
+        if pytest_available:
+            commands.append("pytest tests -q")
+        else:
+            commands.append("python -m unittest discover -s tests")
     package_json_path = workdir / "package.json"
     if package_json_path.exists():
         try:

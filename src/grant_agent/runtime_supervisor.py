@@ -7,7 +7,7 @@ import subprocess
 import sys
 import uuid
 from collections import deque
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from datetime import datetime, timezone
 from pathlib import Path
 import time
@@ -23,6 +23,7 @@ from .models import (
 )
 from .execution_truth import derive_execution_target
 from .runtimes import runtime_adapter_map
+from .runtimes.base import runtime_subprocess_env, runtime_which
 from .subprocess_utils import background_creationflags, hidden_windows_subprocess_kwargs
 
 HEARTBEAT_STALE_FLOOR_SECONDS = max(
@@ -37,6 +38,13 @@ SESSION_QUICK_EXIT_GRACE_SECONDS = max(
     float(os.environ.get("FLUXIO_SESSION_QUICK_EXIT_GRACE_SECONDS", "0.45")),
     0.0,
 )
+RUNTIME_AUTH_PREFLIGHT_ENABLED = str(
+    os.environ.get("FLUXIO_RUNTIME_AUTH_PREFLIGHT", "1")
+).strip().lower() not in {"0", "false", "no", "off"}
+
+DELEGATED_RUNTIME_SESSION_FIELD_NAMES = {
+    item.name for item in fields(DelegatedRuntimeSession)
+}
 SESSION_SETTLE_POLL_SECONDS = max(
     float(os.environ.get("FLUXIO_SESSION_SETTLE_POLL_SECONDS", "0.05")),
     0.01,
@@ -52,9 +60,51 @@ PID_ALIVE_CACHE_MAX_SIZE = max(
 _PID_ALIVE_CACHE: dict[int, tuple[float, bool]] = {}
 
 
+def _path_candidates(path: Path) -> list[Path]:
+    candidates = [path]
+    raw = str(path)
+    if os.name != "nt" and len(raw) >= 3 and raw[1:3] in {":\\", ":/"}:
+        drive = raw[0].lower()
+        tail = raw[3:].replace("\\", "/").lstrip("/")
+        candidates.append(Path("/mnt") / drive / tail)
+    return candidates
+
+
+def _coerce_platform_path(value: str | Path, *, posix: bool | None = None) -> Path:
+    raw = str(value or "").strip()
+    is_posix = os.name != "nt" if posix is None else posix
+    if is_posix and len(raw) >= 3:
+        drive_index = -1
+        for index in range(len(raw) - 2):
+            if raw[index].isalpha() and raw[index + 1 : index + 3] in {":\\", ":/"}:
+                drive_index = index
+        if drive_index >= 0:
+            drive = raw[drive_index].lower()
+            tail = raw[drive_index + 3 :].replace("\\", "/").lstrip("/")
+            return Path("/mnt") / drive / tail
+    return Path(raw).expanduser()
+
+
+def _failed_unreadable_session(
+    session: DelegatedRuntimeSession | dict,
+    *,
+    detail: str,
+) -> DelegatedRuntimeSession:
+    if isinstance(session, DelegatedRuntimeSession):
+        payload = asdict(session)
+    else:
+        payload = dict(session)
+    payload["status"] = "failed"
+    payload["exit_code"] = -1
+    payload["detail"] = detail
+    payload["heartbeat_status"] = "inactive"
+    payload["updated_at"] = utc_now_iso()
+    return DelegatedRuntimeSession(**payload)
+
+
 class DelegatedRuntimeSupervisor:
     def __init__(self, root: Path) -> None:
-        self.root = root.resolve()
+        self.root = _coerce_platform_path(root).resolve()
         self.control_dir = self.root / ".agent_control" / "runtime_sessions"
         self.control_dir.mkdir(parents=True, exist_ok=True)
         self.worker_path = Path(__file__).with_name("runtime_worker.py")
@@ -82,15 +132,20 @@ class DelegatedRuntimeSupervisor:
         events_path = self.control_dir / f"{delegated_id}.events.jsonl"
         decision_path = self.control_dir / f"{delegated_id}.approval.json"
         mission_scope = getattr(mission, "execution_scope", None)
-        workspace_root = (
-            str(getattr(mission_scope, "workspace_root", "") or "")
-            or workspace.root_path
+        workspace_root = str(
+            _coerce_platform_path(
+                str(getattr(mission_scope, "workspace_root", "") or "")
+                or workspace.root_path
+            ).resolve()
         )
-        execution_root = str(launch.get("workspace") or workspace.root_path)
+        execution_root = str(
+            _coerce_platform_path(launch.get("workspace") or workspace.root_path).resolve()
+        )
         session = DelegatedRuntimeSession(
             delegated_id=delegated_id,
             runtime_id=runtime_id,
             launch_command=str(launch.get("launch_command", "")),
+            mission_id=str(mission.mission_id or ""),
             status="queued",
             detail=str(
                 launch.get("route_summary", "Delegated runtime worker queued.")
@@ -178,6 +233,28 @@ class DelegatedRuntimeSupervisor:
                 },
             )
 
+        auth_failure = self._runtime_auth_failure(session)
+        if auth_failure:
+            session.status = "failed"
+            session.exit_code = -1
+            session.detail = auth_failure
+            session.updated_at = utc_now_iso()
+            session.heartbeat_status = "inactive"
+            self._write_session(session)
+            self._append_structured_event(
+                session,
+                kind="session.failed",
+                message=auth_failure,
+                status="failed",
+                data={
+                    "reason": "provider_auth_unavailable",
+                    "provider": session.target_provider,
+                    "model": session.target_model,
+                },
+            )
+            self._write_session(session)
+            return self.refresh_session(session)
+
         worker_env = os.environ.copy()
         package_src_root = Path(__file__).resolve().parents[1]
         python_path_entries = [str(package_src_root)]
@@ -228,6 +305,16 @@ class DelegatedRuntimeSupervisor:
         _apply_execution_truth(payload)
         _apply_heartbeat_truth(payload)
         if payload.status in {"completed", "failed", "stopped"}:
+            stored = self._load_session(payload.session_path)
+            if (
+                stored is not None
+                and (
+                    stored.heartbeat_status != payload.heartbeat_status
+                    or stored.detail != payload.detail
+                    or stored.exit_code != payload.exit_code
+                )
+            ):
+                self._write_session(payload)
             return payload
 
         alive = _pid_alive(payload.supervisor_pid) or _pid_alive(payload.pid)
@@ -244,7 +331,54 @@ class DelegatedRuntimeSupervisor:
             reloaded = self._load_session(payload.session_path)
             if reloaded is not None and reloaded.exit_code is not None:
                 payload = self._sync_structured_state(reloaded)
+            elif _log_suggests_clean_completion(payload):
+                payload.exit_code = 0
+                payload.status = "completed"
+                payload.detail = "Delegated runtime completion recovered from terminal log output."
+                payload.last_event = _tail_summary(Path(payload.log_path)) or payload.detail
+                payload.updated_at = utc_now_iso()
+                payload.heartbeat_status = "inactive"
+                self._write_session(payload)
+                self._append_structured_event(
+                    payload,
+                    kind="session.completed",
+                    message=payload.last_event,
+                    status="completed",
+                    data={
+                        "exit_code": 0,
+                        "recovered": True,
+                        "reason": "terminal_log_completion_without_session_event",
+                    },
+                )
+                return self._sync_structured_state(payload)
             elif payload.exit_code is None:
+                recorded_process_missing = payload.pid > 0 or payload.supervisor_pid > 0
+                if payload.heartbeat_status == "stale" or recorded_process_missing:
+                    payload.exit_code = -1
+                    payload.status = "failed"
+                    payload.detail = (
+                        "Delegated runtime process disappeared before reporting an exit code."
+                    )
+                    payload.updated_at = utc_now_iso()
+                    self._append_structured_event(
+                        payload,
+                        kind="session.failed",
+                        message=payload.detail,
+                        status="failed",
+                        data={
+                            "reason": (
+                                "stale_heartbeat_without_live_process"
+                                if payload.heartbeat_status == "stale"
+                                else "recorded_process_missing_without_exit"
+                            ),
+                            "pid": payload.pid,
+                            "supervisor_pid": payload.supervisor_pid,
+                            "heartbeat_age_seconds": payload.heartbeat_age_seconds,
+                        },
+                    )
+                    _apply_heartbeat_truth(payload)
+                    self._write_session(payload)
+                    return payload
                 payload.detail = payload.last_event or payload.detail or "Delegated runtime state is settling."
                 _apply_heartbeat_truth(payload)
                 self._write_session(payload)
@@ -269,6 +403,7 @@ class DelegatedRuntimeSupervisor:
         payload.status = "stopped"
         payload.detail = "Delegated runtime session was stopped by Fluxio."
         payload.updated_at = utc_now_iso()
+        payload.heartbeat_status = "inactive"
         self._write_session(payload)
         self._append_structured_event(
             payload,
@@ -277,6 +412,44 @@ class DelegatedRuntimeSupervisor:
             status="stopped",
         )
         return self.refresh_session(payload)
+
+    def _runtime_auth_failure(self, session: DelegatedRuntimeSession) -> str:
+        if not RUNTIME_AUTH_PREFLIGHT_ENABLED:
+            return ""
+        runtime_id = str(session.runtime_id or "").strip().lower()
+        provider = str(session.target_provider or "").strip().lower()
+        if runtime_id != "hermes" or not provider:
+            return ""
+        execution_root = Path(session.execution_root or session.workspace_root or self.root)
+        command = runtime_which("hermes", execution_root)
+        if not command:
+            return "Hermes CLI is not available, so the delegated provider route cannot start."
+        try:
+            completed = subprocess.run(  # noqa: S603
+                [command, "auth", "status", provider],
+                cwd=str(execution_root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                check=False,
+                env=runtime_subprocess_env(execution_root),
+                **hidden_windows_subprocess_kwargs(),
+            )
+        except Exception as exc:  # pragma: no cover - defensive subprocess failure
+            return f"Hermes provider auth preflight failed for {provider}: {exc}"
+        output = f"{completed.stdout}\n{completed.stderr}".strip()
+        normalized = output.lower()
+        if completed.returncode == 0 and f"{provider}: logged in" in normalized:
+            return ""
+        if completed.returncode == 0 and "logged in" in normalized and "logged out" not in normalized:
+            return ""
+        status_text = " ".join(output.split()) or f"exit code {completed.returncode}"
+        return (
+            f"Hermes provider '{provider}' is not authenticated for this runtime route "
+            f"({status_text}). Configure that provider or switch the mission route to a logged-in provider."
+        )
 
     def handoff_session(
         self,
@@ -407,6 +580,7 @@ class DelegatedRuntimeSupervisor:
         return DelegatedSessionSnapshot(
             delegated_id=payload.delegated_id,
             runtime_id=payload.runtime_id,
+            mission_id=payload.mission_id,
             status=payload.status,
             detail=payload.detail,
             last_event=payload.last_event,
@@ -441,24 +615,62 @@ class DelegatedRuntimeSupervisor:
             handoff_count=payload.handoff_count,
             handoff_reason=payload.handoff_reason,
             source_delegated_id=payload.source_delegated_id,
+            changed_files=list(payload.changed_files or []),
         )
 
     def _load_session(self, session: DelegatedRuntimeSession | dict | str) -> DelegatedRuntimeSession | None:
+        acknowledged = False
         if isinstance(session, DelegatedRuntimeSession):
             path = Path(session.session_path) if session.session_path else self.control_dir / f"{session.delegated_id}.json"
+            acknowledged = bool(session.acknowledged)
         elif isinstance(session, dict):
             if session.get("session_path"):
                 path = Path(str(session["session_path"]))
             else:
                 path = self.control_dir / f"{session['delegated_id']}.json"
+            acknowledged = bool(session.get("acknowledged"))
         else:
             path = Path(session)
             if not path.suffix:
                 path = self.control_dir / f"{session}.json"
-        if not path.exists():
+        delegated_id = ""
+        if isinstance(session, DelegatedRuntimeSession):
+            delegated_id = session.delegated_id
+        elif isinstance(session, dict):
+            delegated_id = str(session.get("delegated_id") or "")
+        elif not path.suffix:
+            delegated_id = str(session)
+        existing_path = next((candidate for candidate in _path_candidates(path) if candidate.exists()), None)
+        if existing_path is None and delegated_id:
+            fallback = self.control_dir / f"{delegated_id}.json"
+            existing_path = fallback if fallback.exists() else None
+        if existing_path is None:
+            if isinstance(session, (DelegatedRuntimeSession, dict)):
+                return _failed_unreadable_session(
+                    session,
+                    detail="Delegated runtime session file is missing or inaccessible.",
+                )
             return None
-        payload = _read_json_with_retries(path)
-        return DelegatedRuntimeSession(**payload)
+        path = existing_path
+        try:
+            payload = _read_json_with_retries(path)
+        except OSError:
+            if isinstance(session, (DelegatedRuntimeSession, dict)):
+                return _failed_unreadable_session(
+                    session,
+                    detail="Delegated runtime session file is missing or inaccessible.",
+                )
+            raise
+        loaded = DelegatedRuntimeSession(
+            **{
+                key: value
+                for key, value in payload.items()
+                if key in DELEGATED_RUNTIME_SESSION_FIELD_NAMES
+            }
+        )
+        if acknowledged and not loaded.acknowledged:
+            loaded.acknowledged = True
+        return loaded
 
     def _write_session(self, session: DelegatedRuntimeSession) -> None:
         path = Path(session.session_path) if session.session_path else self.control_dir / f"{session.delegated_id}.json"
@@ -667,6 +879,24 @@ def _tail_summary(log_path: Path, max_lines: int = 3) -> str:
     return " | ".join(lines[-max_lines:])
 
 
+def _log_suggests_clean_completion(session: DelegatedRuntimeSession) -> bool:
+    if not session.log_path:
+        return False
+    log_path = Path(session.log_path)
+    if not log_path.exists() or not log_path.is_file():
+        return False
+    try:
+        with log_path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - 16384), os.SEEK_SET)
+            tail = handle.read().decode("utf-8", errors="ignore")
+    except OSError:
+        return False
+    lowered = tail.lower()
+    return "completed." in lowered and "session_id:" in lowered
+
+
 def _pid_alive(pid: int) -> bool:
     if not pid:
         return False
@@ -680,6 +910,8 @@ def _pid_alive(pid: int) -> bool:
             ["tasklist", "/FI", f"PID eq {pid}"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             check=False,
             **hidden_windows_subprocess_kwargs(),
@@ -704,6 +936,8 @@ def _terminate_pid(pid: int) -> None:
             ["taskkill", "/PID", str(pid), "/T", "/F"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             check=False,
         )

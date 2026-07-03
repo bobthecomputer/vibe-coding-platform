@@ -17,8 +17,106 @@ from .models import (
 from .skills import Skill, SkillRegistry
 
 
+DEFAULT_SKILL_HARNESS_COMPATIBILITY = [
+    "fluxio_hybrid",
+    "codex",
+    "openclaw",
+    "hermes",
+    "legacy_autonomous_engine",
+]
+
+
 def _tokenize(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def _safe_skill_id(value: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_.-]+", "-", value.strip()).strip(".-")
+    return cleaned[:96] or "skill"
+
+
+def _skill_frontmatter_value(text: str, key: str) -> str:
+    if not text.startswith("---"):
+        return ""
+    parts = text.split("---", 2)
+    if len(parts) < 3:
+        return ""
+    prefix = f"{key}:"
+    for line in parts[1].splitlines():
+        stripped = line.strip()
+        if stripped.lower().startswith(prefix):
+            return stripped[len(prefix):].strip().strip("\"'")
+    return ""
+
+
+def _skill_description_from_markdown(text: str) -> str:
+    frontmatter_description = _skill_frontmatter_value(text, "description")
+    if frontmatter_description:
+        return frontmatter_description
+    body = text.split("---", 2)[-1] if text.startswith("---") else text
+    for block in re.split(r"\n\s*\n", body):
+        cleaned = " ".join(line.strip() for line in block.splitlines() if line.strip())
+        if cleaned and not cleaned.startswith("#"):
+            return cleaned[:420]
+    return ""
+
+
+def load_codex_home_skill_rows(control_dir: Path | None = None) -> list[dict]:
+    if control_dir is not None and not (control_dir / "workspaces.json").exists():
+        return []
+    skills_root = Path.home() / ".codex" / "skills"
+    if not skills_root.exists():
+        return []
+    rows: list[dict] = []
+    for skill_dir in sorted(path for path in skills_root.iterdir() if path.is_dir()):
+        if skill_dir.name.startswith("."):
+            continue
+        skill_path = skill_dir / "SKILL.md"
+        if not skill_path.exists():
+            continue
+        try:
+            text = skill_path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        name = _skill_frontmatter_value(text, "name") or skill_dir.name
+        description = _skill_description_from_markdown(text)
+        rows.append(
+            {
+                "skillId": skill_dir.name,
+                "label": name.replace("-", " ").title() if name == skill_dir.name else name,
+                "description": description,
+                "promptHint": description,
+                "instructions": text,
+                "originType": "user_authored",
+                "editableStatus": "active",
+                "testStatus": "untested",
+                "promotionState": "reviewed",
+                "source": {
+                    "kind": "codex_home_skill",
+                    "label": "Local Codex skill",
+                    "path": str(skill_path),
+                },
+                "usableByHarnesses": list(DEFAULT_SKILL_HARNESS_COMPATIBILITY),
+                "compatibleHarnesses": list(DEFAULT_SKILL_HARNESS_COMPATIBILITY),
+                "harnessCompatibility": {
+                    "schema": "fluxio.skill_harness_compatibility.v1",
+                    "source": "local-skill-md",
+                    "originType": "user_authored",
+                    "usableByHarnesses": list(DEFAULT_SKILL_HARNESS_COMPATIBILITY),
+                    "crossHarness": True,
+                    "adapterRequired": False,
+                    "notes": "Local SKILL.md instructions are loaded as shared runtime context for Fluxio, Codex, OpenClaw, Hermes, and the legacy autonomous engine.",
+                },
+                "runtimeHints": {
+                    "compatibleHarnesses": list(DEFAULT_SKILL_HARNESS_COMPATIBILITY),
+                    "skillFile": str(skill_path),
+                    "loadMode": "local-skill-md",
+                    "skillContract": "SKILL.md instructions are passed as runtime context, not assumed as a Codex-only feature.",
+                },
+                "tags": ["user-authored", "codex-skill", "multi-harness"],
+            }
+        )
+    return rows
 
 
 class SkillLibrary:
@@ -30,14 +128,36 @@ class SkillLibrary:
         self.learned_path = self.control_dir / "learned_skills.json"
         self.user_installed_path = self.control_dir / "user_installed_skills.json"
         self.usage_path = self.control_dir / "skill_usage.json"
+        self.feedback_path = self.control_dir / "skill_feedback.json"
+        self.repair_receipts_path = self.control_dir / "skill_repair_receipts.json"
         self.learned_skills = self._load_learned_skills()
         self.user_installed_skills = self._load_skill_rows(self.user_installed_path)
+        existing_ids = {
+            str(item.get("skillId") or item.get("skill_id") or item.get("id") or item.get("label") or "").strip()
+            for item in self.user_installed_skills
+            if isinstance(item, dict)
+        }
+        for item in load_codex_home_skill_rows(self.control_dir):
+            skill_id = str(item.get("skillId") or item.get("label") or "").strip()
+            if skill_id and skill_id not in existing_ids:
+                self.user_installed_skills.append(item)
+                existing_ids.add(skill_id)
         self.usage_records = self._load_usage_records()
+        self.feedback_records = self._load_skill_rows(self.feedback_path)
+        self.repair_receipts = self._load_skill_rows(self.repair_receipts_path)
+        self._operator_value_samples_by_alias: dict[str, list[dict]] | None = None
 
     def _load_skill_rows(self, path: Path) -> list[dict]:
         if not path.exists():
             return []
-        return json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_text(encoding="utf-8").strip()
+        if not raw:
+            return []
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+        return payload if isinstance(payload, list) else []
 
     def _load_usage_records(self) -> list[SkillUsageRecord]:
         payload = self._load_skill_rows(self.usage_path)
@@ -81,6 +201,18 @@ class SkillLibrary:
             encoding="utf-8",
         )
 
+    def _save_feedback_records(self) -> None:
+        self.feedback_path.write_text(
+            json.dumps(self.feedback_records, indent=2),
+            encoding="utf-8",
+        )
+
+    def _save_repair_receipts(self) -> None:
+        self.repair_receipts_path.write_text(
+            json.dumps(self.repair_receipts[-100:], indent=2),
+            encoding="utf-8",
+        )
+
     def curated_packs(self) -> list[SkillPack]:
         packs: list[SkillPack] = []
         for skill in self.registry.skills:
@@ -116,6 +248,462 @@ class SkillLibrary:
             "helpedCount": len(helped),
             "lastUsedAt": last_used_at,
             "lastHelpedAt": last_helped_at,
+        }
+
+    def _feedback_aliases(self, row: dict, skill_id: str) -> set[str]:
+        aliases = {str(skill_id or "").strip()}
+        for key in ("skillId", "skill_id", "packId", "pack_id", "label", "name"):
+            value = str(row.get(key) or "").strip()
+            if value:
+                aliases.add(value)
+                if ":" in value:
+                    aliases.add(value.split(":", 1)[1])
+        skills = row.get("skills", []) if isinstance(row.get("skills"), list) else []
+        for value in skills:
+            text = str(value or "").strip()
+            if text:
+                aliases.add(text)
+        return {item for item in aliases if item}
+
+    def _operator_value_index(self) -> dict[str, list[dict]]:
+        if self._operator_value_samples_by_alias is not None:
+            return self._operator_value_samples_by_alias
+        missions_path = self.control_dir / "missions.json"
+        try:
+            missions = json.loads(missions_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            missions = []
+        if not isinstance(missions, list):
+            missions = []
+        samples_by_alias: dict[str, list[dict]] = {}
+        for mission in missions:
+            if not isinstance(mission, dict):
+                continue
+            state = mission.get("state") if isinstance(mission.get("state"), dict) else {}
+            feedback = (
+                state.get("operator_value_feedback")
+                if isinstance(state.get("operator_value_feedback"), dict)
+                else {}
+            )
+            if not feedback:
+                continue
+            used_skills: set[str] = set()
+            for item in mission.get("skill_usage", []) if isinstance(mission.get("skill_usage"), list) else []:
+                if not isinstance(item, dict):
+                    continue
+                for key in ("skill_id", "skillId", "label"):
+                    value = str(item.get(key) or "").strip()
+                    if value:
+                        used_skills.add(value)
+            try:
+                score = int(feedback.get("score"))
+            except (TypeError, ValueError):
+                score = -1
+            outcome = str(feedback.get("outcome") or "").strip().lower()
+            trust_signal = str(
+                feedback.get("trustSignal") or feedback.get("trust_signal") or ""
+            ).strip().lower()
+            if score < 0 and not outcome and not trust_signal:
+                continue
+            sample = {
+                "missionId": str(mission.get("mission_id") or mission.get("missionId") or ""),
+                "score": score,
+                "outcome": outcome,
+                "trustSignal": trust_signal,
+                "recordedAt": str(feedback.get("recordedAt") or mission.get("updated_at") or ""),
+            }
+            for alias in used_skills:
+                samples_by_alias.setdefault(alias, []).append(sample)
+        self._operator_value_samples_by_alias = samples_by_alias
+        return samples_by_alias
+
+    def _operator_value_summary(self, aliases: set[str]) -> dict:
+        index = self._operator_value_index()
+        samples = []
+        seen = set()
+        for alias in aliases:
+            for sample in index.get(alias, []):
+                sample_key = (
+                    sample.get("missionId", ""),
+                    sample.get("recordedAt", ""),
+                    sample.get("score", -1),
+                    sample.get("outcome", ""),
+                    sample.get("trustSignal", ""),
+                )
+                if sample_key in seen:
+                    continue
+                seen.add(sample_key)
+                samples.append(sample)
+        if not samples:
+            return {
+                "sampleCount": 0,
+                "averageScore": None,
+                "promoteCount": 0,
+                "reviewCount": 0,
+                "deprioritizeCount": 0,
+                "state": "unmeasured",
+                "selectionWeight": 0,
+                "latestMissionId": "",
+            }
+        scored = [item["score"] for item in samples if int(item.get("score", -1)) >= 0]
+        average = round(sum(scored) / max(len(scored), 1), 1) if scored else None
+        promote_count = sum(
+            1
+            for item in samples
+            if item.get("trustSignal") == "promote"
+            or item.get("outcome") == "useful"
+            or int(item.get("score", -1)) >= 80
+        )
+        deprioritize_count = sum(
+            1
+            for item in samples
+            if item.get("trustSignal") == "deprioritize"
+            or item.get("outcome") == "not_useful"
+            or 0 <= int(item.get("score", -1)) < 50
+        )
+        review_count = len(samples) - promote_count - deprioritize_count
+        if deprioritize_count > promote_count or (average is not None and average < 55):
+            state = "deprioritize"
+            selection_weight = -55
+        elif promote_count >= max(1, review_count + deprioritize_count) and (
+            average is None or average >= 75
+        ):
+            state = "prefer"
+            selection_weight = 28
+        else:
+            state = "review"
+            selection_weight = -6
+        latest = sorted(samples, key=lambda item: item.get("recordedAt") or "")[-1]
+        return {
+            "sampleCount": len(samples),
+            "averageScore": average,
+            "promoteCount": promote_count,
+            "reviewCount": review_count,
+            "deprioritizeCount": deprioritize_count,
+            "state": state,
+            "selectionWeight": selection_weight,
+            "latestMissionId": latest.get("missionId", ""),
+        }
+
+    def _feedback_summary(self, row: dict, skill_id: str) -> dict:
+        aliases = self._feedback_aliases(row, skill_id)
+        operator_value = self._operator_value_summary(aliases)
+        records = [
+            item
+            for item in self.feedback_records
+            if str(item.get("skillId") or item.get("skill_id") or "") in aliases
+        ]
+        if not records:
+            if int(operator_value.get("sampleCount", 0) or 0) > 0:
+                state = str(operator_value.get("state") or "review")
+                next_action = (
+                    "Prefer this skill for matching slices; operator closeouts rated it useful."
+                    if state == "prefer"
+                    else "Hold this skill back until a better value-scored closeout or validation slice exists."
+                    if state == "deprioritize"
+                    else "Collect more operator-value closeouts or mission-slice gap before promoting this skill."
+                )
+                return {
+                    "sliceCount": 0,
+                    "averageSystemLoss": None,
+                    "latestSystemLoss": None,
+                    "latestImprovementScore": None,
+                    "trend": f"operator_value_{state}",
+                    "consecutiveRepairCount": 0,
+                    "consecutiveReinforceCount": 0,
+                    "lowLossSliceCount": 0,
+                    "operatorValue": operator_value,
+                    "promotionGate": {
+                        "eligible": state == "prefer" and int(operator_value.get("sampleCount", 0) or 0) >= 2,
+                        "requiredLowLossSlices": 3,
+                        "requiredOperatorValueSamples": 2,
+                        "humanReviewRequired": True,
+                    },
+                    "selectionPolicy": {
+                        "state": state,
+                        "reason": "Operator mission closeouts are the current skill trust signal.",
+                        "selectionWeight": int(operator_value.get("selectionWeight", 0) or 0),
+                    },
+                    "nextAction": next_action,
+                    "lastMissionId": operator_value.get("latestMissionId", ""),
+                    "lastStepId": "",
+                    "lastUsedAt": "",
+                    "repairProposal": {},
+                }
+            return {
+                "sliceCount": 0,
+                "averageSystemLoss": None,
+                "latestSystemLoss": None,
+                "latestImprovementScore": None,
+                "trend": "unmeasured",
+                "consecutiveRepairCount": 0,
+                "consecutiveReinforceCount": 0,
+                "lowLossSliceCount": 0,
+                "promotionGate": {
+                    "eligible": False,
+                    "requiredLowLossSlices": 3,
+                    "humanReviewRequired": True,
+                },
+                "selectionPolicy": {
+                    "state": "measure",
+                    "reason": "No mission-slice gap has been recorded yet.",
+                    "selectionWeight": 0,
+                },
+                "operatorValue": operator_value,
+                "nextAction": "Run the skill in a mission slice to collect gap feedback.",
+            }
+        records = sorted(records, key=lambda item: str(item.get("createdAt") or item.get("created_at") or ""))
+        losses = [
+            float(item.get("systemLoss", 0.0) or 0.0)
+            for item in records
+        ]
+        latest = records[-1]
+        latest_loss = losses[-1]
+        latest_improvement = float(latest.get("improvementScore", 0.0) or 0.0)
+        recent_actions = [
+            str(item.get("nextAction") or "").strip()
+            for item in records[-5:]
+        ]
+        consecutive_repair_count = 0
+        for action in reversed(recent_actions):
+            if action != "repair":
+                break
+            consecutive_repair_count += 1
+        consecutive_reinforce_count = 0
+        for action in reversed(recent_actions):
+            if action != "reinforce":
+                break
+            consecutive_reinforce_count += 1
+        low_loss_slice_count = sum(
+            1
+            for item in records
+            if float(item.get("systemLoss", 1.0) or 1.0) <= 0.15
+            and str(item.get("nextAction") or "") == "reinforce"
+        )
+        if latest_loss <= 0.15 and latest_improvement >= 0:
+            trend = "reinforce"
+            next_action = "Keep using this skill for matching slices; it is lowering the measured gap."
+            selection_policy = {
+                "state": "prefer",
+                "reason": "Recent mission slices lowered the system gap.",
+                "selectionWeight": 24 + min(18, consecutive_reinforce_count * 6),
+            }
+        elif latest_loss >= 0.55:
+            trend = "repair"
+            next_action = "Review prompt guidance and verification fit before reusing this skill."
+            selection_policy = {
+                "state": "deprioritize",
+                "reason": "Recent mission slice produced a high system gap.",
+                "selectionWeight": -80 - min(40, consecutive_repair_count * 10),
+            }
+        else:
+            trend = "watch"
+            next_action = "Keep this skill in review until more slice feedback accumulates."
+            selection_policy = {
+                "state": "review",
+                "reason": "Slice results are mixed or not strong enough to promote.",
+                "selectionWeight": -8,
+            }
+        if int(operator_value.get("sampleCount", 0) or 0) > 0:
+            operator_state = str(operator_value.get("state") or "review")
+            operator_weight = int(operator_value.get("selectionWeight", 0) or 0)
+            selection_policy["operatorValueWeight"] = operator_weight
+            selection_policy["selectionWeight"] = int(selection_policy.get("selectionWeight", 0) or 0) + operator_weight
+            if operator_state == "deprioritize":
+                trend = "operator_value_repair"
+                next_action = "Operator closeouts rated this skill low; keep it in review until a clean value-scored validation slice."
+                selection_policy["state"] = "deprioritize"
+                selection_policy["reason"] = "Operator mission closeouts lowered skill trust."
+            elif operator_state == "prefer" and trend != "repair":
+                selection_policy["state"] = "prefer"
+                selection_policy["reason"] = "Low system gap and operator-value closeouts both support reuse."
+        return {
+            "sliceCount": len(records),
+            "averageSystemLoss": round(sum(losses) / max(len(losses), 1), 3),
+            "latestSystemLoss": round(latest_loss, 3),
+            "latestImprovementScore": round(latest_improvement, 1),
+            "trend": trend,
+            "consecutiveRepairCount": consecutive_repair_count,
+            "consecutiveReinforceCount": consecutive_reinforce_count,
+            "lowLossSliceCount": low_loss_slice_count,
+            "promotionGate": {
+                "eligible": (
+                    low_loss_slice_count >= 3
+                    and sum(losses) / max(len(losses), 1) <= 0.15
+                    and (
+                        int(operator_value.get("sampleCount", 0) or 0) == 0
+                        or (
+                            str(operator_value.get("state") or "") == "prefer"
+                            and float(operator_value.get("averageScore") or 0) >= 75
+                        )
+                    )
+                ),
+                "requiredLowLossSlices": 3,
+                "requiredOperatorValueSamples": 2,
+                "humanReviewRequired": True,
+            },
+            "operatorValue": operator_value,
+            "selectionPolicy": selection_policy,
+            "nextAction": next_action,
+            "lastMissionId": latest.get("missionId", ""),
+            "lastStepId": latest.get("stepId", ""),
+            "lastUsedAt": latest.get("createdAt", ""),
+            "repairProposal": (
+                self._build_skill_repair_proposal(row, latest, latest_loss)
+                if trend == "repair"
+                else {}
+            ),
+        }
+
+    @staticmethod
+    def _system_loss_hold(feedback_summary: dict) -> dict:
+        selection_policy = (
+            feedback_summary.get("selectionPolicy", {})
+            if isinstance(feedback_summary.get("selectionPolicy"), dict)
+            else {}
+        )
+        promotion_gate = (
+            feedback_summary.get("promotionGate", {})
+            if isinstance(feedback_summary.get("promotionGate"), dict)
+            else {}
+        )
+        trend = str(feedback_summary.get("trend") or "").strip()
+        state = str(selection_policy.get("state") or "").strip()
+        repair_proposal = (
+            feedback_summary.get("repairProposal", {})
+            if isinstance(feedback_summary.get("repairProposal"), dict)
+            else {}
+        )
+        held = (
+            state == "deprioritize"
+            or trend in {"repair", "operator_value_repair", "operator_value_deprioritize"}
+            or bool(repair_proposal)
+        ) and not bool(promotion_gate.get("eligible"))
+        return {
+            "schema": "fluxio.skill_system_loss_hold.v1",
+            "held": held,
+            "reason": (
+                selection_policy.get("reason")
+                or feedback_summary.get("nextAction")
+                or "Skill is held until clean validation evidence clears the repair gate."
+            )
+            if held
+            else "",
+            "requiredAction": (
+                repair_proposal.get("nextAction")
+                or "Run a clean value-scored validation slice before mission selection can use this skill."
+            )
+            if held
+            else "",
+            "trend": trend,
+            "selectionState": state,
+        }
+
+    def _build_skill_repair_proposal(
+        self,
+        row: dict,
+        latest_feedback: dict,
+        latest_loss: float,
+    ) -> dict:
+        skill_id = str(
+            row.get("skillId")
+            or row.get("skill_id")
+            or latest_feedback.get("skillId")
+            or latest_feedback.get("skill_id")
+            or ""
+        )
+        label = str(row.get("label") or latest_feedback.get("label") or skill_id)
+        failures = [
+            str(item)
+            for item in latest_feedback.get("verificationFailures", [])
+            if str(item).strip()
+        ][:4]
+        prompt_hint = str(row.get("promptHint") or row.get("prompt_hint") or "").strip()
+        if prompt_hint:
+            prompt_patch = (
+                f"{prompt_hint}\n\nRepair note: before using this skill again, ground the "
+                "slice in current repo evidence, run the listed verification command, and stop "
+                "on the first unexplained failure."
+            )
+        else:
+            prompt_patch = (
+                "Before using this skill again, ground the slice in current repo evidence, "
+                "state the intended file scope, run the listed verification command, and stop "
+                "on the first unexplained failure."
+            )
+        return {
+            "proposalId": f"skill_repair:{skill_id}",
+            "skillId": skill_id,
+            "label": label,
+            "status": "proposed",
+            "reason": (
+                f"Latest mission slice recorded system gap {round(latest_loss, 3)}, "
+                "so reuse is held until a clean validation slice proves the repair."
+            ),
+            "beforeVerification": {
+                "missionId": latest_feedback.get("missionId", ""),
+                "stepId": latest_feedback.get("stepId", ""),
+                "systemLoss": round(latest_loss, 3),
+                "verificationFailures": failures,
+                "executionOk": bool(latest_feedback.get("executionOk")),
+            },
+            "repairPatch": {
+                "kind": "prompt_hint_addendum",
+                "promptHint": prompt_patch,
+                "routePolicy": "deprioritize_until_clean_validation_slice",
+                "verificationFocus": failures or ["run the mission default verification command"],
+            },
+            "afterVerification": {
+                "requiredCleanSlices": 1,
+                "maxSystemLoss": 0.15,
+                "requiredVerificationFailures": 0,
+                "requiresChangedFilesWhenExecutionSucceeds": True,
+            },
+            "nextAction": "repair_before_reuse",
+        }
+
+    @staticmethod
+    def _normalize_harness_compatibility(item: dict, *, origin_type: str) -> dict:
+        existing_contract = item.get("harnessCompatibility") if isinstance(item.get("harnessCompatibility"), dict) else {}
+        raw = (
+            item.get("usableByHarnesses")
+            or item.get("usable_by_harnesses")
+            or item.get("compatibleHarnesses")
+            or item.get("compatible_harnesses")
+            or item.get("harnesses")
+            or (existing_contract.get("usableByHarnesses") if isinstance(existing_contract, dict) else None)
+            or (item.get("harnessCompatibility") if isinstance(item.get("harnessCompatibility"), list) else None)
+        )
+        if isinstance(raw, str):
+            harnesses = [part.strip() for part in re.split(r"[,;\s]+", raw) if part.strip()]
+        elif isinstance(raw, list):
+            harnesses = [str(part).strip() for part in raw if str(part).strip()]
+        else:
+            harnesses = []
+        if not harnesses:
+            harnesses = list(DEFAULT_SKILL_HARNESS_COMPATIBILITY)
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for harness in harnesses:
+            normalized = harness.lower().replace("-", "_")
+            if normalized not in seen:
+                seen.add(normalized)
+                deduped.append(normalized)
+        return {
+            "schema": "fluxio.skill_harness_compatibility.v1",
+            "source": str(existing_contract.get("source") or "shared_skill_library"),
+            "originType": origin_type,
+            "usableByHarnesses": deduped,
+            "crossHarness": len(deduped) >= 2,
+            "adapterRequired": bool(item.get("adapterRequired") or item.get("adapter_required") or existing_contract.get("adapterRequired")),
+            "notes": str(
+                existing_contract.get("notes")
+                or (
+                    "Explicit harness compatibility supplied by the skill row."
+                    if raw
+                    else "Default shared-library contract: expose the skill to Fluxio hybrid, Codex, OpenClaw, Hermes, and the legacy autonomous engine until a row opts out."
+                )
+            ),
         }
 
     def _enrich_catalog_row(
@@ -176,6 +764,18 @@ class SkillLibrary:
         if "prompt_hint" in item and "promptHint" not in item:
             item["promptHint"] = item["prompt_hint"]
 
+        harness_contract = self._normalize_harness_compatibility(item, origin_type=str(origin_type))
+        usable_harnesses = list(harness_contract.get("usableByHarnesses") or DEFAULT_SKILL_HARNESS_COMPATIBILITY)
+        runtime_hints = item.get("runtimeHints") if isinstance(item.get("runtimeHints"), dict) else {}
+        runtime_hints = {
+            **runtime_hints,
+            "compatibleHarnesses": runtime_hints.get("compatibleHarnesses")
+            if isinstance(runtime_hints.get("compatibleHarnesses"), list) and runtime_hints.get("compatibleHarnesses")
+            else usable_harnesses,
+            "harnessCompatibility": harness_contract,
+            "skillContract": runtime_hints.get("skillContract") or "SKILL.md instructions are passed as runtime context, not assumed as a Codex-only feature.",
+        }
+
         item.update(
             {
                 "editableStatus": editable_status,
@@ -184,10 +784,16 @@ class SkillLibrary:
                 "lastUsedAt": item.get("lastUsedAt") or item.get("last_used_at") or usage["lastUsedAt"],
                 "lastHelpedAt": item.get("lastHelpedAt") or item.get("last_helped_at") or usage["lastHelpedAt"],
                 "originType": origin_type,
+                "usableByHarnesses": usable_harnesses,
+                "compatibleHarnesses": usable_harnesses,
+                "harnessCompatibility": harness_contract,
+                "runtimeHints": runtime_hints,
                 "usageCount": item.get("usageCount", usage["usageCount"]),
                 "helpedCount": item.get("helpedCount", usage["helpedCount"]),
             }
         )
+        item["feedbackSummary"] = self._feedback_summary(item, str(skill_id))
+        item["systemLossHold"] = self._system_loss_hold(item["feedbackSummary"])
         return item
 
     def _normalized_user_installed_skills(self) -> list[dict]:
@@ -227,6 +833,180 @@ class SkillLibrary:
             "disabledCount": sum(
                 1 for item in items if item.get("editableStatus") in {"disabled", "archived"}
             ),
+            "feedbackSliceCount": sum(
+                int(item.get("feedbackSummary", {}).get("sliceCount") or 0)
+                for item in items
+            ),
+            "repairCount": sum(
+                1
+                for item in items
+                if item.get("feedbackSummary", {}).get("trend") == "repair"
+            ),
+        }
+
+    def build_runtime_contract(
+        self,
+        *,
+        task_brief: str = "",
+        selected_skill_id: str = "",
+    ) -> dict:
+        selected = selected_skill_id.strip()
+        task = task_brief.strip() or "Route the current mission through the most relevant executable skill."
+        retrieved = self.retrieve(task, top_k=4)
+        retrieved_ids = {
+            str(item.get("skillId") or item.get("skill_id") or "").strip()
+            for item in retrieved
+        }
+        registry_rows: list[dict] = []
+        for skill in self.registry.skills:
+            skill_id = skill.name
+            schema_status = "declared" if skill.schema else "missing"
+            registry_rows.append(
+                {
+                    "skillId": skill_id,
+                    "label": skill.name.replace("_", " ").title(),
+                    "description": skill.description,
+                    "sourceKind": "curated",
+                    "inputSchema": skill.schema or {
+                        "type": "object",
+                        "properties": {
+                            "taskBrief": {"type": "string"},
+                        },
+                        "required": ["taskBrief"],
+                    },
+                    "inputContractStatus": schema_status,
+                    "permissions": skill.permissions,
+                    "actionKinds": skill.action_kinds,
+                    "guidanceOnly": skill.guidance_only,
+                    "executionCapable": skill.execution_capable,
+                }
+            )
+        learned_rows = [
+            {
+                "skillId": item.skill_id,
+                "label": item.label,
+                "description": item.description,
+                "sourceKind": "learned",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "taskBrief": {"type": "string"},
+                        "missionId": {"type": "string"},
+                    },
+                    "required": ["taskBrief"],
+                },
+                "inputContractStatus": "generated_minimal",
+                "permissions": item.permissions,
+                "actionKinds": item.tags,
+                "guidanceOnly": False,
+                "executionCapable": not item.disabled,
+            }
+            for item in self.learned_skills
+        ]
+        user_rows = []
+        for item in self.user_installed_skills:
+            skill_id = str(item.get("skillId") or item.get("skill_id") or item.get("name") or item.get("label") or "").strip()
+            if not skill_id:
+                continue
+            schema = item.get("schema") if isinstance(item.get("schema"), dict) else {}
+            user_rows.append(
+                {
+                    "skillId": skill_id,
+                    "label": str(item.get("label") or item.get("name") or skill_id),
+                    "description": str(item.get("description") or item.get("summary") or ""),
+                    "sourceKind": str(item.get("sourceKind") or item.get("originType") or "user_installed"),
+                    "inputSchema": schema or {
+                        "type": "object",
+                        "properties": {"taskBrief": {"type": "string"}},
+                        "required": ["taskBrief"],
+                    },
+                    "inputContractStatus": "declared" if schema else "generated_minimal",
+                    "permissions": item.get("permissions", []) if isinstance(item.get("permissions"), list) else [],
+                    "actionKinds": item.get("actionKinds", []) if isinstance(item.get("actionKinds"), list) else [],
+                    "guidanceOnly": bool(item.get("guidanceOnly", False)),
+                    "executionCapable": not bool(item.get("disabled", False)),
+                }
+            )
+        rows = registry_rows + user_rows + learned_rows
+        if selected:
+            rows.sort(key=lambda item: 0 if item["skillId"] == selected else 1)
+        elif retrieved_ids:
+            rows.sort(key=lambda item: 0 if item["skillId"] in retrieved_ids else 1)
+        skill_contracts = []
+        for index, item in enumerate(rows[:8]):
+            skill_id = str(item.get("skillId") or f"skill_{index}")
+            execution_capable = bool(item.get("executionCapable"))
+            guidance_only = bool(item.get("guidanceOnly"))
+            runtime_lane = "hermes" if execution_capable and not guidance_only else "hermes-guidance"
+            if item.get("sourceKind") in {"openclaw", "workspace", "user_installed"} and not execution_capable:
+                runtime_lane = "openclaw"
+            safe_id = _safe_skill_id(skill_id)
+            feedback_summary = self._feedback_summary(item, skill_id)
+            hold = self._system_loss_hold(feedback_summary)
+            skill_contracts.append(
+                {
+                    "skillId": skill_id,
+                    "label": item.get("label") or skill_id,
+                    "sourceKind": item.get("sourceKind") or "curated",
+                    "selected": skill_id == selected or (not selected and skill_id in retrieved_ids),
+                    "input": {
+                        "schema": item.get("inputSchema") or {},
+                        "status": item.get("inputContractStatus") or "missing",
+                        "required": list((item.get("inputSchema") or {}).get("required", [])),
+                    },
+                    "output": {
+                        "artifactRequired": True,
+                        "artifactPath": f".agent_control/skill_runtime_proofs/{safe_id}.json",
+                        "schema": "fluxio.skill_runtime_result.v1",
+                    },
+                    "route": {
+                        "runtimeLane": runtime_lane,
+                        "primaryRuntimeLane": "hermes",
+                        "fallbackRuntimeLane": "openclaw",
+                        "opencodeFallback": True,
+                        "reason": "Executable skills run through Hermes by default; OpenClaw/OpenCode stay fallback or workspace-skill lanes.",
+                    },
+                    "guardrails": [
+                        "require_input_schema",
+                        "write_output_artifact",
+                        "attach_proof_to_mission",
+                        "deprioritize_when_system_loss_hold_is_active",
+                    ],
+                    "systemLossHold": hold,
+                    "permissions": item.get("permissions", []),
+                    "executionCapable": execution_capable,
+                    "guidanceOnly": guidance_only,
+                }
+            )
+        missing_schema_count = sum(
+            1 for item in skill_contracts if item.get("input", {}).get("status") == "missing"
+        )
+        generated_schema_count = sum(
+            1 for item in skill_contracts if item.get("input", {}).get("status") == "generated_minimal"
+        )
+        held_count = sum(1 for item in skill_contracts if item.get("systemLossHold", {}).get("held"))
+        return {
+            "schema": "fluxio.skill_runtime_contract.v1",
+            "generatedAt": utc_now_iso(),
+            "primaryRuntimeLane": "hermes",
+            "fallbackRuntimeLanes": ["openclaw", "opencode"],
+            "taskBrief": task,
+            "skillCount": len(rows),
+            "contractCount": len(skill_contracts),
+            "executionReadyCount": sum(1 for item in skill_contracts if item.get("executionCapable") and not item.get("systemLossHold", {}).get("held")),
+            "missingSchemaCount": missing_schema_count,
+            "generatedSchemaCount": generated_schema_count,
+            "heldSkillCount": held_count,
+            "skills": skill_contracts,
+            "loop": {
+                "steps": ["select_skill", "validate_input", "run_hermes_lane", "write_artifact", "verify_output", "attach_proof"],
+                "stopWhen": "artifact_and_verifier_pass_or_guardrail_blocks",
+            },
+            "nextAction": (
+                "Add explicit input schemas for generated-minimal skills before broad autonomous routing."
+                if generated_schema_count or missing_schema_count
+                else "Use the selected Hermes skill lane and attach its proof artifact to the mission."
+            ),
         }
 
     def build_catalog(
@@ -265,20 +1045,284 @@ class SkillLibrary:
             for item in (recommended_packs or [])
         ]
         sections = [recommended, curated, user_installed, learned]
+        feedback_loop = self._build_feedback_loop(sections)
+        runtime_contract = self.build_runtime_contract()
         return {
             "curatedPacks": curated,
             "recommendedPacks": recommended,
             "userInstalledSkills": user_installed,
             "learnedSkills": learned,
             "managementSummary": self._management_summary(sections),
+            "feedbackLoop": feedback_loop,
+            "runtimeContract": runtime_contract,
         }
+
+    def _build_feedback_loop(self, sections: list[list[dict]]) -> dict:
+        items = [item for section in sections for item in section]
+        measured = [
+            item
+            for item in items
+            if int(item.get("feedbackSummary", {}).get("sliceCount") or 0) > 0
+        ]
+        value_measured = [
+            item
+            for item in items
+            if int(item.get("feedbackSummary", {}).get("operatorValue", {}).get("sampleCount") or 0) > 0
+        ]
+        repair = [
+            item
+            for item in measured + value_measured
+            if item.get("feedbackSummary", {}).get("trend") in {"repair", "operator_value_repair", "operator_value_deprioritize"}
+            or item.get("feedbackSummary", {}).get("operatorValue", {}).get("state") == "deprioritize"
+        ]
+        reinforce = [
+            item
+            for item in measured + value_measured
+            if item.get("feedbackSummary", {}).get("trend") in {"reinforce", "operator_value_prefer"}
+            or item.get("feedbackSummary", {}).get("operatorValue", {}).get("state") == "prefer"
+        ]
+        latest = sorted(
+            self.feedback_records,
+            key=lambda item: str(item.get("createdAt") or item.get("created_at") or ""),
+            reverse=True,
+        )[:8]
+        active_repair_skill_ids = [
+            str(item.get("skillId") or item.get("skill_id") or "")
+            for item in repair[:8]
+            if item.get("skillId") or item.get("skill_id")
+        ]
+        preferred_skill_ids = [
+            str(item.get("skillId") or item.get("skill_id") or item.get("packId") or "")
+            for item in reinforce[:8]
+            if item.get("skillId") or item.get("skill_id") or item.get("packId")
+        ]
+        repair_proposals = [
+            item.get("feedbackSummary", {}).get("repairProposal", {})
+            for item in repair[:6]
+        ]
+        repair_proposals = [item for item in repair_proposals if item]
+        return {
+            "enabled": True,
+            "cadence": "mission_slice_end",
+            "scoreInputs": ["execution_result", "verification_result", "changed_files", "operator_value_closeout"],
+            "systemLossRouting": {
+                "enabled": True,
+                "deprioritizeThreshold": 0.55,
+                "preferThreshold": 0.15,
+                "minimumPromotionSlices": 3,
+                "minimumOperatorValueSamples": 2,
+                "humanReviewRequired": True,
+                "activeRepairSkillIds": active_repair_skill_ids,
+                "preferredSkillIds": preferred_skill_ids,
+                "repairProposalPolicy": "automatic_before_after_validation",
+                "operatorValuePolicy": "prefer_useful_closeouts_deprioritize_low_value_closeouts",
+            },
+            "totalFeedbackSlices": len(self.feedback_records),
+            "operatorValueSkillCount": len(value_measured),
+            "measuredSkillCount": len(measured),
+            "reinforceCount": len(reinforce),
+            "repairCount": len(repair),
+            "repairProposals": repair_proposals,
+            "appliedRepairReceipts": self.repair_receipts[-8:],
+            "appliedRepairCount": len(self.repair_receipts),
+            "latest": latest,
+            "nextActions": [
+                item.get("feedbackSummary", {}).get("nextAction", "")
+                for item in repair[:3] + measured[:3]
+                if item.get("feedbackSummary", {}).get("nextAction")
+            ][:4],
+        }
+
+    @staticmethod
+    def _slice_system_loss(
+        *,
+        execution_ok: bool,
+        verification_failures: list[str],
+        changed_files: list[str],
+    ) -> float:
+        loss = 0.05
+        if not execution_ok:
+            loss += 0.45
+        loss += min(0.45, 0.15 * len(verification_failures))
+        if execution_ok and not verification_failures and changed_files:
+            loss -= 0.03
+        if execution_ok and not changed_files:
+            loss += 0.08
+        return round(max(0.0, min(1.0, loss)), 3)
+
+    def record_slice_feedback(
+        self,
+        *,
+        mission_id: str,
+        step_id: str,
+        selected_skills: list[dict],
+        execution_ok: bool,
+        verification_failures: list[str],
+        changed_files: list[str],
+    ) -> list[dict]:
+        skills = selected_skills or [
+            {
+                "skillId": "repo_scan",
+                "label": "Repo Scan",
+                "sourceKind": "curated",
+            }
+        ]
+        system_loss = self._slice_system_loss(
+            execution_ok=execution_ok,
+            verification_failures=verification_failures,
+            changed_files=changed_files,
+        )
+        created_at = utc_now_iso()
+        records: list[dict] = []
+        for skill in skills:
+            skill_id = str(skill.get("skillId") or skill.get("skill_id") or skill.get("label") or "skill")
+            prior = [
+                item
+                for item in self.feedback_records
+                if str(item.get("skillId") or "") == skill_id
+            ]
+            prior_loss = (
+                float(prior[-1].get("systemLoss", system_loss) or system_loss)
+                if prior
+                else None
+            )
+            improvement_score = (
+                round((prior_loss - system_loss) * 100, 1)
+                if prior_loss is not None
+                else round((1.0 - system_loss) * 10, 1)
+            )
+            if system_loss >= 0.55:
+                next_action = "repair"
+            elif improvement_score >= 0 and system_loss <= 0.15:
+                next_action = "reinforce"
+            else:
+                next_action = "review"
+            record = {
+                "feedbackId": f"skill_feedback_{uuid.uuid4().hex[:10]}",
+                "missionId": mission_id,
+                "stepId": step_id,
+                "skillId": skill_id,
+                "label": skill.get("label") or skill_id,
+                "sourceKind": skill.get("sourceKind") or skill.get("source_kind") or "unknown",
+                "systemLoss": system_loss,
+                "previousSystemLoss": prior_loss,
+                "improvementScore": improvement_score,
+                "executionOk": bool(execution_ok),
+                "verificationFailureCount": len(verification_failures),
+                "verificationFailures": verification_failures[:4],
+                "changedFileCount": len(changed_files),
+                "nextAction": next_action,
+                "createdAt": created_at,
+            }
+            self.feedback_records.append(record)
+            records.append(record)
+            for learned in self.learned_skills:
+                if learned.skill_id == skill_id:
+                    delta = (0.03 * (1.0 - system_loss)) if next_action == "reinforce" else -(0.05 * system_loss)
+                    learned.confidence = round(max(0.0, min(1.0, learned.confidence + delta)), 3)
+                    learned.audit.append(
+                        f"{created_at}: slice feedback {next_action} loss={system_loss}"
+                    )
+                    learned.updated_at = created_at
+        self.feedback_records = self.feedback_records[-500:]
+        self._save_feedback_records()
+        self._save_learned_skills()
+        return records
+
+    def apply_repair_proposal(
+        self,
+        *,
+        proposal_id: str = "",
+        skill_id: str = "",
+        reviewer: str = "operator",
+        validation_mission_id: str = "",
+        validation_step_id: str = "",
+    ) -> dict:
+        catalog = self.build_catalog()
+        proposals = catalog.get("feedbackLoop", {}).get("repairProposals", [])
+        proposal = next(
+            (
+                item
+                for item in proposals
+                if str(item.get("proposalId") or "") == proposal_id
+                or str(item.get("skillId") or "") == skill_id
+            ),
+            {},
+        )
+        resolved_skill_id = str(skill_id or proposal.get("skillId") or "").strip()
+        learned = next(
+            (item for item in self.learned_skills if item.skill_id == resolved_skill_id),
+            None,
+        )
+        now = utc_now_iso()
+        if not proposal:
+            receipt = {
+                "schema": "fluxio.skill_repair_apply_receipt.v1",
+                "receiptId": f"skill_repair_apply_{uuid.uuid4().hex[:10]}",
+                "generatedAt": now,
+                "proposalId": proposal_id,
+                "skillId": resolved_skill_id,
+                "status": "error",
+                "error": "repair_proposal_not_found",
+                "nextAction": "Record a high-gap slice so a repair proposal exists before applying it.",
+            }
+            self.repair_receipts.append(receipt)
+            self._save_repair_receipts()
+            return receipt
+        if learned is None:
+            receipt = {
+                "schema": "fluxio.skill_repair_apply_receipt.v1",
+                "receiptId": f"skill_repair_apply_{uuid.uuid4().hex[:10]}",
+                "generatedAt": now,
+                "proposalId": str(proposal.get("proposalId") or proposal_id),
+                "skillId": resolved_skill_id,
+                "status": "skipped",
+                "error": "skill_not_editable_learned_skill",
+                "nextAction": "Convert or promote this skill into an editable learned skill before applying repair patches.",
+            }
+            self.repair_receipts.append(receipt)
+            self._save_repair_receipts()
+            return receipt
+
+        repair_patch = proposal.get("repairPatch", {}) if isinstance(proposal.get("repairPatch"), dict) else {}
+        prompt_hint = str(repair_patch.get("promptHint") or learned.prompt_hint).strip()
+        previous_prompt_hint = learned.prompt_hint
+        learned.prompt_hint = prompt_hint
+        learned.status = "repair_applied"
+        if "repair-applied" not in learned.tags:
+            learned.tags.append("repair-applied")
+        learned.audit.append(
+            f"{now}: applied repair proposal {proposal.get('proposalId') or proposal_id} by {reviewer}"
+        )
+        learned.updated_at = now
+        self._save_learned_skills()
+        receipt = {
+            "schema": "fluxio.skill_repair_apply_receipt.v1",
+            "receiptId": f"skill_repair_apply_{uuid.uuid4().hex[:10]}",
+            "generatedAt": now,
+            "proposalId": str(proposal.get("proposalId") or proposal_id),
+            "skillId": learned.skill_id,
+            "label": learned.label,
+            "status": "applied",
+            "reviewer": reviewer,
+            "validationMissionId": validation_mission_id,
+            "validationStepId": validation_step_id,
+            "beforePromptHint": previous_prompt_hint,
+            "afterPromptHint": learned.prompt_hint,
+            "afterVerification": proposal.get("afterVerification", {}),
+            "nextAction": "Run one clean validation slice before preferring this repaired skill again.",
+        }
+        self.repair_receipts.append(receipt)
+        self._save_repair_receipts()
+        return receipt
 
     def retrieve(
         self,
         task_brief: str,
         top_k: int = 4,
     ) -> list[dict]:
-        curated = self.registry.retrieve(task_brief=task_brief, top_k=top_k)
+        candidate_count = max(top_k * 3, top_k + 4)
+        curated = self.registry.retrieve(task_brief=task_brief, top_k=candidate_count)
         learned_candidates = [
             item for item in self.learned_skills if not item.disabled
         ]
@@ -292,38 +1336,77 @@ class SkillLibrary:
 
         ranked_learned = sorted(
             learned_candidates, key=learned_score, reverse=True
-        )[:top_k]
+        )[:candidate_count]
         merged: list[dict] = []
-        for skill in curated:
-            merged.append(
-                {
-                    "skillId": skill.name,
-                    "label": skill.name.replace("_", " ").title(),
-                    "description": skill.description,
-                    "permissions": skill.permissions,
-                    "sourceKind": "curated",
-                    "actionKinds": skill.action_kinds,
-                    "profileSuitability": skill.profile_suitability,
-                    "guidanceOnly": skill.guidance_only,
-                    "executionCapable": skill.execution_capable,
-                }
+        for index, skill in enumerate(curated):
+            row = {
+                "skillId": skill.name,
+                "label": skill.name.replace("_", " ").title(),
+                "description": skill.description,
+                "permissions": skill.permissions,
+                "sourceKind": "curated",
+                "actionKinds": skill.action_kinds,
+                "profileSuitability": skill.profile_suitability,
+                "guidanceOnly": skill.guidance_only,
+                "executionCapable": skill.execution_capable,
+                "_baseRank": index,
+            }
+            feedback_summary = self._feedback_summary(row, skill.name)
+            row["feedbackSummary"] = feedback_summary
+            row["selectionPolicy"] = feedback_summary.get("selectionPolicy", {})
+            row["systemLossHold"] = self._system_loss_hold(feedback_summary)
+            merged.append(row)
+        for index, skill in enumerate(ranked_learned):
+            row = {
+                "skillId": skill.skill_id,
+                "label": skill.label,
+                "description": skill.description,
+                "permissions": skill.permissions,
+                "sourceKind": "learned",
+                "confidence": skill.confidence,
+                "actionKinds": skill.tags,
+                "profileSuitability": ["builder", "advanced", "experimental"],
+                "guidanceOnly": False,
+                "executionCapable": True,
+                "_baseRank": index + len(curated),
+            }
+            feedback_summary = self._feedback_summary(row, skill.skill_id)
+            row["feedbackSummary"] = feedback_summary
+            row["selectionPolicy"] = feedback_summary.get("selectionPolicy", {})
+            row["systemLossHold"] = self._system_loss_hold(feedback_summary)
+            merged.append(row)
+
+        def retrieval_priority(item: dict) -> tuple[float, float, int]:
+            text_tokens = _tokenize(
+                " ".join(
+                    [
+                        str(item.get("skillId") or ""),
+                        str(item.get("label") or ""),
+                        str(item.get("description") or ""),
+                        " ".join(str(value) for value in item.get("actionKinds", []) or []),
+                    ]
+                )
             )
-        for skill in ranked_learned:
-            merged.append(
-                {
-                    "skillId": skill.skill_id,
-                    "label": skill.label,
-                    "description": skill.description,
-                    "permissions": skill.permissions,
-                    "sourceKind": "learned",
-                    "confidence": skill.confidence,
-                    "actionKinds": skill.tags,
-                    "profileSuitability": ["builder", "advanced", "experimental"],
-                    "guidanceOnly": False,
-                    "executionCapable": True,
-                }
+            relevance = len(query_tokens & text_tokens)
+            selection_weight = float(
+                item.get("selectionPolicy", {}).get("selectionWeight", 0.0) or 0.0
             )
-        return merged[:top_k]
+            confidence = float(item.get("confidence", 0.5) or 0.5)
+            return (
+                relevance * 100.0 + selection_weight + confidence * 10.0,
+                -float(item.get("_baseRank", 0)),
+                -len(str(item.get("skillId") or "")),
+            )
+
+        eligible = [
+            item
+            for item in merged
+            if not bool(item.get("systemLossHold", {}).get("held"))
+        ]
+        ranked = sorted(eligible, key=retrieval_priority, reverse=True)
+        for item in ranked:
+            item.pop("_baseRank", None)
+        return ranked[:top_k]
 
     def record_usage(
         self,

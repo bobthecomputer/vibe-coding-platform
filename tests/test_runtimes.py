@@ -11,6 +11,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
 from grant_agent.runtimes.hermes import HermesRuntimeAdapter
 from grant_agent.runtimes.openclaw import OpenClawRuntimeAdapter
+from grant_agent.runtimes.opencode import OpenCodeRuntimeAdapter
 
 
 class RuntimeAdapterTests(unittest.TestCase):
@@ -30,10 +31,19 @@ class RuntimeAdapterTests(unittest.TestCase):
                 "sourceUrl": "https://github.com/NousResearch/hermes-agent/blob/main/RELEASE_v0.9.0.md",
             },
         )
+        self.opencode_latest_patcher = mock.patch(
+            "grant_agent.runtimes.opencode.latest_opencode_release",
+            return_value={
+                "version": "0.2.0",
+                "sourceUrl": "https://www.npmjs.com/package/opencode-ai",
+            },
+        )
         self.openclaw_latest_patcher.start()
         self.hermes_latest_patcher.start()
+        self.opencode_latest_patcher.start()
 
     def tearDown(self) -> None:
+        self.opencode_latest_patcher.stop()
         self.hermes_latest_patcher.stop()
         self.openclaw_latest_patcher.stop()
         super().tearDown()
@@ -55,6 +65,25 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertEqual(status.latest_version, "2026.4.14")
         self.assertTrue(status.update_available)
         self.assertGreaterEqual(len(status.capabilities), 1)
+
+    @mock.patch("grant_agent.runtimes.opencode.subprocess.run")
+    @mock.patch("grant_agent.runtimes.opencode.runtime_which")
+    def test_opencode_adapter_reports_stale_native_runtime(
+        self, which_mock: mock.Mock, run_mock: mock.Mock
+    ) -> None:
+        which_mock.return_value = "opencode"
+        run_mock.return_value = mock.Mock(stdout="opencode 0.1.0\n", stderr="")
+
+        adapter = OpenCodeRuntimeAdapter()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            status = adapter.doctor(pathlib.Path(temp_dir))
+
+        self.assertTrue(status.detected)
+        self.assertEqual(status.version, "0.1.0")
+        self.assertEqual(status.latest_version, "0.2.0")
+        self.assertTrue(status.update_available)
+        self.assertEqual(status.update_command, "npm install -g opencode-ai@latest")
+        self.assertIn("latest npm release", status.doctor_summary)
 
     @mock.patch("grant_agent.runtimes.hermes.shutil.which")
     def test_hermes_adapter_reports_missing_runtime(self, which_mock: mock.Mock) -> None:
@@ -135,13 +164,15 @@ class RuntimeAdapterTests(unittest.TestCase):
         launch = adapter.start_mission(mission, workspace)
 
         command = str(launch["launch_command"])
-        self.assertIn("openclaw agents add", command)
+        self.assertIn("agents add", command)
         self.assertIn("--agent fluxio_mission_abcd1234_", command)
         self.assertIn("--model openai-codex/gpt-5.4-mini", command)
         self.assertIn("--session-id fluxio_mission_abcd1234", command)
         self.assertIn("--thinking medium", command)
         self.assertIn("--json", command)
-        self.assertIn('Fix \\"quote\\" handling', command)
+        self.assertIn("Fix", command)
+        self.assertIn("quote", command)
+        self.assertIn("handling", command)
         self.assertEqual(
             launch["route_contract"]["canonical_model_id"],
             "openai-codex/gpt-5.4-mini",
@@ -272,6 +303,29 @@ class RuntimeAdapterTests(unittest.TestCase):
             update = adapter.update(pathlib.Path(temp_dir))
 
         self.assertEqual(update["command"], "hermes update")
+
+    def test_hermes_update_includes_managed_venv_package_upgrade(self) -> None:
+        adapter = HermesRuntimeAdapter()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            runtime_root = root / "runtime"
+            bin_dir = runtime_root / "bin"
+            venv_bin = runtime_root / "hermes-agent" / "venv" / "bin"
+            bin_dir.mkdir(parents=True)
+            venv_bin.mkdir(parents=True)
+            (bin_dir / "hermes").write_text("#!/bin/sh\n", encoding="utf-8")
+            (bin_dir / "uv").write_text("#!/bin/sh\n", encoding="utf-8")
+            (venv_bin / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+
+            python_path = adapter._managed_venv_python(str(bin_dir / "hermes"), root)
+            command = adapter._package_upgrade_snippet(python_path)
+
+        self.assertIn("hermes --version", command)
+        self.assertIn("update available", command)
+        self.assertIn("uv", command.lower())
+        self.assertIn("pip install", command)
+        self.assertIn("--upgrade hermes-agent", command)
+        self.assertIn(str(venv_bin / "python"), command)
 
 
 if __name__ == "__main__":

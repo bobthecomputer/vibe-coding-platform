@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_RUNTIME_BIN_DIRS = [
     ROOT / ".agent_control" / "runtime" / "bin",
     ROOT.parent / "runtime" / "bin",
+    ROOT.parent.parent / "runtime" / "bin",
+    ROOT.parent / "syntelos" / "runtime" / "bin",
 ]
 COMMANDS = ("node", "npm", "npx", "openclaw", "hermes", "python3", "python")
 

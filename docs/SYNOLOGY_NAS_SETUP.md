@@ -14,6 +14,47 @@ python scripts/run_web_backend.py --host 0.0.0.0 --port 47880
 
 The setup script checks Python, Node, and npm; installs frontend dependencies; builds `web/dist`; and creates an ignored local account file under `.agent_control/`. After first login, the in-app setup screen can install or update Hermes, OpenClaw, and the optional Image tools package (OpenCV) used for screenshot comparison and future visual features. The generated account password is written to `.agent_control/grand_agent_admin_password.txt` on that machine only. The filename remains stable for existing installs.
 
+## NAS Runtime Stack
+
+Hermes, OpenClaw, and Codex must be installed on the NAS/runtime host when the web backend runs on the NAS. Do not install them into the operator PC or WSL and expect the NAS-hosted backend to see them.
+
+For the Saclay NAS layout, the isolated runtime lives at:
+
+```text
+/volume1/Saclay/projects/syntelos/runtime
+```
+
+The backend now auto-detects this sibling runtime bin directory:
+
+```text
+/volume1/Saclay/projects/syntelos/runtime/bin
+```
+
+You can also make the route explicit in a DSM task or SSH session:
+
+```bash
+export SYNTELOS_RUNTIME_BIN_DIR=/volume1/Saclay/projects/syntelos/runtime/bin
+python scripts/run_web_backend.py --host 0.0.0.0 --port 47880
+```
+
+Install or refresh the runtime stack from the NAS checkout:
+
+```bash
+python scripts/install_nas_runtime_stack.py \
+  --runtime-root /volume1/Saclay/projects/syntelos/runtime \
+  --install-openclaw \
+  --install-hermes \
+  --json
+```
+
+Run the NAS runtime doctor after installation:
+
+```bash
+python scripts/nas_runtime_doctor.py \
+  --extra-bin-dir /volume1/Saclay/projects/syntelos/runtime/bin \
+  --json
+```
+
 After the backend starts, open:
 
 ```text
