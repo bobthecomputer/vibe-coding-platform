@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .platform_config import platform_config
 from .subprocess_utils import hidden_windows_subprocess_kwargs
 
 
@@ -190,8 +191,10 @@ def _candidate_proof_roots(root: Path) -> list[Path]:
         _append_existing_root(candidates, raw_path)
     candidates.extend(_configured_workspace_proof_roots(root))
     normalized_root = str(root).replace("\\", "/")
-    if "/volume1/Saclay/projects/syntelos/releases/" in normalized_root:
-        _append_existing_root(candidates, "/volume1/Saclay/projects/vibe-coding-platform")
+    config = platform_config(root)
+    releases_root = str(config.nas_projects_root / "syntelos" / "releases").replace("\\", "/")
+    if f"{releases_root}/" in normalized_root:
+        _append_existing_root(candidates, config.nas_project_root)
 
     roots: list[Path] = []
     seen: set[str] = set()

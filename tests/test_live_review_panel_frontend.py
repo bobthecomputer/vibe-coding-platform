@@ -96,7 +96,7 @@ class LiveReviewPanelFrontendTests(unittest.TestCase):
         styles = STYLES.read_text(encoding="utf-8")
 
         self.assertIn("decisionInfluence", model)
-        self.assertIn("Skill/ruleset impact", shell)
+        self.assertIn("Skill/workflow impact", shell)
         self.assertIn("builder-live-proof-impact-grid", shell)
         self.assertIn("Applied to", shell)
         self.assertIn("Co-working status", shell)
@@ -133,7 +133,7 @@ class LiveReviewPanelFrontendTests(unittest.TestCase):
         self.assertIn("Planner → executor bridge packet", app)
         self.assertIn("Route/model/task context", app)
         self.assertIn("Verifier feedback", app)
-        self.assertIn("Skill/ruleset impact", app)
+        self.assertIn("Skill/workflow impact", app)
         self.assertIn("Design prompts + next idea", app)
         self.assertIn("Status updates", app)
 

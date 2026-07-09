@@ -166,7 +166,7 @@ class RuntimeAdapterTests(unittest.TestCase):
         command = str(launch["launch_command"])
         self.assertIn("agents add", command)
         self.assertIn("--agent fluxio_mission_abcd1234_", command)
-        self.assertIn("--model openai-codex/gpt-5.4-mini", command)
+        self.assertIn("--model openai/gpt-5.4-mini", command)
         self.assertIn("--session-id fluxio_mission_abcd1234", command)
         self.assertIn("--thinking medium", command)
         self.assertIn("--json", command)
@@ -175,8 +175,32 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertIn("handling", command)
         self.assertEqual(
             launch["route_contract"]["canonical_model_id"],
-            "openai-codex/gpt-5.4-mini",
+            "openai/gpt-5.4-mini",
         )
+
+    def test_openclaw_rewrites_codex_auth_route_to_current_openai_model_id(self) -> None:
+        adapter = OpenClawRuntimeAdapter()
+        mission = mock.Mock(
+            mission_id="mission_codex1234",
+            objective="Continue with Codex auth",
+            route_configs=[
+                {
+                    "role": "executor",
+                    "provider": "openai-codex",
+                    "model": "gpt-5.5",
+                    "effort": "high",
+                }
+            ],
+        )
+        workspace = mock.Mock(root_path=r"C:\repo")
+
+        launch = adapter.start_mission(mission, workspace)
+
+        command = str(launch["launch_command"])
+        self.assertIn("--model openai/gpt-5.5", command)
+        self.assertNotIn("openai-codex/gpt-5.5", command)
+        self.assertEqual(launch["route_contract"]["provider"], "openai")
+        self.assertEqual(launch["route_contract"]["canonical_model_id"], "openai/gpt-5.5")
 
     def test_openclaw_launch_can_use_local_agent_mode_for_web_backend_env_auth(self) -> None:
         adapter = OpenClawRuntimeAdapter()
@@ -255,7 +279,7 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertEqual(launch["route_contract"]["phase"], "plan")
         self.assertEqual(
             launch["route_contract"]["canonical_model_id"],
-            "openai-codex/gpt-5.4",
+            "openai/gpt-5.4",
         )
 
     def test_hermes_launch_uses_verifier_route_during_verify_phase(self) -> None:
@@ -293,6 +317,55 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertEqual(launch["route_contract"]["role"], "verifier")
         self.assertEqual(launch["route_contract"]["phase"], "verify")
         self.assertIn("--model gpt-5.4", str(launch["launch_command"]))
+
+    def test_opencode_go_routes_use_current_go_model_ids(self) -> None:
+        opencode = OpenCodeRuntimeAdapter()
+        hermes = HermesRuntimeAdapter()
+        openclaw = OpenClawRuntimeAdapter()
+        mission = mock.Mock(
+            mission_id="mission_go1234",
+            objective="Use OpenCode Go MiniMax M3",
+            route_configs=[
+                {
+                    "role": "executor",
+                    "provider": "opencode-go",
+                    "model": "opencode-go/minimax-m3",
+                    "effort": "high",
+                }
+            ],
+        )
+        workspace = mock.Mock(root_path=r"C:\repo")
+
+        opencode_launch = opencode.start_mission(mission, workspace)
+        hermes_contract = hermes._route_contract(mission)
+        openclaw_launch = openclaw.start_mission(mission, workspace)
+
+        self.assertIn("--model opencode-go/minimax-m3", str(opencode_launch["launch_command"]))
+        self.assertEqual(opencode_launch["route_contract"]["canonical_model_id"], "opencode-go/minimax-m3")
+        self.assertEqual(hermes_contract["provider"], "opencode-go")
+        self.assertEqual(hermes_contract["model"], "minimax-m3")
+        self.assertEqual(openclaw_launch["route_contract"]["canonical_model_id"], "opencode-go/minimax-m3")
+
+    def test_opencode_go_legacy_openrouter_aliases_normalize_to_go_ids(self) -> None:
+        opencode = OpenCodeRuntimeAdapter()
+        hermes = HermesRuntimeAdapter()
+        openclaw = OpenClawRuntimeAdapter()
+        mission = mock.Mock(
+            mission_id="mission_goalias1234",
+            objective="Use legacy GLM alias through OpenCode Go",
+            route_configs=[
+                {
+                    "role": "executor",
+                    "provider": "opencode-go",
+                    "model": "openrouter/z-ai/glm-5.2",
+                    "effort": "high",
+                }
+            ],
+        )
+
+        self.assertEqual(opencode._route_contract(mission)["canonical_model_id"], "opencode-go/glm-5.2")
+        self.assertEqual(hermes._route_contract(mission)["model"], "glm-5.2")
+        self.assertEqual(openclaw._route_contract(mission)["canonical_model_id"], "opencode-go/glm-5.2")
 
     @mock.patch("grant_agent.runtimes.hermes.shutil.which", return_value="hermes")
     def test_hermes_update_prefers_native_command_when_available(

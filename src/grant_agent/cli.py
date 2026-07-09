@@ -53,7 +53,7 @@ from .action_executor import (
     prepare_execution_scope,
     requested_scope_for_execution_target,
 )
-from .browser_preflight import write_browser_dependency_preflight
+from .browser_preflight import repair_browser_dependencies, write_browser_dependency_preflight
 from .memory import MemoryStore
 from .mission_control import (
     AGENT_TURN_MODES,
@@ -75,12 +75,17 @@ from .mission_control import (
     record_cross_device_launch_rehearsal_receipt,
     resolve_workspace_sync_conflict,
     resolve_workspace_sync_conflict_batch,
+    refresh_mission_runtime_state,
     sync_mission_state_snapshot,
     _discover_related_delegated_runtime_sessions,
+    _effective_route_contract_for_mission,
+    _mission_runtime_budget_exhausted,
     _runtime_lane_rows_for_mission,
 )
 from .mission_watchdog import (
+    SCOPE_OVERLAP,
     SCOPE_SAFE,
+    SCOPE_UNKNOWN,
     build_watchdog_supervisor_state,
     build_mission_watchdog_report,
     load_watchdog_supervisor_state,
@@ -88,12 +93,15 @@ from .mission_watchdog import (
     write_mission_watchdog_report,
     write_watchdog_supervisor_state,
 )
+from .platform_config import platform_config
 from .models import (
     DelegatedRuntimeSession,
     ExecutionPolicy,
     ExecutionScope,
+    Mission,
     MissionCodeExecutionConfig,
     MissionEvent,
+    WorkspaceProfile,
     utc_now_iso,
 )
 from .modes import ModeRegistry
@@ -1096,6 +1104,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Check whether the runtime host can launch Chromium for browser proof",
     )
     browser_deps_cmd.add_argument("--root", default=".", help="Project root path")
+    browser_deps_cmd.add_argument(
+        "--repair",
+        action="store_true",
+        help="Run the non-interactive dependency repair plan when preflight reports missing browser proof dependencies",
+    )
+    browser_deps_cmd.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print and write the repair plan without installing anything",
+    )
+    browser_deps_cmd.add_argument(
+        "--timeout-seconds",
+        type=int,
+        default=900,
+        help="Maximum time for each repair command",
+    )
 
     runtime_auto_update_cmd = subparsers.add_parser(
         "runtime-auto-update",
@@ -1180,7 +1204,7 @@ def build_parser() -> argparse.ArgumentParser:
     workspace_cmd.add_argument(
         "--route-overrides-json",
         default="[]",
-        help="JSON array of per-role route overrides for planner/executor/verifier",
+        help="JSON array of per-role route overrides for planner/backend/frontend/executor/verifier",
     )
     workspace_cmd.add_argument(
         "--auto-optimize-routing",
@@ -1330,7 +1354,7 @@ def build_parser() -> argparse.ArgumentParser:
     mission_start_cmd.add_argument(
         "--route-overrides-json",
         default="[]",
-        help="Optional per-mission role/provider/model/effort overrides as JSON.",
+        help="Optional per-mission planner/backend/frontend/executor/verifier provider/model/effort overrides as JSON.",
     )
     mission_start_cmd.add_argument(
         "--escalation-destination",
@@ -1410,6 +1434,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     mission_quickstart_cmd.add_argument(
+        "--route-overrides-json",
+        default="[]",
+        help="Optional per-quickstart planner/backend/frontend/executor/verifier route overrides as JSON.",
+    )
+    mission_quickstart_cmd.add_argument(
         "--foreground",
         action="store_true",
         help="Run the first mission cycle in the foreground instead of dispatching asynchronously.",
@@ -1445,6 +1474,7 @@ def build_parser() -> argparse.ArgumentParser:
             "stop",
             "complete",
             "fail-verification",
+            "repair-verification",
             "need-approval",
             "approve-latest",
             "reject-latest",
@@ -1490,7 +1520,7 @@ def build_parser() -> argparse.ArgumentParser:
     mission_route_cmd.add_argument(
         "--role",
         required=True,
-        choices=["planner", "executor", "verifier"],
+        choices=["planner", "backend", "frontend", "executor", "verifier"],
         help="Route role to update",
     )
     mission_route_cmd.add_argument("--provider", required=True, help="Provider id")
@@ -1513,7 +1543,7 @@ def build_parser() -> argparse.ArgumentParser:
     mission_lane_control_cmd.add_argument(
         "--role",
         required=True,
-        choices=["planner", "executor", "verifier"],
+        choices=["planner", "backend", "frontend", "executor", "verifier"],
         help="Lane role controlled by the operator",
     )
     mission_lane_control_cmd.add_argument(
@@ -3231,7 +3261,7 @@ def _mission_storage_pressure_blocker(root: Path, workspace=None) -> dict:
         "code": "nas_storage_pressure_block",
         "storage": {
             "host": pressure.get("host", ""),
-            "mount": pressure.get("mount", "/volume1/Saclay"),
+            "mount": pressure.get("mount", str(platform_config(root).nas_volume_root)),
             "status": pressure.get("status", "critical"),
             "probeTimedOut": bool(pressure.get("probeTimedOut")),
             "probeConnectFailed": bool(pressure.get("probeConnectFailed")),
@@ -3267,13 +3297,14 @@ def _mission_storage_pressure_block_response(root: Path, workspace, mission=None
 
 def _mark_mission_resume_dispatched(mission, dispatch: dict) -> None:
     if dispatch.get("blocked"):
+        reason = str(dispatch.get("reason") or "mission_resume_blocked")
         mission.state.status = "blocked"
-        mission.state.last_error = "nas_storage_pressure_block"
-        mission.state.stop_reason = "nas_storage_pressure"
+        mission.state.last_error = reason
+        mission.state.stop_reason = reason
         mission.state.last_runtime_event = _mission_resume_dispatch_message(dispatch)
         mission.state.planner_loop_status = "blocked"
         mission.proof.summary = _mission_resume_dispatch_summary(dispatch)
-        mission.proof.blocked_by = ["nas_storage_pressure"]
+        mission.proof.blocked_by = [reason]
         return
     mission.state.status = "running"
     mission.state.last_error = None
@@ -3311,6 +3342,495 @@ def _persist_delegated_session_acknowledged(session: DelegatedRuntimeSession) ->
             tmp_path.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def _repair_missing_mission_workspace(
+    root: Path,
+    store: ControlRoomStore,
+    mission: Mission,
+) -> WorkspaceProfile | None:
+    workspace_id = str(mission.workspace_id or "").strip()
+    platform = platform_config(root)
+    opencode_go_routes = [
+        {
+            "role": role,
+            "runtimeId": "hermes",
+            "provider": "opencode-go",
+            "model": "glm-5.2",
+            "effort": "low" if role == "verifier" else "high",
+            "budgetClass": "efficient" if role == "verifier" else "premium",
+            "fallbackPolicy": "provider_rate_limit_repair",
+        }
+        for role in ("planner", "executor", "verifier")
+    ]
+    aliases = {
+        "workspace_285bd5e9": {
+            "name": "vibe-coding-platform",
+            "root_path": str(platform.nas_project_root),
+            "default_runtime": "hermes",
+            "user_profile": "builder",
+            "preferred_harness": "fluxio_hybrid",
+            "execution_target_preference": "nas",
+            "route_overrides": opencode_go_routes,
+        },
+        "e2e_opencodego_smoke": {
+            "name": "E2E OpenCodeGo Smoke",
+            "root_path": str(root / ".agent_control" / "e2e_workspaces" / "opencode_go_smoke"),
+            "default_runtime": "hermes",
+            "user_profile": "builder",
+            "preferred_harness": "fluxio_hybrid",
+            "execution_target_preference": "nas",
+            "route_overrides": opencode_go_routes,
+        },
+    }
+    config = aliases.get(workspace_id)
+    if not config:
+        return None
+    workspace_root = Path(str(config["root_path"]))
+    if not workspace_root.exists():
+        return None
+    workspace = store.upsert_workspace(workspace_id=workspace_id, **config)
+    store.append_event(
+        MissionEvent(
+            mission_id=mission.mission_id,
+            kind="mission.workspace_restored",
+            message="Fluxio restored a missing workspace record before mission dispatch.",
+            metadata={
+                "workspaceId": workspace_id,
+                "rootPath": str(workspace_root),
+                "source": "mission_dispatch_preflight",
+            },
+        )
+    )
+    return workspace
+
+
+def _mark_mission_workspace_missing(
+    store: ControlRoomStore,
+    mission: Mission,
+) -> dict:
+    workspace_id = str(mission.workspace_id or "").strip()
+    reason = "workspace_missing"
+    mission.state.status = "blocked"
+    mission.state.planner_loop_status = "blocked"
+    mission.state.stop_reason = reason
+    mission.state.last_error = f"Unknown workspace for mission: {workspace_id}"
+    mission.state.last_runtime_event = "Mission dispatch blocked because its workspace record is missing."
+    if reason not in mission.state.verification_failures:
+        mission.state.verification_failures.append(reason)
+    if reason not in mission.proof.blocked_by:
+        mission.proof.blocked_by.append(reason)
+    mission.proof.summary = (
+        f"Mission is held because workspace `{workspace_id}` is missing on this control room."
+    )
+    sync_mission_state_snapshot(mission)
+    store.update_mission(mission)
+    store.rebalance_mission_queue(mission.workspace_id)
+    store.append_event(
+        MissionEvent(
+            mission_id=mission.mission_id,
+            kind="mission.workspace_missing",
+            message="Mission dispatch blocked because its workspace record is missing.",
+            metadata={"workspaceId": workspace_id},
+        )
+    )
+    return {
+        "blocked": True,
+        "skipped": True,
+        "reason": reason,
+        "workspaceId": workspace_id,
+        "message": mission.state.last_error,
+    }
+
+
+def _delegated_session_failure_text(session: DelegatedRuntimeSession) -> str:
+    parts: list[str] = []
+    for value in [
+        session.detail,
+        session.last_event,
+        session.target_provider,
+        session.target_model,
+        session.launch_command,
+    ]:
+        if value:
+            parts.append(str(value))
+    for event in list(session.latest_events or [])[-8:]:
+        row = asdict(event) if hasattr(event, "__dataclass_fields__") else dict(event)
+        for key in ("message", "detail", "kind"):
+            value = row.get(key)
+            if value:
+                parts.append(str(value))
+        data = row.get("data")
+        if isinstance(data, dict):
+            for key in ("error", "reason", "model", "provider"):
+                value = data.get(key)
+                if value:
+                    parts.append(str(value))
+    return "\n".join(parts)
+
+
+def _mission_runtime_failure_text(
+    mission: Mission,
+    sessions: list[DelegatedRuntimeSession] | None = None,
+) -> str:
+    state = mission.state
+    proof = mission.proof
+    parts = [
+        mission.runtime_id,
+        state.last_error,
+        state.last_runtime_event,
+        state.stop_reason,
+        proof.summary,
+        " ".join(proof.blocked_by or []),
+        " ".join(state.verification_failures or []),
+    ]
+    for session in sessions or mission.delegated_runtime_sessions or []:
+        parts.append(_delegated_session_failure_text(session))
+    return "\n".join(str(item or "") for item in parts).lower()
+
+
+def _is_openclaw_codex_model_failure(
+    mission: Mission,
+    sessions: list[DelegatedRuntimeSession] | None = None,
+) -> bool:
+    failure_text = _mission_runtime_failure_text(mission, sessions)
+    if "unknown model" not in failure_text and "model_not_found" not in failure_text:
+        return False
+    if "openai-codex/" in failure_text:
+        return True
+    return str(mission.runtime_id or "").strip().lower() == "openclaw" and "gpt-5" in failure_text
+
+
+def _is_provider_rate_limit_failure(
+    mission: Mission,
+    sessions: list[DelegatedRuntimeSession] | None = None,
+) -> bool:
+    failure_text = _mission_runtime_failure_text(mission, sessions)
+    markers = (
+        "rate_limit",
+        "rate limit",
+        "rate-limited",
+        "subscription usage limit",
+        "usage limit",
+        "quota exceeded",
+        "0% left",
+        "retry-after",
+        "throttled",
+        "too many requests",
+    )
+    if not any(marker in failure_text for marker in markers):
+        return False
+    return any(
+        marker in failure_text
+        for marker in (
+            "openai/gpt",
+            "openai-codex",
+            "codex subscription",
+            "codex account",
+            "codex usage",
+            "from=openai/",
+        )
+    )
+
+
+def _route_config_rows(mission: Mission) -> list[dict]:
+    rows: list[dict] = []
+    for item in mission.route_configs or []:
+        if isinstance(item, dict):
+            rows.append(dict(item))
+        elif hasattr(item, "__dataclass_fields__"):
+            rows.append(asdict(item))
+    return rows
+
+
+def _codex_model_for_hermes(model: object, *, provider: object = "") -> str:
+    provider_id = str(provider or "").strip().lower()
+    if provider_id and provider_id not in {"openai", "openai-codex"}:
+        return "gpt-5.5"
+    value = str(model or "").strip()
+    if not value:
+        return "gpt-5.5"
+    lowered = value.lower()
+    if lowered.startswith("openai-codex/") or lowered.startswith("openai/"):
+        return value.split("/", 1)[1]
+    if "/" in value or lowered.startswith(
+        ("claude", "deepseek", "gemini", "glm", "minimax", "qwen", "z-ai")
+    ):
+        return "gpt-5.5"
+    return value
+
+
+def _repair_mission_route_after_runtime_model_failure(
+    mission: Mission,
+    *,
+    sessions: list[DelegatedRuntimeSession] | None = None,
+    trigger: str,
+) -> dict:
+    if not _is_openclaw_codex_model_failure(mission, sessions):
+        return {}
+    old_runtime = str(mission.runtime_id or "").strip().lower()
+    rows = _route_config_rows(mission)
+    current_core_providers = {
+        str(row.get("provider") or "").strip().lower()
+        for row in rows
+        if str(row.get("role") or "").strip().lower() in {"planner", "executor", "verifier"}
+    }
+    if current_core_providers == {"opencode-go"}:
+        return {}
+    by_role = {
+        str(row.get("role") or "").strip().lower(): row
+        for row in rows
+        if str(row.get("role") or "").strip().lower()
+    }
+    repaired_rows: list[dict] = []
+    for role in ("planner", "executor", "verifier"):
+        existing = dict(by_role.get(role) or {"role": role})
+        existing["role"] = role
+        existing["runtimeId"] = "hermes"
+        existing["provider"] = "opencode-go"
+        existing["model"] = _opencode_go_model_for_hermes(existing.get("model"))
+        existing.setdefault("effort", "high")
+        existing["fallback_policy"] = "runtime_error_repair"
+        existing["fallbackPolicy"] = "runtime_error_repair"
+        existing["explanation"] = (
+            "Auto-repaired after the selected Codex model id was rejected; "
+            "Hermes continues through the authenticated OpenCodeGo route."
+        )
+        repaired_rows.append(existing)
+
+    now = datetime.now(timezone.utc)
+    added_seconds = max(
+        3600,
+        int(float(os.environ.get("FLUXIO_ROUTE_REPAIR_BUDGET_HOURS", "4")) * 3600),
+    )
+    elapsed = max(0, int(mission.state.elapsed_runtime_seconds or 0))
+    mission.runtime_id = "hermes"
+    mission.route_configs = repaired_rows
+    mission.effective_route_contract = _effective_route_contract_for_mission(mission)
+    receipt = {
+        "receiptId": f"runtime_route_repaired:{now.isoformat()}",
+        "reason": "OpenClaw unknown model for legacy openai-codex route.",
+        "trigger": trigger,
+        "oldRuntimeId": old_runtime,
+        "newRuntimeId": "hermes",
+        "newProvider": "opencode-go",
+        "newModel": repaired_rows[0]["model"],
+    }
+    mission.effective_route_contract.setdefault("mutationReceipts", []).append(receipt)
+    mission.run_budget.max_runtime_seconds = max(
+        int(mission.run_budget.max_runtime_seconds or 0),
+        elapsed + added_seconds,
+        added_seconds,
+    )
+    mission.run_budget.deadline_at = (now + timedelta(seconds=added_seconds)).isoformat()
+    mission.run_budget.run_until_behavior = "continue_until_blocked"
+    mission.state.remaining_runtime_seconds = added_seconds
+    mission.state.time_budget_status = "running"
+    mission.state.last_budget_pause_reason = ""
+    mission.state.last_error = None
+    mission.state.stop_reason = None
+    mission.state.last_runtime_event = (
+        "Runtime route repaired after the selected Codex model id was rejected."
+    )
+    mission.state.status = "queued"
+    mission.state.planner_loop_status = "idle"
+    mission.planner_loop_status = "idle"
+    mission.state.verification_failures = [
+        item
+        for item in mission.state.verification_failures
+        if item not in {"delegated_runtime_failed", "runtime_budget"}
+    ]
+    mission.proof.blocked_by = [
+        item
+        for item in mission.proof.blocked_by
+        if item not in {"delegated_runtime_failed", "runtime_budget"}
+    ]
+    mission.proof.summary = (
+        "Runtime route repaired to Hermes/OpenCodeGo; Fluxio can continue "
+        "without retrying the rejected Codex model id."
+    )
+    sync_mission_state_snapshot(mission)
+    return receipt
+
+
+def _opencode_go_model_for_hermes(model: object) -> str:
+    value = str(model or "").strip()
+    normalized = value.lower()
+    if normalized.startswith(("opencode-go/", "opencodego/", "opencode/")):
+        normalized = value.split("/", 1)[1].lower()
+    if normalized in {"glm-5.2", "glm5.2", "glm_5.2", "z-ai/glm-5.2", "openrouter/z-ai/glm-5.2"}:
+        return "glm-5.2"
+    if normalized in {"glm-5", "glm5", "glm_5", "z-ai/glm-5", "openrouter/z-ai/glm-5"}:
+        return "glm-5"
+    return "glm-5.2"
+
+
+def _repair_mission_route_after_provider_rate_limit(
+    mission: Mission,
+    *,
+    sessions: list[DelegatedRuntimeSession] | None = None,
+    trigger: str,
+) -> dict:
+    if not _is_provider_rate_limit_failure(mission, sessions):
+        return {}
+    rows = _route_config_rows(mission)
+    current_core_providers = {
+        str(row.get("provider") or "").strip().lower()
+        for row in rows
+        if str(row.get("role") or "").strip().lower() in {"planner", "executor", "verifier"}
+    }
+    if current_core_providers == {"opencode-go"}:
+        return {}
+
+    old_runtime = str(mission.runtime_id or "").strip().lower()
+    by_role = {
+        str(row.get("role") or "").strip().lower(): row
+        for row in rows
+        if str(row.get("role") or "").strip().lower()
+    }
+    repaired_rows: list[dict] = []
+    for role in ("planner", "executor", "verifier"):
+        existing = dict(by_role.get(role) or {"role": role})
+        existing["role"] = role
+        existing["runtimeId"] = "hermes"
+        existing["provider"] = "opencode-go"
+        existing["model"] = _opencode_go_model_for_hermes(existing.get("model"))
+        existing.setdefault("effort", "high")
+        existing["fallback_policy"] = "provider_rate_limit_repair"
+        existing["fallbackPolicy"] = "provider_rate_limit_repair"
+        existing["explanation"] = (
+            "Auto-repaired after the selected OpenAI/Codex lane hit a provider "
+            "usage limit; Hermes continues through the authenticated OpenCodeGo route."
+        )
+        repaired_rows.append(existing)
+
+    now = datetime.now(timezone.utc)
+    added_seconds = max(
+        3600,
+        int(float(os.environ.get("FLUXIO_ROUTE_REPAIR_BUDGET_HOURS", "4")) * 3600),
+    )
+    elapsed = max(0, int(mission.state.elapsed_runtime_seconds or 0))
+    mission.runtime_id = "hermes"
+    mission.route_configs = repaired_rows
+    mission.effective_route_contract = _effective_route_contract_for_mission(mission)
+    receipt = {
+        "receiptId": f"provider_rate_limit_repaired:{now.isoformat()}",
+        "reason": "OpenAI/Codex provider quota or subscription limit reached.",
+        "trigger": trigger,
+        "oldRuntimeId": old_runtime,
+        "newRuntimeId": "hermes",
+        "newProvider": "opencode-go",
+        "newModel": repaired_rows[0]["model"],
+    }
+    mission.effective_route_contract.setdefault("mutationReceipts", []).append(receipt)
+    mission.run_budget.max_runtime_seconds = max(
+        int(mission.run_budget.max_runtime_seconds or 0),
+        elapsed + added_seconds,
+        added_seconds,
+    )
+    mission.run_budget.deadline_at = (now + timedelta(seconds=added_seconds)).isoformat()
+    mission.run_budget.run_until_behavior = "continue_until_blocked"
+    mission.state.remaining_runtime_seconds = added_seconds
+    mission.state.time_budget_status = "running"
+    mission.state.last_budget_pause_reason = ""
+    mission.state.last_error = None
+    mission.state.stop_reason = None
+    mission.state.last_runtime_event = (
+        "Runtime route repaired after the selected provider hit a usage limit."
+    )
+    mission.state.status = "queued"
+    mission.state.planner_loop_status = "idle"
+    mission.planner_loop_status = "idle"
+    mission.state.verification_failures = [
+        item
+        for item in mission.state.verification_failures
+        if item not in {"delegated_runtime_failed", "runtime_budget", "provider_rate_limit"}
+    ]
+    mission.proof.blocked_by = [
+        item
+        for item in mission.proof.blocked_by
+        if item not in {"delegated_runtime_failed", "runtime_budget", "provider_rate_limit"}
+    ]
+    mission.proof.summary = (
+        "Provider usage limit detected; Fluxio switched the mission to Hermes/OpenCodeGo "
+        "and can continue unattended."
+    )
+    sync_mission_state_snapshot(mission)
+    return receipt
+
+
+def _repair_mission_route_after_recoverable_runtime_failure(
+    mission: Mission,
+    *,
+    sessions: list[DelegatedRuntimeSession] | None = None,
+    trigger: str,
+) -> dict:
+    return _repair_mission_route_after_runtime_model_failure(
+        mission,
+        sessions=sessions,
+        trigger=trigger,
+    ) or _repair_mission_route_after_provider_rate_limit(
+        mission,
+        sessions=sessions,
+        trigger=trigger,
+    )
+
+
+def _auto_extend_runtime_budget_for_unattended_resume(
+    mission: Mission,
+    *,
+    trigger: str,
+) -> dict:
+    if mission.run_budget.run_until_behavior != "continue_until_blocked":
+        return {}
+    budget_paused = (
+        str(mission.state.stop_reason or "").strip().lower() == "runtime_budget"
+        or str(mission.state.last_error or "").strip().lower() == "runtime_budget"
+        or (
+            str(mission.state.time_budget_status or "").strip().lower() == "paused"
+            and int(mission.state.remaining_runtime_seconds or 0) <= 0
+        )
+    )
+    if not budget_paused:
+        return {}
+    now = datetime.now(timezone.utc)
+    added_seconds = max(
+        3600,
+        int(float(os.environ.get("FLUXIO_AUTO_RUNTIME_BUDGET_HOURS", "4")) * 3600),
+    )
+    elapsed = max(0, int(mission.state.elapsed_runtime_seconds or 0))
+    mission.run_budget.max_runtime_seconds = max(
+        int(mission.run_budget.max_runtime_seconds or 0),
+        elapsed + added_seconds,
+        added_seconds,
+    )
+    mission.run_budget.deadline_at = (now + timedelta(seconds=added_seconds)).isoformat()
+    mission.run_budget.run_until_behavior = "continue_until_blocked"
+    mission.state.remaining_runtime_seconds = added_seconds
+    mission.state.time_budget_status = "running"
+    mission.state.last_budget_pause_reason = ""
+    mission.state.stop_reason = None
+    mission.state.last_error = None
+    mission.state.last_runtime_event = "Runtime budget auto-extended for unattended resume."
+    mission.state.status = "queued"
+    mission.state.planner_loop_status = "idle"
+    mission.planner_loop_status = "idle"
+    mission.proof.blocked_by = [
+        item for item in mission.proof.blocked_by if item != "runtime_budget"
+    ]
+    mission.proof.summary = (
+        "Runtime budget auto-extended; Fluxio can continue unattended."
+    )
+    receipt = {
+        "receiptId": f"runtime_budget_auto_extended:{now.isoformat()}",
+        "reason": "Mission is configured to continue until blocked.",
+        "trigger": trigger,
+        "addedSeconds": added_seconds,
+        "remainingRuntimeSeconds": mission.state.remaining_runtime_seconds,
+        "maxRuntimeSeconds": mission.run_budget.max_runtime_seconds,
+    }
+    sync_mission_state_snapshot(mission)
+    return receipt
 
 
 def _mission_action_compact_output_enabled() -> bool:
@@ -3416,6 +3936,273 @@ def _mission_action_response_payload(
     return payload
 
 
+REPAIR_REUSE_BLOCKED_STATUSES = {"completed", "failed", "stopped", "verification_failed", "draft"}
+REPAIR_SLOT_PROTECTED_STATUSES = {
+    "active",
+    "delegated_active",
+    "launching",
+    "needs_approval",
+    "resume_dispatched",
+    "running",
+}
+
+
+def _dedupe_text_items(*sources: object, limit: int = 12) -> list[str]:
+    seen: set[str] = set()
+    items: list[str] = []
+    for source in sources:
+        if source is None:
+            continue
+        if isinstance(source, str):
+            candidates = source.splitlines() or [source]
+        elif isinstance(source, dict):
+            candidates = [json.dumps(source, sort_keys=True)]
+        elif isinstance(source, (list, tuple, set)):
+            candidates = list(source)
+        else:
+            candidates = [source]
+        for candidate in candidates:
+            text = re.sub(r"\s+", " ", str(candidate or "")).strip()
+            if not text or text in seen:
+                continue
+            seen.add(text)
+            items.append(text[:600])
+            if len(items) >= limit:
+                return items
+    return items
+
+
+def _verification_repair_failure_lines(mission: Mission) -> list[str]:
+    return _dedupe_text_items(
+        mission.state.verification_failures,
+        mission.proof.failed_checks,
+        mission.proof.blocked_by,
+        mission.state.last_error,
+        mission.state.last_verification_summary,
+        mission.proof.summary,
+        limit=10,
+    ) or ["Verifier reported a mission failure without a detailed failure line."]
+
+
+def _verification_repair_objective(source_mission: Mission) -> str:
+    source_title = source_mission.title or source_mission.objective or source_mission.mission_id
+    failures = "\n".join(
+        f"- {line}" for line in _verification_repair_failure_lines(source_mission)
+    )
+    source_checks = "\n".join(f"- {item}" for item in source_mission.success_checks[:8])
+    source_checks = source_checks or "- Restore the original mission's expected behavior."
+    verification_commands = "\n".join(
+        f"- {item}" for item in source_mission.verification_policy.commands[:8]
+    )
+    verification_commands = verification_commands or "- Use the smallest real browser/build/test proof that demonstrates the fix."
+    return "\n".join(
+        [
+            f"Repair verification failure for mission {source_mission.mission_id}: {source_title}",
+            "",
+            "Fix the real bug that caused the verifier to fail. Do not create a placeholder,",
+            "fake proof, or cosmetic-only workaround. Continue until the failed check is resolved,",
+            "or record the precise blocker with evidence.",
+            "",
+            "Original mission objective:",
+            source_mission.objective or source_title,
+            "",
+            "Verifier failure evidence:",
+            failures,
+            "",
+            "Original success checks:",
+            source_checks,
+            "",
+            "Verification commands or proof path:",
+            verification_commands,
+        ]
+    )
+
+
+def _find_open_verification_repair_mission(
+    store: ControlRoomStore,
+    source_mission_id: str,
+) -> Mission | None:
+    for candidate in store.load_missions():
+        context = candidate.tutorial_context if isinstance(candidate.tutorial_context, dict) else {}
+        state_context = (
+            candidate.state.tutorial_context
+            if isinstance(candidate.state.tutorial_context, dict)
+            else {}
+        )
+        repair_of = str(
+            context.get("repairOfMissionId")
+            or state_context.get("repairOfMissionId")
+            or ""
+        ).strip()
+        repair_kind = str(
+            context.get("repairKind")
+            or state_context.get("repairKind")
+            or ""
+        ).strip()
+        status = str(candidate.state.status or "").strip().lower()
+        if repair_of != source_mission_id or repair_kind != "verification_failed":
+            continue
+        if status in REPAIR_REUSE_BLOCKED_STATUSES:
+            continue
+        return candidate
+    return None
+
+
+def _mission_is_verification_repair(mission: Mission) -> bool:
+    context = mission.tutorial_context if isinstance(mission.tutorial_context, dict) else {}
+    state_context = (
+        mission.state.tutorial_context
+        if isinstance(mission.state.tutorial_context, dict)
+        else {}
+    )
+    return (
+        str(context.get("repairKind") or state_context.get("repairKind") or "").strip()
+        == "verification_failed"
+    )
+
+
+def _promote_verification_repair_mission(
+    store: ControlRoomStore,
+    repair_mission: Mission,
+) -> Mission:
+    missions = store.load_missions()
+    target = next(
+        (item for item in missions if item.mission_id == repair_mission.mission_id),
+        repair_mission,
+    )
+    workspace_missions = [
+        item for item in missions if item.workspace_id == target.workspace_id
+    ]
+    protected_active = next(
+        (
+            item
+            for item in workspace_missions
+            if item.mission_id != target.mission_id
+            and int(item.state.queue_position or 0) == 0
+            and str(item.state.status or "").strip().lower() in REPAIR_SLOT_PROTECTED_STATUSES
+        ),
+        None,
+    )
+    if protected_active is not None:
+        return target
+
+    if str(target.state.status or "").strip().lower() not in REPAIR_SLOT_PROTECTED_STATUSES:
+        target.state.status = "queued"
+    target.state.queue_position = 0
+    target.state.blocking_mission_id = None
+    target.state.queue_reason = ""
+    target.proof.summary = "Verification repair mission reached the front of the workspace queue."
+
+    waiting = [
+        item
+        for item in workspace_missions
+        if item.mission_id != target.mission_id
+        and str(item.state.status or "").strip().lower()
+        not in {"completed", "failed", "stopped", "verification_failed", "draft"}
+    ]
+    waiting.sort(
+        key=lambda item: (
+            item.state.queue_position if item.state.queue_position > 0 else 10_000,
+            item.created_at,
+            item.mission_id,
+        )
+    )
+    target_label = target.title or target.objective or target.mission_id
+    for index, queued in enumerate(waiting, start=1):
+        queued.state.status = "queued"
+        queued.state.queue_position = index
+        queued.state.blocking_mission_id = target.mission_id
+        queued.state.queue_reason = (
+            f"Waiting for verification repair mission '{target_label}' to leave the active slot."
+        )
+        queued.proof.summary = queued.state.queue_reason
+
+    store.save_missions(missions)
+    return store.get_mission(target.mission_id) or target
+
+
+def _ensure_verification_repair_mission(
+    store: ControlRoomStore,
+    source_mission: Mission,
+    workspace,
+) -> tuple[Mission, bool]:
+    existing = _find_open_verification_repair_mission(store, source_mission.mission_id)
+    if existing is not None:
+        return _promote_verification_repair_mission(store, existing), False
+
+    route_overrides = [
+        asdict(item) if hasattr(item, "__dataclass_fields__") else dict(item)
+        for item in source_mission.route_configs
+        if isinstance(item, dict) or hasattr(item, "__dataclass_fields__")
+    ]
+    max_runtime_seconds = max(
+        1800,
+        min(int(source_mission.run_budget.max_runtime_seconds or 7200), 21600),
+    )
+    repair_mission = store.create_mission(
+        workspace_id=source_mission.workspace_id,
+        runtime_id=source_mission.runtime_id or workspace.default_runtime,
+        objective=_verification_repair_objective(source_mission),
+        success_checks=[
+            "Resolve the verifier failure from the source mission.",
+            "Attach real build/test/browser proof for the repaired behavior.",
+            *source_mission.success_checks[:6],
+        ],
+        mode=source_mission.run_budget.mode or "Autopilot",
+        verification_commands=list(source_mission.verification_policy.commands or []),
+        max_runtime_seconds=max_runtime_seconds,
+        selected_profile=source_mission.selected_profile or workspace.user_profile,
+        run_until_behavior="continue_until_blocked",
+        harness_id=source_mission.harness_id or workspace.preferred_harness,
+        code_execution_enabled=bool(source_mission.code_execution.enabled),
+        code_execution_memory=source_mission.code_execution.memory_limit or "4g",
+        code_execution_container_id=source_mission.code_execution.container_id or "",
+        code_execution_required=bool(source_mission.code_execution.required),
+        route_overrides=route_overrides,
+    )
+    repair_context = {
+        "profile": repair_mission.selected_profile,
+        "preferredHarness": repair_mission.harness_id,
+        "repairKind": "verification_failed",
+        "repairOfMissionId": source_mission.mission_id,
+        "sourceMissionTitle": source_mission.title or source_mission.objective,
+        "sourceFailures": _verification_repair_failure_lines(source_mission),
+    }
+    repair_mission.tutorial_context = repair_context
+    repair_mission.state.tutorial_context = repair_context
+    repair_mission.proof.summary = (
+        f"Verification repair mission created for {source_mission.mission_id}."
+    )
+    store.update_mission(repair_mission)
+    repair_mission = _promote_verification_repair_mission(store, repair_mission)
+    store.append_event(
+        MissionEvent(
+            mission_id=source_mission.mission_id,
+            kind="mission.verification_repair_created",
+            message=(
+                f"Verification repair mission {repair_mission.mission_id} created for "
+                f"{source_mission.mission_id}."
+            ),
+            metadata={
+                "repairMissionId": repair_mission.mission_id,
+                "repairKind": "verification_failed",
+            },
+        )
+    )
+    store.append_event(
+        MissionEvent(
+            mission_id=repair_mission.mission_id,
+            kind="mission.repair_context_attached",
+            message=f"Repair mission linked to source mission {source_mission.mission_id}.",
+            metadata={
+                "sourceMissionId": source_mission.mission_id,
+                "sourceFailures": _verification_repair_failure_lines(source_mission),
+            },
+        )
+    )
+    return repair_mission, True
+
+
 def _launch_async_mission_resume(root: Path, mission_id: str) -> dict:
     active = _active_mission_async_dispatches(root, mission_id)
     if active:
@@ -3433,6 +4220,21 @@ def _launch_async_mission_resume(root: Path, mission_id: str) -> dict:
             **storage_blocker,
         }
 
+    store = ControlRoomStore(root)
+    mission = store.get_mission(mission_id)
+    if mission is None:
+        return {
+            "blocked": True,
+            "skipped": True,
+            "reason": "mission_missing",
+            "message": f"Unknown mission id: {mission_id}",
+        }
+    workspace = store.get_workspace(mission.workspace_id)
+    if workspace is None:
+        workspace = _repair_missing_mission_workspace(root, store, mission)
+    if workspace is None:
+        return _mark_mission_workspace_missing(store, mission)
+
     logs_dir = root / ".agent_control" / "mission_async"
     logs_dir.mkdir(parents=True, exist_ok=True)
     log_path = logs_dir / f"{mission_id}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.log"
@@ -3448,7 +4250,7 @@ def _launch_async_mission_resume(root: Path, mission_id: str) -> dict:
         "--action",
         "resume",
     ]
-    env = os.environ.copy()
+    env = runtime_subprocess_env(root)
     python_path_entries = [str(root / "src")]
     existing_python_path = str(env.get("PYTHONPATH", "")).strip()
     if existing_python_path:
@@ -3456,21 +4258,6 @@ def _launch_async_mission_resume(root: Path, mission_id: str) -> dict:
     env["PYTHONPATH"] = os.pathsep.join(
         entry for entry in python_path_entries if entry
     )
-    runtime_bin_candidates = [
-        root / ".agent_control" / "runtime" / "bin",
-        root.parent / "runtime" / "bin",
-        root.parent.parent / "runtime" / "bin",
-        root.parent / "syntelos" / "runtime" / "bin",
-    ]
-    runtime_bin_entries = [
-        str(candidate.resolve())
-        for candidate in runtime_bin_candidates
-        if candidate.exists()
-    ]
-    if runtime_bin_entries:
-        env["PATH"] = os.pathsep.join([*runtime_bin_entries, env.get("PATH", "")])
-        env.setdefault("FLUXIO_RUNTIME_BIN_DIR", runtime_bin_entries[0])
-        env.setdefault("SYNTELOS_RUNTIME_BIN_DIR", runtime_bin_entries[0])
     env["FLUXIO_MISSION_ACTION_COMPACT"] = "1"
     env.setdefault("PYTHONUNBUFFERED", "1")
     with log_path.open("a", encoding="utf-8") as handle:
@@ -3743,27 +4530,496 @@ def _stop_async_mission_resumes(root: Path, mission_id: str) -> list[dict]:
     return stopped
 
 
+AUTONOMOUS_FRONT_RESUME_STATUSES = {"queued"}
+AUTONOMOUS_ACTIVE_DELEGATED_STATUSES = {
+    "launching",
+    "running",
+    "waiting_for_approval",
+}
+AUTONOMOUS_PARALLEL_BLOCKER_STATUSES = {
+    "active",
+    "delegated_active",
+    "launching",
+    "resume_dispatched",
+    "running",
+}
+AUTONOMOUS_APPROVAL_ALLOWED_RISKS = {"", "low", "medium"}
+AUTONOMOUS_APPROVAL_BLOCKED_KINDS = {
+    "git_commit",
+    "git_push",
+    "shell_command",
+    "system_command",
+}
+AUTONOMOUS_APPROVAL_BLOCKED_TERMS = (
+    "delete production",
+    "drop database",
+    "format disk",
+    "git push",
+    "publish secret",
+    "remove secret",
+    "rm -rf",
+    "rotate credential",
+)
+
+
+def _mission_is_front_ready_for_autonomous_resume(
+    mission: Mission,
+    refreshed_sessions: list[DelegatedRuntimeSession],
+) -> bool:
+    if mission.run_budget.run_until_behavior != "continue_until_blocked":
+        return False
+    status = str(mission.state.status or "").strip().lower()
+    if status not in AUTONOMOUS_FRONT_RESUME_STATUSES:
+        return False
+    if int(mission.state.queue_position or 0) != 0:
+        return False
+    if str(mission.state.blocking_mission_id or "").strip():
+        return False
+    if _mission_runtime_budget_exhausted(mission):
+        return False
+    if str(mission.state.stop_reason or "").strip().lower() in {
+        "nas_storage_pressure",
+        "runtime_budget",
+        "workspace_missing",
+    }:
+        return False
+    return not any(
+        str(session.status or "").strip().lower() in AUTONOMOUS_ACTIVE_DELEGATED_STATUSES
+        for session in refreshed_sessions
+    )
+
+
+def _watchdog_latest_pending_action(mission: Mission) -> dict:
+    for raw_record in reversed(list(getattr(mission, "action_history", []) or [])):
+        record = asdict(raw_record) if hasattr(raw_record, "__dataclass_fields__") else raw_record
+        if not isinstance(record, dict):
+            continue
+        gate = record.get("gate") if isinstance(record.get("gate"), dict) else {}
+        proposal = record.get("proposal") if isinstance(record.get("proposal"), dict) else {}
+        if str(gate.get("status") or "").strip().lower() != "pending":
+            continue
+        return {
+            "kind": "local_action",
+            "record": record,
+            "proposal": proposal,
+            "risk": str(gate.get("risk_level") or proposal.get("risk_level") or "").strip().lower(),
+            "actionKind": str(proposal.get("kind") or "").strip().lower(),
+            "mutability": str(proposal.get("mutability_class") or "").strip().lower(),
+            "summary": str(proposal.get("title") or proposal.get("command") or "").strip(),
+        }
+    return {}
+
+
+def _watchdog_latest_pending_delegated_approval(
+    refreshed_sessions: list[DelegatedRuntimeSession],
+) -> dict:
+    for session in reversed(refreshed_sessions):
+        if str(session.status or "").strip().lower() != "waiting_for_approval":
+            continue
+        approval = dict(session.pending_approval or {})
+        return {
+            "kind": "delegated_runtime",
+            "delegatedId": session.delegated_id,
+            "runtimeId": session.runtime_id,
+            "risk": str(approval.get("risk_level") or "medium").strip().lower(),
+            "actionKind": "runtime_delegate",
+            "mutability": str(approval.get("mutability_class") or "write").strip().lower(),
+            "summary": str(approval.get("prompt") or approval.get("request_id") or "").strip(),
+        }
+    return {}
+
+
+def _watchdog_autonomous_approval_decision(
+    mission: Mission,
+    refreshed_sessions: list[DelegatedRuntimeSession],
+) -> dict:
+    if mission.run_budget.run_until_behavior != "continue_until_blocked":
+        return {"approved": False, "reason": "mission_not_unattended"}
+    if str(mission.state.status or "").strip().lower() in {"completed", "failed", "stopped", "draft"}:
+        return {"approved": False, "reason": "mission_terminal_or_draft"}
+
+    pending = _watchdog_latest_pending_delegated_approval(refreshed_sessions)
+    if not pending:
+        pending = _watchdog_latest_pending_action(mission)
+    if not pending:
+        return {"approved": False, "reason": "no_pending_approval"}
+
+    risk = str(pending.get("risk") or "").strip().lower()
+    action_kind = str(pending.get("actionKind") or "").strip().lower()
+    mutability = str(pending.get("mutability") or "").strip().lower()
+    summary = str(pending.get("summary") or "").strip().lower()
+    if risk not in AUTONOMOUS_APPROVAL_ALLOWED_RISKS:
+        return {**pending, "approved": False, "reason": f"risk_not_allowed:{risk or 'unknown'}"}
+    if mutability == "destructive" or action_kind in AUTONOMOUS_APPROVAL_BLOCKED_KINDS:
+        return {**pending, "approved": False, "reason": "destructive_or_command_action"}
+    if any(term in summary for term in AUTONOMOUS_APPROVAL_BLOCKED_TERMS):
+        return {**pending, "approved": False, "reason": "blocked_prompt_terms"}
+    return {**pending, "approved": True, "reason": "unattended_safe_pending_approval"}
+
+
+def _watchdog_auto_parallel_limit() -> int:
+    configured = str(os.environ.get("FLUXIO_WATCHDOG_AUTO_PARALLEL_LIMIT", "")).strip()
+    if not configured:
+        return 3
+    try:
+        return max(0, int(configured))
+    except ValueError:
+        return 3
+
+
+def _parallelize_mission_into_worktree_lane(
+    *,
+    root: Path,
+    store: ControlRoomStore,
+    mission: Mission,
+    workspace: WorkspaceProfile,
+    blocking_mission: Mission,
+    scope_evidence: dict,
+    auto_reason: str = "",
+) -> tuple[Mission, WorkspaceProfile]:
+    parallel_workspace_id = f"{workspace.workspace_id}_parallel_{mission.mission_id[-6:]}"
+    route_overrides = [
+        asdict(item) if not isinstance(item, dict) else item
+        for item in mission.route_configs
+    ]
+    parallel_workspace = store.upsert_workspace(
+        workspace_id=parallel_workspace_id,
+        name=f"{workspace.name} / parallel {mission.mission_id[-6:]}",
+        root_path=workspace.root_path,
+        default_runtime=mission.runtime_id or workspace.default_runtime,
+        user_profile=mission.selected_profile or workspace.user_profile,
+        preferred_harness=mission.harness_id or workspace.preferred_harness,
+        routing_strategy=workspace.routing_strategy,
+        route_overrides=route_overrides or workspace.route_overrides,
+        auto_optimize_routing=workspace.auto_optimize_routing,
+        openai_codex_auth_mode=workspace.openai_codex_auth_mode,
+        minimax_auth_mode=workspace.minimax_auth_mode,
+        commit_message_style=workspace.commit_message_style,
+        execution_target_preference="isolated_worktree",
+        local_project_path=workspace.local_project_path,
+        nas_project_path=workspace.nas_project_path,
+        sync_mode=workspace.sync_mode,
+        sync_direction=workspace.sync_direction,
+        sync_conflict_policy=workspace.sync_conflict_policy,
+        auto_sync_to_nas=workspace.auto_sync_to_nas,
+    )
+    old_workspace_id = mission.workspace_id
+    workspace_root = Path(workspace.root_path).expanduser().resolve()
+    worktree_root = (
+        workspace_root.parent
+        / f".fluxio-worktrees-{workspace_root.name}"
+        / mission.mission_id
+    )
+    mission.workspace_id = parallel_workspace.workspace_id
+    mission.state.queue_position = 0
+    mission.state.blocking_mission_id = None
+    mission.state.queue_reason = ""
+    mission.state.last_budget_pause_reason = ""
+    mission.state.last_error = None
+    mission.state.stop_reason = None
+    mission.execution_scope = ExecutionScope(
+        requested="isolated",
+        strategy="pending",
+        workspace_root=workspace.root_path,
+        execution_root=str(worktree_root),
+        execution_target="worktree",
+        worktree_path=str(worktree_root),
+        isolated=True,
+        status="pending",
+        detail="Mission was split from the serial workspace queue into a dedicated isolated worktree lane.",
+    )
+    scope_safety = str(scope_evidence.get("safety") or "unknown")
+    if scope_safety == SCOPE_UNKNOWN:
+        mission.proof.summary = (
+            "Mission moved to a dedicated isolated worktree lane; first runtime pass must "
+            "report changed files or target paths before merge/reconciliation."
+        )
+    else:
+        mission.proof.summary = (
+            "Mission moved to a dedicated isolated worktree lane for parallel execution."
+        )
+    store.update_mission(mission)
+    store.rebalance_mission_queue(old_workspace_id)
+    metadata = {
+        "oldWorkspaceId": old_workspace_id,
+        "parallelWorkspaceId": parallel_workspace.workspace_id,
+        "blockingMissionId": blocking_mission.mission_id,
+        "executionTargetPreference": "isolated_worktree",
+        "scopeSafety": str(scope_evidence.get("safety") or "unknown"),
+        "scopeEvidence": scope_evidence,
+    }
+    if auto_reason:
+        metadata["autoReason"] = auto_reason
+    store.append_event(
+        MissionEvent(
+            mission_id=mission.mission_id,
+            kind="mission.parallelized_worktree",
+            message=(
+                f"Mission moved from workspace {old_workspace_id} to "
+                f"{parallel_workspace.workspace_id} for isolated parallel execution."
+            ),
+            metadata=metadata,
+        )
+    )
+    return mission, parallel_workspace
+
+
+def _record_watchdog_auto_resume_dispatch(
+    *,
+    root: Path,
+    store: ControlRoomStore,
+    mission: Mission,
+    dispatch: dict,
+    reason: str,
+) -> dict:
+    mission = _reload_mission_before_dispatch_write(store, mission)
+    _mark_mission_resume_dispatched(mission, dispatch)
+    if reason == "isolated_worktree_unknown_scope" and not dispatch.get("blocked"):
+        mission.proof.summary = (
+            f"{mission.proof.summary} Isolated worktree was used because file scope "
+            "was not known yet; first runtime pass must report changed files or "
+            "target paths before merge/reconciliation."
+        )
+    sync_mission_state_snapshot(mission)
+    store.update_mission(mission)
+    metadata = {**dispatch, "autoReason": reason}
+    store.append_event(
+        MissionEvent(
+            mission_id=mission.mission_id,
+            kind="mission.auto_resume_dispatched",
+            message=_mission_resume_event_message(dispatch),
+            metadata=metadata,
+        )
+    )
+    return {
+        "missionId": mission.mission_id,
+        "pid": dispatch.get("pid", 0),
+        "logPath": dispatch.get("logPath", ""),
+        "blocked": bool(dispatch.get("blocked")),
+        "skipped": bool(dispatch.get("skipped")),
+        "reason": dispatch.get("reason", reason),
+        "autoReason": reason,
+    }
+
+
+def _auto_approve_pending_action_and_resume(
+    *,
+    root: Path,
+    store: ControlRoomStore,
+    mission: Mission,
+    workspace: WorkspaceProfile | None,
+    refreshed_sessions: list[DelegatedRuntimeSession],
+) -> dict:
+    decision = _watchdog_autonomous_approval_decision(mission, refreshed_sessions)
+    if not decision.get("approved") or not mission.state.latest_session_id:
+        return {}
+
+    approval_root = Path(workspace.root_path) if workspace and workspace.root_path else root
+    update_result = _update_latest_approval_requirement(
+        root=approval_root,
+        mission=mission,
+        session_id=mission.state.latest_session_id,
+        status="approved",
+        actor="watchdog",
+    )
+    if update_result.get("error") and approval_root != root:
+        update_result = _update_latest_approval_requirement(
+            root=root,
+            mission=mission,
+            session_id=mission.state.latest_session_id,
+            status="approved",
+            actor="watchdog",
+        )
+    if update_result.get("error"):
+        return {}
+
+    if update_result.get("approval_kind") == "local_action" and mission.action_history:
+        latest = mission.action_history[-1]
+        latest_record = asdict(latest) if hasattr(latest, "__dataclass_fields__") else latest
+        if isinstance(latest_record, dict):
+            latest_record.setdefault("gate", {})["status"] = "approved"
+            latest_record.setdefault("gate", {})["approved_by"] = "watchdog"
+            latest_record.setdefault("gate", {})["resolved_at"] = utc_stamp()
+            mission.action_history[-1] = latest_record
+    if update_result.get("approval_kind") == "delegated_runtime":
+        mission.delegated_runtime_sessions = [
+            item
+            if item.delegated_id != update_result["delegated_session"]["delegated_id"]
+            else DelegatedRuntimeSession(**update_result["delegated_session"])
+            for item in mission.delegated_runtime_sessions
+        ]
+        mission.state.delegated_runtime_sessions = [
+            asdict(item) if hasattr(item, "__dataclass_fields__") else item
+            for item in mission.delegated_runtime_sessions
+        ]
+
+    mission.state.status = "queued"
+    mission.state.stop_reason = None
+    mission.state.last_error = None
+    mission.state.pending_mutating_actions = 0
+    mission.state.pending_approval_payload = {}
+    mission.proof.pending_approvals = []
+    mission.proof.blocked_by = [
+        item
+        for item in mission.proof.blocked_by
+        if "approval" not in str(item or "").lower()
+    ]
+    mission.proof.summary = "Watchdog approved a safe pending action for unattended continuation."
+    sync_mission_state_snapshot(mission)
+    store.update_mission(mission)
+    store.rebalance_mission_queue(mission.workspace_id)
+    store.append_event(
+        MissionEvent(
+            mission_id=mission.mission_id,
+            kind="mission.watchdog_auto_approved",
+            message="Watchdog approved a safe pending action for unattended continuation.",
+            metadata={
+                "approvalKind": update_result.get("approval_kind", ""),
+                "risk": decision.get("risk", ""),
+                "actionKind": decision.get("actionKind", ""),
+                "delegatedId": decision.get("delegatedId", ""),
+                "reason": decision.get("reason", ""),
+            },
+        )
+    )
+
+    dispatch = _launch_async_mission_resume(root, mission.mission_id)
+    mission = _reload_mission_before_dispatch_write(store, mission)
+    record = _record_watchdog_auto_resume_dispatch(
+        root=root,
+        store=store,
+        mission=mission,
+        dispatch=dispatch,
+        reason="watchdog_auto_approved_pending_action",
+    )
+    record["approvalKind"] = update_result.get("approval_kind", "")
+    record["approvalRisk"] = decision.get("risk", "")
+    record["actionKind"] = decision.get("actionKind", "")
+    return record
+
+
+def _auto_parallelize_safe_queued_missions(
+    root: Path,
+    store: ControlRoomStore,
+    *,
+    exclude_mission_ids: set[str] | None = None,
+) -> list[dict]:
+    limit = _watchdog_auto_parallel_limit()
+    if limit <= 0:
+        return []
+
+    dispatched: list[dict] = []
+    skipped_ids = set(exclude_mission_ids or set())
+    missions = sorted(
+        store.load_missions(),
+        key=lambda item: int(item.state.queue_position or 0),
+    )
+    by_id = {mission.mission_id: mission for mission in missions}
+    for mission in missions:
+        if len(dispatched) >= limit:
+            break
+        if mission.mission_id in skipped_ids:
+            continue
+        if _active_mission_async_dispatches(root, mission.mission_id):
+            continue
+        if mission.run_budget.run_until_behavior != "continue_until_blocked":
+            continue
+        if str(mission.state.status or "").strip().lower() != "queued":
+            continue
+        if int(mission.state.queue_position or 0) <= 0:
+            continue
+        blocking_mission_id = str(mission.state.blocking_mission_id or "").strip()
+        if not blocking_mission_id:
+            continue
+        workspace = store.get_workspace(mission.workspace_id)
+        if workspace is None:
+            continue
+        blocking_mission = by_id.get(blocking_mission_id) or store.get_mission(
+            blocking_mission_id
+        )
+        if blocking_mission is None:
+            continue
+        blocker_status = str(blocking_mission.state.status or "").strip().lower()
+        if blocker_status not in AUTONOMOUS_PARALLEL_BLOCKER_STATUSES:
+            continue
+        scope_evidence = parallel_dispatch_scope_evidence(blocking_mission, mission)
+        scope_safety = str(scope_evidence.get("safety") or "unknown")
+        if scope_safety == SCOPE_OVERLAP:
+            continue
+        auto_reason = (
+            "isolated_worktree_unknown_scope"
+            if scope_safety == SCOPE_UNKNOWN
+            else "safe_parallel_worktree"
+        )
+
+        mission, parallel_workspace = _parallelize_mission_into_worktree_lane(
+            root=root,
+            store=store,
+            mission=mission,
+            workspace=workspace,
+            blocking_mission=blocking_mission,
+            scope_evidence=scope_evidence,
+            auto_reason=auto_reason,
+        )
+        dispatch = _launch_async_mission_resume(root, mission.mission_id)
+        record = _record_watchdog_auto_resume_dispatch(
+            root=root,
+            store=store,
+            mission=mission,
+            dispatch=dispatch,
+            reason=auto_reason,
+        )
+        record.update(
+            {
+                "parallelWorkspaceId": parallel_workspace.workspace_id,
+                "scopeSafety": scope_evidence.get("safety", "unknown"),
+                "scopeSafetyBasis": scope_evidence.get("safetyBasis", "unknown"),
+            }
+        )
+        dispatched.append(record)
+        skipped_ids.add(mission.mission_id)
+    return dispatched
+
+
 def _auto_resume_ready_delegated_missions(
     root: Path,
     store: ControlRoomStore,
+    *,
+    exclude_mission_ids: set[str] | None = None,
 ) -> list[dict]:
     runtime_supervisor = DelegatedRuntimeSupervisor(root)
     dispatched: list[dict] = []
+    dispatched_mission_ids = set(exclude_mission_ids or set())
     missions = store.load_missions()
     for mission in missions:
+        if mission.mission_id in dispatched_mission_ids:
+            continue
         if mission.run_budget.run_until_behavior != "continue_until_blocked":
             continue
-        if mission.state.status in {"completed", "failed", "stopped"}:
+        if mission.state.status in {"completed", "failed", "stopped", "draft"}:
             continue
         if (
             mission.state.planner_loop_status == "launching"
             and _active_mission_async_dispatches(root, mission.mission_id)
         ):
             continue
+        workspace = store.get_workspace(mission.workspace_id)
+        if not mission.delegated_runtime_sessions:
+            approval_dispatch = _auto_approve_pending_action_and_resume(
+                root=root,
+                store=store,
+                mission=mission,
+                workspace=workspace,
+                refreshed_sessions=[],
+            )
+            if approval_dispatch:
+                dispatched.append(approval_dispatch)
+                dispatched_mission_ids.add(mission.mission_id)
+                continue
         if not mission.delegated_runtime_sessions:
             continue
 
-        refreshed = []
+        refreshed: list[DelegatedRuntimeSession] = []
         missing_sessions = []
         for session in mission.delegated_runtime_sessions:
             try:
@@ -3788,26 +5044,35 @@ def _auto_resume_ready_delegated_missions(
                     metadata={"delegatedSessionIds": missing_sessions},
                 )
             )
-        has_terminal_unacknowledged_session = any(
-            session.status in {"completed", "failed", "stopped"} and not session.acknowledged
+        mission.delegated_runtime_sessions = refreshed
+        mission.state.delegated_runtime_sessions = [asdict(item) for item in refreshed]
+        refresh_mission_runtime_state(mission, refreshed)
+        sync_mission_state_snapshot(mission)
+
+        terminal_unacknowledged = [
+            session
             for session in refreshed
-        )
-        if (
-            mission.state.stop_reason != "delegated_runtime_running"
-            and not has_terminal_unacknowledged_session
-        ):
-            if refreshed != mission.delegated_runtime_sessions:
-                mission.delegated_runtime_sessions = refreshed
-                mission.state.delegated_runtime_sessions = [asdict(item) for item in refreshed]
-                store.update_mission(mission)
-            continue
+            if session.status in {"completed", "failed", "stopped"} and not session.acknowledged
+        ]
+        failed_terminal_unacknowledged = [
+            session for session in terminal_unacknowledged if session.status == "failed"
+        ]
         active_delegated_session = any(
-            session.status in {"launching", "running", "waiting_for_approval"}
+            session.status in AUTONOMOUS_ACTIVE_DELEGATED_STATUSES
             for session in refreshed
         )
         if active_delegated_session:
-            mission.delegated_runtime_sessions = refreshed
-            mission.state.delegated_runtime_sessions = [asdict(item) for item in refreshed]
+            approval_dispatch = _auto_approve_pending_action_and_resume(
+                root=root,
+                store=store,
+                mission=mission,
+                workspace=workspace,
+                refreshed_sessions=refreshed,
+            )
+            if approval_dispatch:
+                dispatched.append(approval_dispatch)
+                dispatched_mission_ids.add(mission.mission_id)
+                continue
             mission.state.status = "running"
             mission.state.last_error = None
             mission.state.stop_reason = None
@@ -3818,10 +5083,203 @@ def _auto_resume_ready_delegated_missions(
             sync_mission_state_snapshot(mission)
             store.update_mission(mission)
             continue
-        if not any(
-            session.status in {"completed", "failed", "stopped"} and not session.acknowledged
-            for session in refreshed
-        ):
+
+        route_repair = _repair_mission_route_after_recoverable_runtime_failure(
+            mission,
+            sessions=refreshed,
+            trigger="watchdog_recoverable_runtime_failure",
+        )
+        if route_repair:
+            terminal_session_ids = [
+                session.delegated_id
+                for session in refreshed
+                if session.status in {"completed", "failed", "stopped"}
+            ]
+            for session in refreshed:
+                if session.status in {"completed", "failed", "stopped"} and not session.acknowledged:
+                    session.acknowledged = True
+                    session.updated_at = utc_now_iso()
+                    _persist_delegated_session_acknowledged(session)
+            mission.delegated_runtime_sessions = refreshed
+            mission.state.delegated_runtime_sessions = [asdict(item) for item in refreshed]
+            sync_mission_state_snapshot(mission)
+            store.update_mission(mission)
+            repair_reason = str(route_repair.get("reason") or "")
+            auto_reason = (
+                "provider_rate_limit_repaired"
+                if "limit" in repair_reason.lower() or "quota" in repair_reason.lower()
+                else "runtime_route_repaired"
+            )
+            store.append_event(
+                MissionEvent(
+                    mission_id=mission.mission_id,
+                    kind="mission.runtime_route_repaired",
+                    message=(
+                        "Watchdog repaired a recoverable runtime route failure and "
+                        "prepared the mission for automatic resume."
+                    ),
+                    metadata={
+                        "receipt": route_repair,
+                        "delegatedSessionIds": terminal_session_ids,
+                    },
+                )
+            )
+            dispatch = _launch_async_mission_resume(root, mission.mission_id)
+            mission = _reload_mission_before_dispatch_write(store, mission)
+            _mark_mission_resume_dispatched(mission, dispatch)
+            if not dispatch.get("blocked"):
+                mission.proof.summary = (
+                    "Runtime route auto-repaired after a recoverable delegated failure; "
+                    + _mission_resume_dispatch_summary(dispatch)
+                )
+            sync_mission_state_snapshot(mission)
+            store.update_mission(mission)
+            store.append_event(
+                MissionEvent(
+                    mission_id=mission.mission_id,
+                    kind="mission.auto_resume_dispatched",
+                    message=_mission_resume_event_message(dispatch),
+                    metadata={
+                        **dispatch,
+                        "autoReason": auto_reason,
+                        "routeRepair": route_repair,
+                    },
+                )
+            )
+            dispatched.append(
+                {
+                    "missionId": mission.mission_id,
+                    "pid": dispatch.get("pid", 0),
+                    "logPath": dispatch.get("logPath", ""),
+                    "blocked": bool(dispatch.get("blocked")),
+                    "reason": dispatch.get("reason", ""),
+                    "autoReason": auto_reason,
+                }
+            )
+            dispatched_mission_ids.add(mission.mission_id)
+            continue
+
+        if not terminal_unacknowledged:
+            store.update_mission(mission)
+            continue
+
+        if failed_terminal_unacknowledged:
+            route_repair = _repair_mission_route_after_recoverable_runtime_failure(
+                mission,
+                sessions=refreshed,
+                trigger="watchdog_failed_delegate",
+            )
+            if route_repair:
+                for session in terminal_unacknowledged:
+                    session.acknowledged = True
+                    session.updated_at = utc_now_iso()
+                    _persist_delegated_session_acknowledged(session)
+                mission.delegated_runtime_sessions = refreshed
+                mission.state.delegated_runtime_sessions = [
+                    asdict(item) for item in refreshed
+                ]
+                sync_mission_state_snapshot(mission)
+                store.update_mission(mission)
+                store.append_event(
+                    MissionEvent(
+                        mission_id=mission.mission_id,
+                        kind="mission.runtime_route_repaired",
+                        message=(
+                            "Watchdog repaired a rejected runtime model route and "
+                            "prepared the mission for automatic resume."
+                        ),
+                        metadata={
+                            "receipt": route_repair,
+                            "delegatedSessionIds": [
+                                session.delegated_id
+                                for session in failed_terminal_unacknowledged
+                            ],
+                        },
+                    )
+                )
+                dispatch = _launch_async_mission_resume(root, mission.mission_id)
+                mission = _reload_mission_before_dispatch_write(store, mission)
+                _mark_mission_resume_dispatched(mission, dispatch)
+                if not dispatch.get("blocked"):
+                    mission.proof.summary = (
+                        "Runtime route auto-repaired after OpenClaw rejected the model; "
+                        + _mission_resume_dispatch_summary(dispatch)
+                    )
+                sync_mission_state_snapshot(mission)
+                store.update_mission(mission)
+                store.append_event(
+                    MissionEvent(
+                        mission_id=mission.mission_id,
+                        kind="mission.auto_resume_dispatched",
+                        message=_mission_resume_event_message(dispatch),
+                        metadata={
+                            **dispatch,
+                            "autoReason": "runtime_route_repaired",
+                            "routeRepair": route_repair,
+                        },
+                    )
+                )
+                dispatched.append(
+                    {
+                        "missionId": mission.mission_id,
+                        "pid": dispatch.get("pid", 0),
+                        "logPath": dispatch.get("logPath", ""),
+                        "blocked": bool(dispatch.get("blocked")),
+                        "reason": dispatch.get("reason", ""),
+                        "autoReason": "runtime_route_repaired",
+                    }
+                )
+                dispatched_mission_ids.add(mission.mission_id)
+                continue
+            for session in terminal_unacknowledged:
+                session.acknowledged = True
+                session.updated_at = utc_now_iso()
+                _persist_delegated_session_acknowledged(session)
+            mission.delegated_runtime_sessions = refreshed
+            mission.state.delegated_runtime_sessions = [asdict(item) for item in refreshed]
+            if mission.state.status != "verification_failed":
+                mission.state.status = "verification_failed"
+            mission.state.stop_reason = mission.state.stop_reason or "delegated_runtime_failed"
+            mission.state.last_error = mission.state.last_error or (
+                failed_terminal_unacknowledged[-1].detail
+                or "Delegated runtime lane failed before mission reconciliation."
+            )
+            if "delegated_runtime_failed" not in mission.state.verification_failures:
+                mission.state.verification_failures.append("delegated_runtime_failed")
+            if "delegated_runtime_failed" not in mission.proof.blocked_by:
+                mission.proof.blocked_by.append("delegated_runtime_failed")
+            mission.proof.summary = (
+                "Delegated runtime lane failed. Fluxio released the workspace slot "
+                "instead of retrying the same dead lane."
+            )
+            sync_mission_state_snapshot(mission)
+            store.update_mission(mission)
+            store.rebalance_mission_queue(mission.workspace_id)
+            store.append_event(
+                MissionEvent(
+                    mission_id=mission.mission_id,
+                    kind="mission.delegated_runtime_failed_reconciled",
+                    message="Watchdog reconciled a failed delegated runtime and released the workspace slot.",
+                    metadata={
+                        "delegatedSessionIds": [
+                            session.delegated_id for session in failed_terminal_unacknowledged
+                        ],
+                        "autoReason": "delegated_runtime_failed_released",
+                    },
+                )
+            )
+            dispatched.append(
+                {
+                    "missionId": mission.mission_id,
+                    "pid": 0,
+                    "logPath": "",
+                    "blocked": False,
+                    "skipped": True,
+                    "reason": "delegated_runtime_failed",
+                    "autoReason": "delegated_runtime_failed_released",
+                }
+            )
+            dispatched_mission_ids.add(mission.mission_id)
             continue
 
         dispatch = _launch_async_mission_resume(root, mission.mission_id)
@@ -3833,12 +5291,7 @@ def _auto_resume_ready_delegated_missions(
                     _persist_delegated_session_acknowledged(session)
         mission.delegated_runtime_sessions = refreshed
         mission.state.delegated_runtime_sessions = [asdict(item) for item in refreshed]
-        mission.state.status = "blocked" if dispatch.get("blocked") else "running"
-        mission.state.stop_reason = "nas_storage_pressure" if dispatch.get("blocked") else None
-        mission.state.last_error = "nas_storage_pressure_block" if dispatch.get("blocked") else None
-        mission.state.planner_loop_status = "blocked" if dispatch.get("blocked") else "launching"
-        mission.planner_loop_status = mission.state.planner_loop_status
-        mission.state.last_runtime_event = _mission_resume_dispatch_message(dispatch)
+        _mark_mission_resume_dispatched(mission, dispatch)
         mission.proof.summary = (
             "Delegated lane finished; automatic reconciliation is blocked by NAS storage pressure."
             if dispatch.get("blocked")
@@ -3866,7 +5319,61 @@ def _auto_resume_ready_delegated_missions(
                 "reason": dispatch.get("reason", ""),
             }
         )
+        dispatched_mission_ids.add(mission.mission_id)
         store.update_mission(mission)
+
+    store = ControlRoomStore(root)
+    parallel_dispatches = _auto_parallelize_safe_queued_missions(
+        root,
+        store,
+        exclude_mission_ids=dispatched_mission_ids,
+    )
+    dispatched.extend(parallel_dispatches)
+    dispatched_mission_ids.update(
+        str(item.get("missionId") or "") for item in parallel_dispatches
+    )
+
+    store = ControlRoomStore(root)
+    for mission in store.load_missions():
+        if mission.mission_id in dispatched_mission_ids:
+            continue
+        if _active_mission_async_dispatches(root, mission.mission_id):
+            continue
+        budget_repair = _auto_extend_runtime_budget_for_unattended_resume(
+            mission,
+            trigger="watchdog_front_queue",
+        )
+        if budget_repair:
+            store.update_mission(mission)
+            store.append_event(
+                MissionEvent(
+                    mission_id=mission.mission_id,
+                    kind="mission.runtime_budget_auto_extended",
+                    message="Watchdog auto-extended runtime budget for unattended resume.",
+                    metadata=budget_repair,
+                )
+            )
+            mission = store.get_mission(mission.mission_id) or mission
+        if not _mission_is_front_ready_for_autonomous_resume(
+            mission,
+            list(mission.delegated_runtime_sessions or []),
+        ):
+            continue
+        dispatch = _launch_async_mission_resume(root, mission.mission_id)
+        dispatched.append(
+            _record_watchdog_auto_resume_dispatch(
+                root=root,
+                store=store,
+                mission=mission,
+                dispatch=dispatch,
+                reason=(
+                    "runtime_budget_auto_extended"
+                    if budget_repair
+                    else "front_queued_mission_ready"
+                ),
+            )
+        )
+        dispatched_mission_ids.add(mission.mission_id)
     return dispatched
 
 
@@ -4478,8 +5985,58 @@ def _sync_mission_from_result(store: ControlRoomStore, mission_id: str, result: 
     artifact_gate = mission_hard_artifact_gate(mission)
 
     store.update_mission(mission)
-    if mission.state.status == "completed":
+    if mission.state.status in {"completed", "verification_failed"}:
         store.rebalance_mission_queue(mission.workspace_id)
+    auto_repair_payload = None
+    if mission.state.status == "verification_failed" and not _mission_is_verification_repair(mission):
+        workspace = store.get_workspace(mission.workspace_id)
+        if workspace is not None:
+            refreshed_mission = store.get_mission(mission.mission_id) or mission
+            repair_mission, repair_created = _ensure_verification_repair_mission(
+                store,
+                refreshed_mission,
+                workspace,
+            )
+            repair_dispatch = None
+            if int(repair_mission.state.queue_position or 0) > 0:
+                repair_dispatch = {
+                    "blocked": True,
+                    "skipped": True,
+                    "reason": "repair_mission_waiting_for_workspace_slot",
+                    "queuePosition": repair_mission.state.queue_position,
+                    "blockingMissionId": repair_mission.state.blocking_mission_id,
+                    "repairMissionId": repair_mission.mission_id,
+                }
+            else:
+                repair_dispatch = _launch_async_mission_resume(
+                    store.root,
+                    repair_mission.mission_id,
+                )
+                repair_mission = _reload_mission_before_dispatch_write(
+                    store,
+                    repair_mission,
+                )
+                _mark_mission_resume_dispatched(repair_mission, repair_dispatch)
+                sync_mission_state_snapshot(repair_mission)
+                store.update_mission(repair_mission)
+                store.append_event(
+                    MissionEvent(
+                        mission_id=repair_mission.mission_id,
+                        kind="mission.resume_dispatched",
+                        message=_mission_resume_event_message(repair_dispatch),
+                        metadata={
+                            **repair_dispatch,
+                            "sourceMissionId": mission.mission_id,
+                            "repairKind": "verification_failed",
+                            "autoRepair": True,
+                        },
+                    )
+                )
+            auto_repair_payload = {
+                "repairMission": asdict(repair_mission),
+                "repairMissionCreated": repair_created,
+                "repairDispatch": repair_dispatch,
+            }
     store.append_event(
         MissionEvent(
             mission_id=mission.mission_id,
@@ -4521,11 +6078,17 @@ def _sync_mission_from_result(store: ControlRoomStore, mission_id: str, result: 
                     "reason": reason,
                 },
             )
-        )
+    )
     cleanup_payload = _cleanup_mission_scope_if_finished(store, mission)
+    extra_payload = {"autoRepair": auto_repair_payload} if auto_repair_payload else {}
     if cleanup_payload:
-        return {"mission": asdict(mission), "result": result, "cleanup": cleanup_payload}
-    return {"mission": asdict(mission), "result": result}
+        return {
+            "mission": asdict(mission),
+            "result": result,
+            "cleanup": cleanup_payload,
+            **extra_payload,
+        }
+    return {"mission": asdict(mission), "result": result, **extra_payload}
 
 
 def _cleanup_mission_scope_if_finished(store: ControlRoomStore, mission) -> dict | None:
@@ -4555,7 +6118,13 @@ def _cleanup_mission_scope_if_finished(store: ControlRoomStore, mission) -> dict
     return cleanup
 
 
-def _update_latest_action_gate(root: Path, session_id: str, status: str) -> dict:
+def _update_latest_action_gate(
+    root: Path,
+    session_id: str,
+    status: str,
+    *,
+    actor: str = "operator",
+) -> dict:
     session_path = root / ".agent_runs" / session_id
     state_path = session_path / "state.json"
     if not state_path.exists():
@@ -4573,7 +6142,7 @@ def _update_latest_action_gate(root: Path, session_id: str, status: str) -> dict
 
     gate["status"] = status
     gate["resolved_at"] = utc_stamp()
-    gate["approved_by"] = "operator"
+    gate["approved_by"] = actor
     payload["action_history"] = history
     state_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return {"ok": True, "state": payload}
@@ -4584,8 +6153,15 @@ def _update_latest_approval_requirement(
     mission,
     session_id: str,
     status: str,
+    *,
+    actor: str = "operator",
 ) -> dict:
-    local_result = _update_latest_action_gate(root=root, session_id=session_id, status=status)
+    local_result = _update_latest_action_gate(
+        root=root,
+        session_id=session_id,
+        status=status,
+        actor=actor,
+    )
     if not local_result.get("error"):
         local_result["approval_kind"] = "local_action"
         return local_result
@@ -4598,7 +6174,7 @@ def _update_latest_approval_requirement(
             resolved = runtime_supervisor.resolve_approval(
                 delegated,
                 status=status,
-                actor="operator",
+                actor=actor,
             )
         except (FileNotFoundError, ValueError) as exc:
             return {"error": str(exc)}
@@ -5050,7 +6626,16 @@ def _run_mission_watchdog_pass(
         workspaces=workspaces,
         stale_minutes=stale_minutes,
     )
-    post_report_dispatches = _auto_resume_ready_delegated_missions(root, ControlRoomStore(root))
+    already_dispatched_mission_ids = {
+        str(item.get("missionId") or "")
+        for item in auto_resume_dispatches
+        if item.get("missionId")
+    }
+    post_report_dispatches = _auto_resume_ready_delegated_missions(
+        root,
+        ControlRoomStore(root),
+        exclude_mission_ids=already_dispatched_mission_ids,
+    )
     if post_report_dispatches:
         auto_resume_dispatches.extend(post_report_dispatches)
         store = ControlRoomStore(root)
@@ -5304,6 +6889,26 @@ def cmd_mission_watchdog(args: argparse.Namespace) -> int:
 
     max_runs = max(0, int(getattr(args, "max_runs", 1) or 0))
     interval_seconds = max(0, int(getattr(args, "interval_seconds", 1200) or 0))
+    stale_minutes = max(1, int(getattr(args, "stale_minutes", 60) or 60))
+    startup_supervisor_state = build_watchdog_supervisor_state(
+        root=root,
+        interval_seconds=interval_seconds,
+        stale_minutes=stale_minutes,
+        runs_completed=0,
+        report={
+            "checkedAt": started_at,
+            "summary": {"issueCount": 0},
+            "problemReport": {
+                "status": "starting",
+                "problemCount": 0,
+                "nextAction": "Mission watchdog loop is starting its first pass.",
+            },
+            "nextAction": "Mission watchdog loop is starting its first pass.",
+        },
+        started_at=started_at,
+        loop_mode="ongoing" if max_runs == 0 else "bounded",
+    )
+    write_watchdog_supervisor_state(root, startup_supervisor_state)
     runs: list[dict] = []
     run_index = 0
     while max_runs == 0 or run_index < max_runs:
@@ -5336,9 +6941,16 @@ def cmd_mission_watchdog(args: argparse.Namespace) -> int:
 
 def cmd_browser_deps_preflight(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
-    payload = write_browser_dependency_preflight(root)
+    if getattr(args, "repair", False):
+        payload = repair_browser_dependencies(
+            root,
+            dry_run=bool(getattr(args, "dry_run", False)),
+            timeout_seconds=int(getattr(args, "timeout_seconds", 900) or 900),
+        )
+    else:
+        payload = write_browser_dependency_preflight(root)
     print(json.dumps(payload, indent=2))
-    return 0 if payload.get("status") in {"passed", "missing_browser", "dependency_missing"} else 1
+    return 0 if payload.get("status") in {"passed", "missing_browser", "dependency_missing", "planned"} else 1
 
 
 def cmd_workspace_save(args: argparse.Namespace) -> int:
@@ -5719,11 +7331,14 @@ def cmd_mission_quickstart(args: argparse.Namespace) -> int:
         success_checks = [
             "Mission produces reviewable proof with no failed checks or pending approvals."
         ]
+    route_overrides = _parse_route_overrides_json(
+        getattr(args, "route_overrides_json", "[]")
+    )
     turn_mode_launch = apply_agent_turn_mode_to_launch(
         turn_mode=getattr(args, "turn_mode", "standard"),
         objective=args.objective,
         success_checks=success_checks,
-        route_overrides=workspace.route_overrides or [],
+        route_overrides=route_overrides or workspace.route_overrides or [],
         mode=getattr(args, "mode", "Autopilot"),
         budget_hours=getattr(args, "budget_hours", 4),
     )
@@ -5825,16 +7440,32 @@ def cmd_mission_action(args: argparse.Namespace) -> int:
 
     workspace = store.get_workspace(mission.workspace_id)
     if workspace is None:
+        workspace = _repair_missing_mission_workspace(root, store, mission)
+    if workspace is None:
+        blocked = _mark_mission_workspace_missing(store, mission)
         print(
             json.dumps(
-                {"error": f"Unknown workspace for mission: {mission.workspace_id}"},
+                {
+                    "error": blocked["message"],
+                    "blocked": True,
+                    "reason": blocked["reason"],
+                    "workspaceId": blocked["workspaceId"],
+                },
                 indent=2,
             )
         )
         return 1
+    verification_repair_mission = None
+    verification_repair_created = False
+    verification_repair_dispatch = None
     should_launch_or_resume = args.action == "resume" or (
         bool(getattr(args, "launch_async", False))
-        and args.action in {"parallelize-worktree", "extend-budget"}
+        and args.action in {
+            "parallelize-worktree",
+            "extend-budget",
+            "fail-verification",
+            "repair-verification",
+        }
     )
     if should_launch_or_resume:
         storage_blocker = _mission_storage_pressure_blocker(root, workspace)
@@ -5852,6 +7483,22 @@ def cmd_mission_action(args: argparse.Namespace) -> int:
             )
             return 1
     runtime_supervisor = DelegatedRuntimeSupervisor(root)
+
+    if args.action == "extend-budget" and mission.state.status in {"completed", "failed", "stopped"}:
+        print(
+            json.dumps(
+                _mission_action_response_payload(
+                    store,
+                    mission,
+                    error=(
+                        "Cannot extend a terminal mission. Start a new mission or resume a "
+                        "non-terminal repair mission instead."
+                    ),
+                ),
+                indent=2,
+            )
+        )
+        return 1
 
     if args.action == "parallelize-worktree":
         if mission.state.queue_position <= 0:
@@ -5892,18 +7539,13 @@ def cmd_mission_action(args: argparse.Namespace) -> int:
             return 1
         scope_evidence = parallel_dispatch_scope_evidence(blocking_mission, mission)
         scope_safety = str(scope_evidence.get("safety") or "unknown")
-        if scope_safety != SCOPE_SAFE:
-            error_message = (
-                "Refusing to parallelize without disjoint live file-scope evidence."
-                if scope_safety != "overlap"
-                else "Refusing to parallelize because live file-scope evidence overlaps."
-            )
+        if scope_safety == SCOPE_OVERLAP:
             print(
                 json.dumps(
                     _mission_action_response_payload(
                         store,
                         mission,
-                        error=error_message,
+                        error="Refusing to parallelize because live file-scope evidence overlaps.",
                         blockingMission=asdict(blocking_mission),
                         scopeSafety=scope_safety,
                         scopeEvidence=scope_evidence,
@@ -5912,84 +7554,25 @@ def cmd_mission_action(args: argparse.Namespace) -> int:
                 )
             )
             return 1
-        parallel_workspace_id = f"{workspace.workspace_id}_parallel_{mission.mission_id[-6:]}"
-        route_overrides = [
-            asdict(item) if not isinstance(item, dict) else item
-            for item in mission.route_configs
-        ]
-        parallel_workspace = store.upsert_workspace(
-            workspace_id=parallel_workspace_id,
-            name=f"{workspace.name} / parallel {mission.mission_id[-6:]}",
-            root_path=workspace.root_path,
-            default_runtime=mission.runtime_id or workspace.default_runtime,
-            user_profile=mission.selected_profile or workspace.user_profile,
-            preferred_harness=mission.harness_id or workspace.preferred_harness,
-            routing_strategy=workspace.routing_strategy,
-            route_overrides=route_overrides or workspace.route_overrides,
-            auto_optimize_routing=workspace.auto_optimize_routing,
-            openai_codex_auth_mode=workspace.openai_codex_auth_mode,
-            minimax_auth_mode=workspace.minimax_auth_mode,
-            commit_message_style=workspace.commit_message_style,
-            execution_target_preference="isolated_worktree",
-            local_project_path=workspace.local_project_path,
-            nas_project_path=workspace.nas_project_path,
-            sync_mode=workspace.sync_mode,
-            sync_direction=workspace.sync_direction,
-            sync_conflict_policy=workspace.sync_conflict_policy,
-            auto_sync_to_nas=workspace.auto_sync_to_nas,
-        )
-        old_workspace_id = mission.workspace_id
-        workspace_root = Path(workspace.root_path).expanduser().resolve()
-        worktree_root = (
-            workspace_root.parent
-            / f".fluxio-worktrees-{workspace_root.name}"
-            / mission.mission_id
-        )
-        mission.workspace_id = parallel_workspace.workspace_id
-        mission.state.queue_position = 0
-        mission.state.blocking_mission_id = None
-        mission.state.queue_reason = ""
-        mission.state.last_budget_pause_reason = ""
-        mission.state.last_error = None
-        mission.state.stop_reason = None
-        mission.execution_scope = ExecutionScope(
-            requested="isolated",
-            strategy="pending",
-            workspace_root=workspace.root_path,
-            execution_root=str(worktree_root),
-            execution_target="worktree",
-            worktree_path=str(worktree_root),
-            isolated=True,
-            status="pending",
-            detail="Mission was split from the serial workspace queue into a dedicated isolated worktree lane.",
-        )
-        mission.proof.summary = (
-            "Mission moved to a dedicated isolated worktree lane for safe parallel execution."
-        )
-        store.update_mission(mission)
-        store.rebalance_mission_queue(old_workspace_id)
-        store.append_event(
-            MissionEvent(
-                mission_id=mission.mission_id,
-                kind="mission.parallelized_worktree",
-                message=(
-                    f"Mission moved from workspace {old_workspace_id} to "
-                    f"{parallel_workspace.workspace_id} for isolated parallel execution."
-                ),
-                metadata={
-                    "oldWorkspaceId": old_workspace_id,
-                    "parallelWorkspaceId": parallel_workspace.workspace_id,
-                    "executionTargetPreference": "isolated_worktree",
-                    "scopeSafety": scope_safety,
-                    "scopeEvidence": scope_evidence,
-                },
-            )
+        mission, parallel_workspace = _parallelize_mission_into_worktree_lane(
+            root=root,
+            store=store,
+            mission=mission,
+            workspace=workspace,
+            blocking_mission=blocking_mission,
+            scope_evidence=scope_evidence,
         )
         dispatch = None
         if bool(getattr(args, "launch_async", False)):
             dispatch = _launch_async_mission_resume(root, mission.mission_id)
             mission = _reload_mission_before_dispatch_write(store, mission)
             _mark_mission_resume_dispatched(mission, dispatch)
+            if scope_safety == SCOPE_UNKNOWN and not dispatch.get("blocked"):
+                mission.proof.summary = (
+                    f"{mission.proof.summary} Isolated worktree was used because file scope "
+                    "was not known yet; first runtime pass must report changed files or "
+                    "target paths before merge/reconciliation."
+                )
             sync_mission_state_snapshot(mission)
             store.update_mission(mission)
             store.append_event(
@@ -6032,6 +7615,40 @@ def cmd_mission_action(args: argparse.Namespace) -> int:
                 )
             )
             return 1
+        route_repair = _repair_mission_route_after_recoverable_runtime_failure(
+            mission,
+            sessions=list(mission.delegated_runtime_sessions or []),
+            trigger="manual_resume",
+        )
+        if route_repair:
+            store.update_mission(mission)
+            store.append_event(
+                MissionEvent(
+                    mission_id=mission.mission_id,
+                    kind="mission.runtime_route_repaired",
+                    message=(
+                        "Resume repaired a recoverable runtime route failure before "
+                        "launching the mission again."
+                    ),
+                    metadata={"receipt": route_repair},
+                )
+            )
+            mission = store.get_mission(mission.mission_id) or mission
+        budget_repair = _auto_extend_runtime_budget_for_unattended_resume(
+            mission,
+            trigger="manual_resume",
+        )
+        if budget_repair:
+            store.update_mission(mission)
+            store.append_event(
+                MissionEvent(
+                    mission_id=mission.mission_id,
+                    kind="mission.runtime_budget_auto_extended",
+                    message="Resume auto-extended runtime budget before launching the mission again.",
+                    metadata=budget_repair,
+                )
+            )
+            mission = store.get_mission(mission.mission_id) or mission
         if not mission.state.latest_session_id:
             adapters = runtime_adapter_map()
             adapter = adapters.get(mission.runtime_id)
@@ -6359,11 +7976,24 @@ def cmd_mission_action(args: argparse.Namespace) -> int:
             )
         else:
             mission.proof.summary = "Mission marked complete by operator."
-    elif args.action == "fail-verification":
+    elif args.action in {"fail-verification", "repair-verification"}:
         mission.state.status = "verification_failed"
         if not mission.state.verification_failures:
-            mission.state.verification_failures = ["Manual verification failure"]
-        mission.proof.failed_checks = mission.state.verification_failures
+            mission.state.verification_failures = [
+                (
+                    "Verification repair requested by operator"
+                    if args.action == "repair-verification"
+                    else "Manual verification failure"
+                )
+            ]
+        mission.proof.failed_checks = _dedupe_text_items(
+            mission.proof.failed_checks,
+            mission.state.verification_failures,
+            limit=20,
+        )
+        mission.state.last_error = None
+        mission.state.stop_reason = mission.state.stop_reason or "verification_failed"
+        mission.state.planner_loop_status = "paused"
         route_rollback_receipt = _rollback_latest_route_mutation_after_verification_failure(mission)
         if route_rollback_receipt:
             mission.state.last_runtime_event = (
@@ -6372,7 +8002,60 @@ def cmd_mission_action(args: argparse.Namespace) -> int:
             )
             mission.proof.summary = mission.state.last_runtime_event
         else:
-            mission.proof.summary = "Mission needs intervention after verification failure."
+            mission.proof.summary = "Verification repair mission is being prepared."
+        sync_mission_state_snapshot(mission)
+        store.update_mission(mission)
+        store.rebalance_mission_queue(mission.workspace_id)
+        mission = store.get_mission(mission.mission_id) or mission
+        verification_repair_mission, verification_repair_created = _ensure_verification_repair_mission(
+            store,
+            mission,
+            workspace,
+        )
+        if bool(getattr(args, "launch_async", False)):
+            repair_to_launch = (
+                store.get_mission(verification_repair_mission.mission_id)
+                or verification_repair_mission
+            )
+            if int(repair_to_launch.state.queue_position or 0) > 0:
+                verification_repair_dispatch = {
+                    "blocked": True,
+                    "skipped": True,
+                    "reason": "repair_mission_waiting_for_workspace_slot",
+                    "queuePosition": repair_to_launch.state.queue_position,
+                    "blockingMissionId": repair_to_launch.state.blocking_mission_id,
+                    "repairMissionId": repair_to_launch.mission_id,
+                }
+            else:
+                verification_repair_dispatch = _launch_async_mission_resume(
+                    root,
+                    repair_to_launch.mission_id,
+                )
+                repair_to_launch = _reload_mission_before_dispatch_write(
+                    store,
+                    repair_to_launch,
+                )
+                _mark_mission_resume_dispatched(
+                    repair_to_launch,
+                    verification_repair_dispatch,
+                )
+                sync_mission_state_snapshot(repair_to_launch)
+                store.update_mission(repair_to_launch)
+                store.append_event(
+                    MissionEvent(
+                        mission_id=repair_to_launch.mission_id,
+                        kind="mission.resume_dispatched",
+                        message=_mission_resume_event_message(
+                            verification_repair_dispatch
+                        ),
+                        metadata={
+                            **verification_repair_dispatch,
+                            "sourceMissionId": mission.mission_id,
+                            "repairKind": "verification_failed",
+                        },
+                    )
+                )
+                verification_repair_mission = repair_to_launch
     elif args.action == "need-approval":
         mission.state.status = "needs_approval"
         mission.escalation_policy.pending_count = max(
@@ -6385,7 +8068,7 @@ def cmd_mission_action(args: argparse.Namespace) -> int:
     mission.escalation_policy.preview_message = build_escalation_preview(mission)
     sync_mission_state_snapshot(mission)
     store.update_mission(mission)
-    if mission.state.status in {"completed", "stopped"}:
+    if mission.state.status in {"completed", "stopped", "verification_failed"}:
         store.rebalance_mission_queue(mission.workspace_id)
     cleanup_payload = _cleanup_mission_scope_if_finished(store, mission)
     store.append_event(
@@ -6405,12 +8088,25 @@ def cmd_mission_action(args: argparse.Namespace) -> int:
                     if "route_rollback_receipt" in locals() and route_rollback_receipt
                     else {}
                 ),
+                **(
+                    {
+                        "repairMissionId": verification_repair_mission.mission_id,
+                        "repairMissionCreated": verification_repair_created,
+                    }
+                    if verification_repair_mission is not None
+                    else {}
+                ),
             },
         )
     )
     final_extra: dict[str, object] = {}
     if "route_rollback_receipt" in locals() and route_rollback_receipt:
         final_extra["routeRollbackReceipt"] = route_rollback_receipt
+    if verification_repair_mission is not None:
+        final_extra["repairMission"] = asdict(verification_repair_mission)
+        final_extra["repairMissionCreated"] = verification_repair_created
+    if verification_repair_dispatch is not None:
+        final_extra["repairDispatch"] = verification_repair_dispatch
     if args.action == "stop" and "stopped_async_resumes" in locals():
         final_extra["stoppedAsyncResumes"] = stopped_async_resumes
     if cleanup_payload:
@@ -6637,7 +8333,7 @@ def _rollback_latest_route_mutation_after_verification_failure(mission: Mission)
         ]
     else:
         next_rows = [item for item in rows if item.get("role") != role and item.get("role")]
-    role_order = {"planner": 0, "executor": 1, "verifier": 2}
+    role_order = {"planner": 0, "backend": 1, "frontend": 2, "executor": 3, "verifier": 4}
     next_rows = sorted(next_rows, key=lambda item: role_order.get(item.get("role", ""), 99))
     receipt = {
         "schema": "fluxio.route_rollback_receipt.v1",
@@ -6733,7 +8429,7 @@ def cmd_mission_route(args: argparse.Namespace) -> int:
         rows = [new_route if item.get("role") == role else item for item in existing]
     else:
         rows = [*existing, new_route]
-    role_order = {"planner": 0, "executor": 1, "verifier": 2}
+    role_order = {"planner": 0, "backend": 1, "frontend": 2, "executor": 3, "verifier": 4}
     rows = sorted(rows, key=lambda item: role_order.get(item.get("role", ""), 99))
     receipt = {
         "schema": "fluxio.route_mutation_receipt.v1",

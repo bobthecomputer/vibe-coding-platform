@@ -17,6 +17,11 @@ from .mission_control import (
 from .delivery_receipt import ntfy_status, web_push_status
 from .demo_runner import build_red_team_escalation_audit, build_red_team_escalation_trend, normalize_red_team_pressure
 from .onboarding import detect_onboarding_status, invalidate_onboarding_status_cache
+from .platform_config import platform_config
+
+
+def _default_nas_mount_label() -> str:
+    return str(platform_config().nas_volume_root)
 
 
 T3_CODE_BENCHMARK = {
@@ -707,7 +712,7 @@ def render_system_audit_markdown(audit: dict[str, Any]) -> str:
                 "",
                 f"- Source report: `{nas_storage_pressure.get('sourcePath', '')}`",
                 f"- Checked at: `{nas_storage_pressure.get('checkedAt', '')}`",
-                f"- Mount: `{nas_storage_pressure.get('mount', '/volume1/Saclay')}`",
+                f"- Mount: `{nas_storage_pressure.get('mount', _default_nas_mount_label())}`",
                 f"- Status: `{nas_storage_pressure.get('status', 'unknown')}`"
                 f"{' (bounded SSH probe failed)' if storage_probe_failed else ''}",
                 (
@@ -5446,13 +5451,13 @@ def _system_loss_breakdown(
                 ),
                 "evidence": (
                     (
-                        f"{storage.get('mount', '/volume1/Saclay')} bounded storage probe could not connect before current df data returned. "
+                        f"{storage.get('mount', _default_nas_mount_label())} bounded storage probe could not connect before current df data returned. "
                         if storage.get("probeConnectFailed")
                         else (
-                        f"{storage.get('mount', '/volume1/Saclay')} bounded storage probe timed out before current df data returned. "
+                        f"{storage.get('mount', _default_nas_mount_label())} bounded storage probe timed out before current df data returned. "
                         if storage_probe_timed_out
                         else (
-                            f"{storage.get('mount', '/volume1/Saclay')} is "
+                            f"{storage.get('mount', _default_nas_mount_label())} is "
                             f"{int(storage.get('usedPercent') or 0)}% used with "
                             f"{int(storage.get('availableBytes') or 0)} available bytes. "
                         )
@@ -7364,7 +7369,7 @@ def _nas_storage_probe_failed(storage: dict[str, Any] | None) -> bool:
 def _nas_storage_pressure_sentence(storage: dict[str, Any] | None) -> str:
     if not isinstance(storage, dict) or not storage:
         return "NAS storage pressure evidence is missing."
-    mount = storage.get("mount", "/volume1/Saclay")
+    mount = storage.get("mount", _default_nas_mount_label())
     if storage.get("probeConnectFailed"):
         return (
             f"{mount} storage is unverified because the bounded SSH probe could not connect "

@@ -445,6 +445,27 @@ export function ImagePlaygroundSurface({ callBackend }) {
     };
   }, [queueItems.length, queueSummary.done, queueSummary.failed, queueSummary.pending, queueSummary.running]);
 
+  const providerBlockedDiagnostics = useMemo(() => {
+    if (!providerBlockedState) return [];
+    const details = providerBlockedState.details && typeof providerBlockedState.details === "object"
+      ? providerBlockedState.details
+      : {};
+    const authStatus = details.authStatus && typeof details.authStatus === "object" ? details.authStatus : {};
+    const expected = details.expected && typeof details.expected === "object" ? details.expected : {};
+    const reported = details.reported && typeof details.reported === "object" ? details.reported : {};
+    return [
+      ["Provider", providerBlockedState.provider || ""],
+      ["Provider id", providerBlockedState.providerId || ""],
+      ["Model", providerBlockedState.model || ""],
+      ["Route", providerBlockedState.route || ""],
+      ["Reason", providerBlockedState.blockedReason || ""],
+      ["Request", providerBlockedState.requestId || ""],
+      ["Expected", [expected.provider, expected.model].filter(Boolean).join(" / ")],
+      ["Reported", [reported.provider, reported.model].filter(Boolean).join(" / ")],
+      ["Auth", authStatus.source ? `${authStatus.source}${authStatus.authenticated ? " authenticated" : " not authenticated"}` : ""],
+    ].filter(([, value]) => String(value || "").trim());
+  }, [providerBlockedState]);
+
   const skillSummary = useMemo(() => ({
     draft: skillDrafts.filter(item => item.state === "draft").length,
     review: skillDrafts.filter(item => item.state === "review").length,
@@ -503,6 +524,7 @@ export function ImagePlaygroundSurface({ callBackend }) {
         src: imageSourceForRecord(item),
         manifestUrl: manifestUrlForRecord(item),
         requestId: item.requestId || "",
+        historyId: item.historyId || "",
       }));
     const fromHistory = project.history
       .filter(item => imageSourceForRecord(item))
@@ -513,6 +535,7 @@ export function ImagePlaygroundSurface({ callBackend }) {
         src: imageSourceForRecord(item),
         manifestUrl: manifestUrlForRecord(item),
         requestId: item.requestId || "",
+        historyId: item.id || "",
       }));
     const seen = new Set();
     return [...fromReferences, ...fromHistory].filter(item => {
@@ -1800,7 +1823,13 @@ export function ImagePlaygroundSurface({ callBackend }) {
         setProviderBlockedState({
           status: result.status || "unavailable",
           provider: result.provider || provider.name,
+          providerId: result.providerId || provider.id,
+          model: result.model || provider.model || "",
+          route: result.route || result.meta?.route || "codex_subscription",
+          blockedReason: result.blockedReason || result.meta?.blockedReason || result.meta?.receipt?.failureReason || "",
           message: result.message || "Codex subscription image route is blocked for this request.",
+          details: result.details || result.meta?.details || {},
+          requestId: result.meta?.requestId || "",
         });
         pushOperationEvent("Provider blocked", result.message || "Codex subscription route was unavailable for this request.", "warn");
         postSliceOutcomeSummary(operation === "edit" ? "Continue slice blocked" : "Generation slice blocked", {
@@ -1975,11 +2004,11 @@ export function ImagePlaygroundSurface({ callBackend }) {
         </div>
       </section>
 
-      <section className="image-library-view image-glass-panel" aria-label="Generated image library">
+      <section className="image-library-view image-glass-panel" aria-label="My images gallery">
         <div className="image-library-head">
           <div>
             <p className="reference-kicker">Library</p>
-            <h2>Generated images</h2>
+            <h2>My images</h2>
           </div>
           <span>{libraryItems.length} artifacts</span>
         </div>
@@ -1991,6 +2020,18 @@ export function ImagePlaygroundSurface({ callBackend }) {
                 <strong>{item.title}</strong>
                 <span>{item.provider}</span>
                 {item.manifestUrl ? <a href={item.manifestUrl} rel="noreferrer" target="_blank">Manifest</a> : null}
+                <button
+                  disabled={!item.historyId}
+                  onClick={() => {
+                    if (item.historyId) {
+                      focusHistoryItem(item.historyId);
+                      focusFirstAnnotationForHistoryItem(item.historyId);
+                    }
+                  }}
+                  type="button"
+                >
+                  Edit/annotate
+                </button>
               </div>
             </article>
           ))}
@@ -2157,7 +2198,17 @@ export function ImagePlaygroundSurface({ callBackend }) {
             <div className="image-provider-fallback" role="status">
               <strong>{providerBlockedState.provider} blocked</strong>
               <p>{providerBlockedState.message}</p>
-              <small>Route evidence: Codex subscription proof was not accepted for this request.</small>
+              {providerBlockedDiagnostics.length ? (
+                <dl className="image-provider-diagnostics">
+                  {providerBlockedDiagnostics.map(([label, value]) => (
+                    <div key={label}>
+                      <dt>{label}</dt>
+                      <dd>{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : null}
+              <small>Route evidence: GPT-Image-2 did not return an editable provider layer for this request.</small>
             </div>
           ) : null}
           <p className="image-status-line">{providerMessage}</p>

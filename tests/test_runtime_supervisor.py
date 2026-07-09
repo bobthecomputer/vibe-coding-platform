@@ -87,6 +87,53 @@ class RuntimeSupervisorTests(unittest.TestCase):
             self.assertEqual(refreshed.status, "completed")
             self.assertEqual(refreshed.delegated_id, "delegate_stale")
 
+    def test_refresh_session_recovers_configured_nas_project_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "FLUXIO_NAS_VOLUME_ROOT": "/srv/nas",
+                    "FLUXIO_NAS_PROJECT_NAME": "custom-app",
+                    "FLUXIO_WINDOWS_NAS_VOLUME_MIRROR": "D:/nas",
+                },
+            ):
+                supervisor = DelegatedRuntimeSupervisor(root)
+                sessions_dir = root / ".agent_control" / "runtime_sessions"
+                session_path = sessions_dir / "delegate_custom.json"
+                session_path.write_text(
+                    json.dumps(
+                        {
+                            "delegated_id": "delegate_custom",
+                            "runtime_id": "hermes",
+                            "launch_command": "hermes chat -q test",
+                            "status": "completed",
+                            "detail": "Completed",
+                            "session_path": str(session_path),
+                            "workspace_root": str(root),
+                            "execution_root": str(root),
+                            "exit_code": 0,
+                        },
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+                stale = DelegatedRuntimeSession(
+                    delegated_id="delegate_custom",
+                    runtime_id="hermes",
+                    launch_command="hermes chat -q test",
+                    status="running",
+                    detail="Saved from NAS",
+                    session_path="/srv/nas/projects/custom-app/.agent_control/runtime_sessions/delegate_custom.json",
+                    workspace_root=str(root),
+                    execution_root=str(root),
+                )
+
+                refreshed = supervisor.refresh_session(stale)
+
+            self.assertEqual(refreshed.status, "completed")
+            self.assertEqual(refreshed.delegated_id, "delegate_custom")
+
     def test_refresh_session_ignores_additive_session_json_fields(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
@@ -116,6 +163,71 @@ class RuntimeSupervisorTests(unittest.TestCase):
             self.assertEqual(refreshed.status, "completed")
             self.assertEqual(refreshed.exit_code, 0)
             self.assertEqual(refreshed.runtime_id, "hermes")
+
+    def test_refresh_session_replaces_stale_running_detail_on_failed_session(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            supervisor = DelegatedRuntimeSupervisor(root)
+            sessions_dir = root / ".agent_control" / "runtime_sessions"
+            sessions_dir.mkdir(parents=True, exist_ok=True)
+            session_path = sessions_dir / "delegate_failed.json"
+            log_path = sessions_dir / "delegate_failed.log"
+            events_path = sessions_dir / "delegate_failed.events.jsonl"
+            log_path.write_text(
+                "OpenClaw started\nRuntime command returned no assistant output\n",
+                encoding="utf-8",
+            )
+            events_path.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "kind": "session.running",
+                                "message": "Delegated runtime process is running.",
+                                "status": "running",
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "kind": "session.failed",
+                                "message": "Delegated runtime failed.",
+                                "status": "failed",
+                                "data": {"exit_code": 1},
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            session_path.write_text(
+                json.dumps(
+                    {
+                        "delegated_id": "delegate_failed",
+                        "runtime_id": "openclaw",
+                        "launch_command": "openclaw agent --message test",
+                        "status": "failed",
+                        "detail": "Delegated runtime process is running.",
+                        "last_event": "Delegated runtime failed.",
+                        "session_path": str(session_path),
+                        "workspace_root": str(root),
+                        "execution_root": str(root),
+                        "log_path": str(log_path),
+                        "events_path": str(events_path),
+                        "exit_code": 1,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+
+            refreshed = supervisor.refresh_session(str(session_path))
+
+            self.assertEqual(refreshed.status, "failed")
+            self.assertEqual(refreshed.exit_code, 1)
+            self.assertIn("exited with code 1", refreshed.detail)
+            self.assertIn("no assistant output", refreshed.detail)
+            self.assertNotIn("process is running", refreshed.detail)
 
     def test_refresh_session_marks_missing_embedded_session_copy_failed(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

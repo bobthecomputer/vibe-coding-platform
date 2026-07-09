@@ -5,6 +5,7 @@ import hashlib
 import pathlib
 import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -358,6 +359,28 @@ class FluxioWebBackendTests(unittest.TestCase):
             resolved = backend._resolve_artifact_path(
                 "/volume1/Saclay/projects/vibe-coding-platform/.agent_control/design_references/codex_image_artifacts/nas-reference.png"
             )
+
+            self.assertEqual(resolved, artifact)
+
+    def test_artifact_resolver_maps_configured_nas_project_path_to_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            mirrored = root / ".agent_control" / "runtime_sessions"
+            mirrored.mkdir(parents=True)
+            artifact = mirrored / "delegate_configured.events.jsonl"
+            artifact.write_text('{"kind":"runtime.output"}\n', encoding="utf-8")
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "FLUXIO_NAS_VOLUME_ROOT": "/srv/nas",
+                    "FLUXIO_NAS_PROJECT_NAME": "custom-app",
+                    "FLUXIO_WINDOWS_NAS_VOLUME_MIRROR": "D:/nas",
+                },
+            ):
+                backend = FluxioWebBackend(root, root)
+                resolved = backend._resolve_artifact_path(
+                    "/srv/nas/projects/custom-app/.agent_control/runtime_sessions/delegate_configured.events.jsonl"
+                )
 
             self.assertEqual(resolved, artifact)
 
@@ -1515,6 +1538,24 @@ class FluxioWebBackendTests(unittest.TestCase):
             self.assertEqual(openrouter_route["model"], "glm-5.2")
             self.assertEqual(openrouter_route["model_id"], "opencode-go/glm-5.2")
 
+    def test_chat_route_opencode_go_supports_current_plan_models(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+
+            m3_route = backend._chat_route(
+                {"route": {"provider": "opencode-go", "model": "opencode-go/minimax-m3"}}
+            )
+            qwen_route = backend._chat_route(
+                {"route": {"provider": "opencode-go", "model": "opencode-go/qwen3.7-max"}}
+            )
+
+            self.assertEqual(m3_route["provider"], "opencode-go")
+            self.assertEqual(m3_route["model"], "minimax-m3")
+            self.assertEqual(m3_route["model_id"], "opencode-go/minimax-m3")
+            self.assertEqual(qwen_route["model"], "qwen3.7-max")
+            self.assertEqual(qwen_route["model_id"], "opencode-go/qwen3.7-max")
+
     def test_agent_chat_command_runs_native_opencode_runtime(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
@@ -1887,6 +1928,32 @@ class FluxioWebBackendTests(unittest.TestCase):
             names = {(entry["name"], entry["isDirectory"]) for entry in result["entries"]}
             self.assertIn(("docs", True), names)
             self.assertIn(("README.md", False), names)
+            self.assertIn(str(root.resolve()), result["roots"])
+
+    def test_search_workspace_directories_command_returns_matching_folders(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            workspace = root / "workspace"
+            docs = workspace / "mission-docs"
+            nested = workspace / "src" / "agent-docs"
+            nested.mkdir(parents=True)
+            docs.mkdir(parents=True)
+            backend = FluxioWebBackend(root, root)
+
+            result = backend.dispatch(
+                "search_workspace_directories_command",
+                {
+                    "query": "docs",
+                    "path": str(workspace),
+                    "root": "local",
+                    "maxDepth": 3,
+                },
+            )
+
+            paths = {entry["path"] for entry in result["entries"]}
+            self.assertIn(str(docs.resolve()), paths)
+            self.assertIn(str(nested.resolve()), paths)
+            self.assertEqual(result["root"], "local")
             self.assertIn(str(root.resolve()), result["roots"])
 
     def test_real_agent_runtime_proof_status_reads_verifier_reports(self) -> None:
@@ -4503,6 +4570,46 @@ class FluxioWebBackendTests(unittest.TestCase):
             )
             self.assertTrue(backend.serve_artifact(stale))
             self.assertEqual(stale.status, 401)
+
+    def test_local_session_bootstrap_is_loopback_only(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+
+            class FakeHandler:
+                def __init__(
+                    self,
+                    *,
+                    client_host: str = "127.0.0.1",
+                    host: str = "127.0.0.1:47880",
+                    origin: str = "http://127.0.0.1:5174",
+                ) -> None:
+                    self.client_address = (client_host, 43120)
+                    self.headers = {"Host": host}
+                    if origin:
+                        self.headers["Origin"] = origin
+
+            token = backend.create_local_session(FakeHandler())
+            self.assertIsInstance(token, str)
+            self.assertIn(str(token), backend.sessions)
+
+            self.assertIsNone(
+                backend.create_local_session(
+                    FakeHandler(client_host="100.125.54.118", host="sysnology.tail602108.ts.net:47880")
+                )
+            )
+            self.assertIsNone(
+                backend.create_local_session(
+                    FakeHandler(origin="https://example.invalid")
+                )
+            )
+
+            public_backend = FluxioWebBackend(
+                root,
+                root,
+                public_url="https://sysnology.tail602108.ts.net:47880",
+            )
+            self.assertIsNone(public_backend.create_local_session(FakeHandler()))
 
     def test_quickstart_mission_command_forwards_turn_mode(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -1110,9 +1110,9 @@ function LiveReviewWorkbench({ mode }: { mode: "agent" | "builder" }) {
             </div>
           </div>
 
-          <div className="syntelos-review-skill-influence" aria-label="Skill ruleset influence">
+          <div className="syntelos-review-skill-influence" aria-label="Skill workflow influence">
             <div className="syntelos-review-section-head">
-              <span>Skill/ruleset impact</span>
+              <span>Skill/workflow impact</span>
               <strong>{String(skillInfluence.decisionInfluence || "Selected skills shape execution")}</strong>
             </div>
             <div className="syntelos-review-chip-groups">

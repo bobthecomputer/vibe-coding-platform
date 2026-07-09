@@ -24,7 +24,6 @@ import {
   Grid2x2,
   Hammer,
   History,
-  Laptop,
   LayoutGrid,
   Mic,
   Moon,
@@ -62,6 +61,10 @@ function cx(...values) {
 
 function asList(value) {
   return Array.isArray(value) ? value : [];
+}
+
+function asRecord(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 
 function artifactRepairCountFromGoalRows(rows) {
@@ -106,6 +109,96 @@ function titleizeToken(value) {
   return String(value || "")
     .replace(/[_-]+/g, " ")
     .replace(/\b\w/g, char => char.toUpperCase());
+}
+
+function referencePathLeaf(value) {
+  const text = String(value || "").replace(/\\/g, "/").replace(/\/+$/g, "").trim();
+  if (!text) return "";
+  return text.split("/").filter(Boolean).pop() || text;
+}
+
+function buildReferenceFolderOption(value, fallbackLabel = "Folder") {
+  const record = asRecord(value);
+  const path = String(record.path || record.rootPath || record.workspacePath || record.root_path || "").trim();
+  const workspaceId = String(record.workspaceId || record.workspace_id || record.id || "").trim();
+  const label = String(
+    record.label ||
+      record.name ||
+      record.workspaceName ||
+      referencePathLeaf(path) ||
+      fallbackLabel,
+  ).trim();
+  if (!label && !path && !workspaceId) return null;
+  return {
+    key: workspaceId || path || label,
+    label: label || fallbackLabel,
+    path,
+    workspaceId,
+  };
+}
+
+function referenceFolderPathKey(value) {
+  return String(value || "")
+    .replace(/\\/g, "/")
+    .replace(/\/+$/g, "")
+    .trim()
+    .toLowerCase();
+}
+
+function referenceFolderSourceLabel(value) {
+  const path = referenceFolderPathKey(value);
+  if (!path) return "";
+  if (path.includes("/volume1/") || path.startsWith("c:/volume1/")) return "NAS";
+  if (/^[a-z]:\//i.test(path) || path.startsWith("/users/")) return "local";
+  if (path.includes("/wsl") || path.includes("/mnt/")) return "WSL";
+  return "";
+}
+
+function isReferenceInternalRuntimeFolder(value) {
+  const option = buildReferenceFolderOption(value);
+  if (!option) return false;
+  const path = referenceFolderPathKey(option.path);
+  const label = String(option.label || "").toLowerCase();
+  const workspaceId = String(option.workspaceId || "").toLowerCase();
+  return Boolean(
+    workspaceId.includes("ui_bridge_verifier_runtime") ||
+      label.includes("ui bridge verifier runtime") ||
+      path.includes("/tmp-ui-checks/") ||
+      path.includes("/.agent_control/runtime_sessions/") ||
+      /(?:^|\/)runtime-workspace$/.test(path),
+  );
+}
+
+function normalizeReferenceFolderList(values) {
+  const folders = [];
+  const seen = new Set();
+  for (const item of asList(values)) {
+    const option = buildReferenceFolderOption(item, `Folder ${folders.length + 1}`);
+    if (!option || isReferenceInternalRuntimeFolder(option)) continue;
+    const key = referenceFolderPathKey(option.path) || option.workspaceId || option.key;
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    folders.push(option);
+  }
+  const labelCounts = folders.reduce((counts, option) => {
+    const key = String(option.label || "").trim().toLowerCase();
+    if (key) counts.set(key, (counts.get(key) || 0) + 1);
+    return counts;
+  }, new Map());
+  return folders.map(option => {
+    const labelKey = String(option.label || "").trim().toLowerCase();
+    if (!labelKey || (labelCounts.get(labelKey) || 0) <= 1) return option;
+    const source = referenceFolderSourceLabel(option.path);
+    return {
+      ...option,
+      displayLabel: source ? `${source} ${option.label}` : option.label,
+    };
+  });
+}
+
+function compactFolderLabel(value) {
+  const label = String(value || "Choose folder").trim() || "Choose folder";
+  return label.length > 24 ? `${label.slice(0, 21).trimEnd()}...` : label;
 }
 
 function runtimeProofActionStatusLabel(value) {
@@ -2204,7 +2297,7 @@ const HOME_CARDS = [
   },
   {
     id: "rule-sets",
-    title: "Rule Sets",
+    title: "Workflows",
     copy: "Control approvals, file scope, commands, runtimes, and autonomy boundaries.",
     tone: "gold",
     icon: Shield,
@@ -2215,13 +2308,6 @@ const HOME_CARDS = [
     copy: "Layer, edit, compare, and continue image generations from precise manual compositions.",
     tone: "blue",
     icon: Palette,
-  },
-  {
-    id: "browser",
-    title: "Browser",
-    copy: "Open a real served page, click it, inspect it, and capture proof from Agent.",
-    tone: "blue",
-    icon: Laptop,
   },
 ];
 
@@ -5206,11 +5292,11 @@ function SettingsSurface({ onRequestAction, settingsState }) {
           <article className="reference-settings-card">
             <div className="reference-builder-section-head">
               <div>
-                <strong>Active Rule Set</strong>
-                <span>{activeRuleSet?.description || "No rule set selected."}</span>
+                <strong>Active Workflow</strong>
+                <span>{activeRuleSet?.description || "No workflow selected."}</span>
               </div>
               <button className="reference-black-button" onClick={onApplyActiveRuleSet} type="button">
-                Apply rule set
+                Apply workflow
               </button>
             </div>
             <div className="reference-settings-summary-grid">
@@ -5361,7 +5447,7 @@ function SettingsSurface({ onRequestAction, settingsState }) {
           <article className="reference-settings-card">
             <strong>Workspace Notes</strong>
             <p>Sidebar behavior, color choices, account preferences, and routing policies are saved inside Syntelos.</p>
-            <p>Published rule sets immediately update the workspace routing overrides used for agent follow-ups.</p>
+            <p>Published workflows immediately update the workspace routing overrides used for agent follow-ups.</p>
           </article>
         </div>
       ) : null}
@@ -5372,11 +5458,9 @@ function SettingsSurface({ onRequestAction, settingsState }) {
 const FLUXIO_NAV_ITEMS = [
   { id: "agent", label: "Agent", Icon: Bot },
   { id: "builder", label: "Builder", Icon: Hammer },
-  { id: "phone", label: "Phone", Icon: Smartphone },
   { id: "skills", label: "Skills", Icon: Grid2x2 },
-  { id: "rule-sets", label: "Rule Sets", Icon: Shield },
+  { id: "rule-sets", label: "Workflows", Icon: Shield },
   { id: "images", label: "Images", Icon: Palette },
-  { id: "browser", label: "Browser", Icon: Monitor },
   { id: "settings", label: "Settings", Icon: Settings },
 ];
 
@@ -5611,16 +5695,253 @@ function FluxioAppUpdateRail({
   );
 }
 
+function agentReplayTimeLabel(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime()) && /\d{4}-\d{2}-\d{2}|\d{2}:\d{2}/.test(raw)) {
+    return parsed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+  return raw.length <= 16 ? raw : "";
+}
+
+function classifyAgentReplayKind(message) {
+  const text = [message?.label, message?.roleLabel, message?.title, message?.detail]
+    .map(value => String(value || "").toLowerCase())
+    .join(" ");
+  if (/(^|\s)(\$|command|terminal|shell|npm |pnpm |git |pytest|python -m|node )/.test(text)) return "command";
+  if (/\b(file|diff|edit|patch|mutation|code change|changed files?)\b/.test(text)) return "files";
+  if (/\b(screenshot|preview|artifact|image|capture)\b/.test(text)) return "preview";
+  if (/\b(plan|planner|step|verifier|verification)\b/.test(text)) return "plan";
+  if (isAgentDialogueTurn(message)) return "message";
+  return "activity";
+}
+
+function agentReplayArtifactImage(artifact) {
+  const candidate = String(
+    (artifact && typeof artifact === "object"
+      ? artifact.url || artifact.previewUrl || artifact.href || artifact.path
+      : artifact) || "",
+  ).trim();
+  if (!/\.(png|jpe?g|gif|webp)(\?|$)/i.test(candidate)) return "";
+  if (/^(https?:|data:|blob:|\/)/i.test(candidate)) return candidate;
+  return "";
+}
+
+function buildAgentReplayEntries({ messages, moments, runtimeCompartment }) {
+  const entries = [];
+  const push = entry => {
+    if (!entry.title && !entry.detail && !entry.image && !asList(entry.files).length) return;
+    entries.push({ id: `replay-${entries.length}`, ...entry });
+  };
+  asList(messages).forEach((message, index) => {
+    push({
+      kind: classifyAgentReplayKind(message),
+      actor: ["user", "operator"].includes(String(message?.role || "").toLowerCase()) ? "you" : "runtime",
+      time: agentReplayTimeLabel(
+        message?.createdAt || message?.created_at || message?.at || message?.time || message?.meta,
+      ),
+      title: agentMessageDisplayTitle(message),
+      detail: agentMessageDisplayDetail(message) || String(message?.detail || message?.content || "").trim(),
+      sourceKey: stableAgentMessageKey(message, `replay-message-${index}`),
+    });
+  });
+  asList(moments).forEach(moment => {
+    push({
+      kind: classifyAgentReplayKind(moment),
+      actor: "runtime",
+      time: agentReplayTimeLabel(moment?.createdAt || moment?.at || moment?.time || moment?.meta),
+      title: agentMessageDisplayTitle(moment),
+      detail: agentMessageDisplayDetail(moment) || String(moment?.detail || "").trim(),
+    });
+  });
+  const receipt = normalizeReferenceTurnReceipt(runtimeCompartment?.turnReceipt, {
+    runtime: runtimeCompartment?.runtime,
+    route: runtimeCompartment?.route,
+    changedFiles: runtimeCompartment?.filesChanged,
+    proofArtifacts: runtimeCompartment?.proofArtifacts || runtimeCompartment?.artifacts,
+    toolTimeline: runtimeCompartment?.toolTimeline || runtimeCompartment?.recentActivity,
+  });
+  if (String(receipt.command || "").trim() && receipt.command !== "Not reported") {
+    push({
+      kind: "command",
+      actor: "runtime",
+      time: "",
+      title: "Executed command",
+      detail: String(receipt.command).slice(0, 320),
+    });
+  }
+  asList(receipt.toolTimeline).slice(-8).forEach(item => {
+    const record = item && typeof item === "object" ? item : { detail: item };
+    push({
+      kind: "command",
+      actor: "runtime",
+      time: agentReplayTimeLabel(record.at || record.time || record.timestamp),
+      title: String(record.title || record.tool || record.label || "Runtime activity"),
+      detail: String(record.detail || record.message || record.summary || "").slice(0, 320),
+    });
+  });
+  const changedFiles = asList(receipt.changedFiles);
+  if (changedFiles.length) {
+    push({
+      kind: "files",
+      actor: "runtime",
+      time: "",
+      title: `${changedFiles.length} file${changedFiles.length === 1 ? "" : "s"} changed`,
+      detail: "",
+      files: changedFiles.slice(0, 12),
+    });
+  }
+  asList(receipt.proofArtifacts).slice(0, 8).forEach((artifact, index) => {
+    push({
+      kind: "preview",
+      actor: "runtime",
+      time: "",
+      title: proofArtifactLabel(artifact, index),
+      detail: "",
+      image: agentReplayArtifactImage(artifact),
+    });
+  });
+  return entries;
+}
+
+const AGENT_REPLAY_KIND_ICONS = {
+  message: Bot,
+  command: SquareTerminal,
+  files: Code2,
+  preview: Monitor,
+  plan: CircleDashed,
+  activity: History,
+};
+
+function FluxioAgentReplay({ entries = [], missionId = "", missionStatus = "", progressLabel = "", onSelectMessage }) {
+  const trackRef = useRef(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [newSinceLastVisit, setNewSinceLastVisit] = useState(0);
+  const total = entries.length;
+  useEffect(() => {
+    if (typeof window === "undefined" || !missionId || total === 0) return;
+    const storageKey = `fluxio.agent_replay.seen.${missionId}`;
+    const stored = Number(window.localStorage?.getItem(storageKey) || 0);
+    if (Number.isFinite(stored) && stored > 0 && total > stored) {
+      setNewSinceLastVisit(total - stored);
+    }
+    window.localStorage?.setItem(storageKey, String(total));
+  }, [missionId, total]);
+  const handleTrackScroll = useCallback(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    const rows = track.querySelectorAll("[data-replay-row]");
+    if (!rows.length) return;
+    const focusLine = track.getBoundingClientRect().top + track.clientHeight * 0.34;
+    let nextIndex = 0;
+    rows.forEach((row, index) => {
+      if (row.getBoundingClientRect().top <= focusLine) nextIndex = index;
+    });
+    setActiveIndex(current => (current === nextIndex ? current : nextIndex));
+  }, []);
+  if (total === 0) return null;
+  const boundedActiveIndex = Math.min(activeIndex, total - 1);
+  const scrubberPercent = total > 1 ? Math.round((boundedActiveIndex / (total - 1)) * 100) : 100;
+  const activeEntry = entries[boundedActiveIndex] || {};
+  const kindCounts = entries.reduce((acc, entry) => {
+    acc[entry.kind] = (acc[entry.kind] || 0) + 1;
+    return acc;
+  }, {});
+  const summaryChips = [
+    missionStatus ? `Status ${missionStatus}` : "",
+    progressLabel || "",
+    kindCounts.message ? `${kindCounts.message} runtime message${kindCounts.message === 1 ? "" : "s"}` : "",
+    kindCounts.command ? `${kindCounts.command} command${kindCounts.command === 1 ? "" : "s"}` : "",
+    kindCounts.files ? `${kindCounts.files} code change${kindCounts.files === 1 ? "" : "s"}` : "",
+    kindCounts.preview ? `${kindCounts.preview} preview${kindCounts.preview === 1 ? "" : "s"}` : "",
+  ].filter(Boolean);
+  return (
+    <details
+      className="fluxos-agent-advanced-drawer fluxos-agent-replay"
+      data-agent-replay="true"
+      data-agent-replay-count={total}
+      open
+    >
+      <summary>
+        <span data-agent-replay-title="true">Agent replay</span>
+        <strong>
+          {total} moment{total === 1 ? "" : "s"}
+          {newSinceLastVisit > 0 ? ` · ${newSinceLastVisit} new since your last visit` : ""}
+        </strong>
+      </summary>
+      <div className="fluxos-agent-replay-head">
+        <div className="fluxos-agent-replay-chips">
+          {summaryChips.map(chip => (
+            <span key={`replay-chip-${chip}`}>{chip}</span>
+          ))}
+        </div>
+        <div className="fluxos-agent-replay-scrubber-row">
+          <div aria-hidden="true" className="fluxos-agent-replay-scrubber" data-agent-replay-scrubber="true">
+            <i style={{ width: `${scrubberPercent}%` }} />
+          </div>
+          <span data-agent-replay-position="true">
+            {boundedActiveIndex + 1} / {total}
+            {activeEntry.time ? ` · ${activeEntry.time}` : ""}
+          </span>
+        </div>
+      </div>
+      <div className="fluxos-agent-replay-track" onScroll={handleTrackScroll} ref={trackRef}>
+        {entries.map((entry, index) => {
+          const Icon = AGENT_REPLAY_KIND_ICONS[entry.kind] || History;
+          return (
+            <article
+              className={index === boundedActiveIndex ? "active" : ""}
+              data-replay-kind={entry.kind}
+              data-replay-row="true"
+              key={entry.id}
+              onClick={() => {
+                if (entry.sourceKey && typeof onSelectMessage === "function") {
+                  onSelectMessage(entry.sourceKey);
+                }
+              }}
+            >
+              <span className={`fluxos-agent-replay-icon kind-${entry.kind}`}>
+                <Icon aria-hidden="true" size={14} strokeWidth={1.9} />
+              </span>
+              <div>
+                <header>
+                  <strong>{entry.title || "Agent activity"}</strong>
+                  {entry.time ? <em>{entry.time}</em> : null}
+                </header>
+                {entry.detail ? <p>{entry.detail}</p> : null}
+                {asList(entry.files).length > 0 ? (
+                  <div className="fluxos-agent-replay-files">
+                    {asList(entry.files).map(file => (
+                      <code key={`${entry.id}-${file}`}>{String(file)}</code>
+                    ))}
+                  </div>
+                ) : null}
+                {entry.image ? (
+                  <img alt={entry.title || "Agent preview capture"} loading="lazy" src={entry.image} />
+                ) : null}
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    </details>
+  );
+}
+
 function FluxioRouteQuickControls({
   onRuntimeChange,
   routeControls,
+  runtimeStatus,
   runtimeOptions = [],
   selectedRuntime,
   selectedRuntimeLabel,
 }) {
   const selectedRoute = routeControls?.selectedRoute || {};
   const routeOptions = routeControls?.routeOptions || {};
-  const roleOptions = asList(routeOptions.roles).length ? asList(routeOptions.roles) : ["planner", "executor", "verifier"];
+  const roleOptions = asList(routeOptions.roles).length
+    ? asList(routeOptions.roles)
+    : ["planner", "backend", "frontend", "executor", "verifier"];
   const providerOptions = asList(routeOptions.providers).length
     ? asList(routeOptions.providers)
     : ["openai-codex", "opencode-go", "openrouter", "minimax"];
@@ -5642,8 +5963,22 @@ function FluxioRouteQuickControls({
   const providerLabelFor = option => String(option?.label || routeProviderDisplayLabel(providerValueFor(option)));
   const runtimeValueFor = option => String(option?.value || option || "");
   const runtimeLabelFor = option => String(option?.label || runtimeDisplayLabel(runtimeValueFor(option)));
+  const selectedRuntimeRow = runtimeRows.find(option => runtimeValueFor(option) === runtimeValue) || runtimeRows[0];
+  const routeSummaryLabel = [
+    runtimeLabelFor(selectedRuntimeRow),
+    modelValue ? routeModelDisplayLabel(modelValue) : "Profile default",
+    titleizeToken(effortValue || "high"),
+  ].filter(Boolean).join(" · ");
+  const runtimeToolRows = asList(runtimeStatus?.capabilities)
+    .filter(item => ["file_edit", "shell_commands", "browser_inspection", "browser_proof"].includes(String(item?.key || "")))
+    .slice(0, 6);
 
   return (
+    <details className="fluxos-route-quick-collapse" data-agent-route-quick-collapse="true">
+      <summary aria-label={`Route controls. Current route: ${routeSummaryLabel}`}>
+        <span>Route</span>
+        <strong>{routeSummaryLabel}</strong>
+      </summary>
     <section className="fluxos-route-quick-controls" data-agent-route-quick-controls="true" aria-label="Direct runtime and model route">
       <label>
         <span>Runtime</span>
@@ -5739,7 +6074,20 @@ function FluxioRouteQuickControls({
       <button data-agent-route-apply="true" onClick={() => routeControls?.onSave?.()} type="button">
         Apply route
       </button>
+      {runtimeToolRows.length ? (
+        <div className="fluxos-runtime-tool-truth" data-runtime-tool-truth="true">
+          <span>Tools available</span>
+          {runtimeToolRows.map(item => (
+            <article className={item.available ? "available" : "unavailable"} key={item.key}>
+              <strong>{item.label}</strong>
+              <em>{item.available ? "Available" : "Not direct"}</em>
+              {item.detail ? <small>{item.detail}</small> : null}
+            </article>
+          ))}
+        </div>
+      ) : null}
     </section>
+    </details>
   );
 }
 
@@ -5755,14 +6103,21 @@ function FluxioComposer({
   placeholder = "Ask Fluxio to plan, edit, test, or review this project...",
   routeControls = [],
   inlineRouteControls = [],
+  routeQuickControls = null,
   hiddenPlusActionIds = [],
   conversationStorageLabel = "Auto",
   agentTurnModeLabel = "Standard",
+  folderLabel = "Choose folder",
+  folderPath = "",
+  folderOptions = [],
 }) {
   const currentDraft = String(draft || "");
   const [plusOpen, setPlusOpen] = useState(false);
+  const [folderOpen, setFolderOpen] = useState(false);
   const hiddenPlusActionSet = new Set(asList(hiddenPlusActionIds));
   const inlineRouteLabels = new Set(asList(inlineRouteControls).map(item => String((Array.isArray(item) ? item[0] : item?.label) || "").toLowerCase()));
+  const compactCurrentFolderLabel = compactFolderLabel(folderLabel || referencePathLeaf(folderPath) || "Choose folder");
+  const visibleFolderOptions = normalizeReferenceFolderList(folderOptions).slice(0, 3);
   const submit = () => {
     if (typeof onSubmit === "function") {
       onSubmit();
@@ -5777,7 +6132,11 @@ function FluxioComposer({
   const runPlusAction = (actionId, payload) => {
     setPlusOpen(false);
     if (actionId === "composer:attach") {
-      onAttach?.();
+      onAttach?.("file");
+      return;
+    }
+    if (actionId === "composer:attach:folder") {
+      onAttach?.("folder");
       return;
     }
     fluxioAction(onRequestAction, actionId, payload);
@@ -5794,14 +6153,18 @@ function FluxioComposer({
     ]);
   const plusActions = [
     ...plusRouteActions,
-    ["composer:attach", "Attach context", "Add file or screenshot"],
+    ["composer:attach", "Attach file", "Choose real local files where the browser allows it"],
+    ["composer:attach:folder", "Attach folder", "Choose a local folder where directory upload is supported"],
+    ["composer:plus:thinking", "Thinking level", "Low, medium, high, or unsupported truth from the route"],
+    ["composer:plus:model", "Model selection", "Provider and model route"],
+    ["composer:plus:subagent", "Add sub-agent", "Open lane support truth before launching another agent"],
+    ["composer:plus:start-from-files", "Start mission from files", "Seed the mission launcher from attached files"],
+    ["composer:plus:recent-context", "Recent context", "Open recent mission and conversation context"],
     ["composer:plus:preview", "Preview", "Open artifact or HTML preview when available"],
     ["composer:plus:browser", "Preview tools", "Click local previews, inspect pages, upload, and capture proof"],
     ["composer:plus:app", "Use app", "Connect a tool or workspace"],
     ["composer:plus:skill", "Use skill", "Attach a workflow"],
     ["composer:plus:runtime", "Runtime", "Hermes, OpenClaw, Codex, or app-native thread"],
-    ["composer:plus:model", "Model", "Provider and model route"],
-    ["composer:plus:thinking", "Thinking", "Reasoning effort for the next turn"],
     ["composer:plus:terminal", "Terminal", "Attach command output"],
     ["composer:plus:approval", "Approval", "Review permission request"],
     ["composer:plus:details", "Run details", "Review proof and activity"],
@@ -5850,12 +6213,12 @@ function FluxioComposer({
             </button>
             {plusOpen ? (
               <div className="fluxos-composer-plus-menu" data-composer-plus-menu="true" role="menu">
-                {plusActions.map(([actionId, label, detail, routeControl]) => (
+                {plusActions.map(([actionId, label, detail, routeControl, payload]) => (
                   <button
                     data-composer-plus-action={actionId}
                     data-agent-start-route-control={routeControl ? String(label).toLowerCase() : undefined}
                     key={actionId}
-                    onClick={() => runPlusAction(actionId)}
+                    onClick={() => runPlusAction(actionId, payload)}
                     role="menuitem"
                     type="button"
                   >
@@ -5865,11 +6228,65 @@ function FluxioComposer({
                 ))}
               </div>
             ) : null}
+            <div className="fluxos-composer-folder-picker" data-composer-folder-picker="true">
+              <button
+                aria-expanded={folderOpen ? "true" : "false"}
+                aria-label={`Mission folder: ${folderLabel || "Choose folder"}`}
+                className="fluxos-composer-folder-trigger"
+                data-composer-folder-trigger="true"
+                onClick={() => setFolderOpen(current => !current)}
+                title={folderPath || folderLabel || "Choose mission folder"}
+                type="button"
+              >
+                <FolderOpen aria-hidden="true" size={15} strokeWidth={1.9} />
+                <span>{compactCurrentFolderLabel}</span>
+                <ChevronDown aria-hidden="true" size={13} strokeWidth={2} />
+              </button>
+              {folderOpen ? (
+                <div className="fluxos-composer-folder-menu" data-composer-folder-menu="true" role="menu">
+                  {visibleFolderOptions.map(option => (
+                    <button
+                      data-composer-folder-option="true"
+                      data-workspace-id={option.workspaceId || undefined}
+                      key={option.key}
+                      onClick={() => {
+                        setFolderOpen(false);
+                        fluxioAction(onRequestAction, "workspace:select-folder", {
+                          workspaceId: option.workspaceId,
+                          folderPath: option.path,
+                          folderLabel: option.displayLabel || option.label,
+                          sourceSurface: "composer",
+                        });
+                      }}
+                      role="menuitem"
+                      title={option.path || option.label}
+                      type="button"
+                    >
+                      <strong>{compactFolderLabel(option.displayLabel || option.label)}</strong>
+                      <span>{option.path || "Workspace folder"}</span>
+                    </button>
+                  ))}
+                  <button
+                    data-composer-folder-add="true"
+                    onClick={() => {
+                      setFolderOpen(false);
+                      fluxioAction(onRequestAction, "browser:browse-folder", { sourceSurface: "composer-folder" });
+                    }}
+                    role="menuitem"
+                    type="button"
+                  >
+                    <strong>Add folder</strong>
+                    <span>Browse local or NAS folders</span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
           </div>
           <div className="fluxos-composer-right-actions">
             <button aria-label="Start dictation" onClick={onDictation} title="Start dictation" type="button">
               <Mic size={16} strokeWidth={1.9} />
             </button>
+            {routeQuickControls}
             {asList(inlineRouteControls).map(item => {
               const [label, value] = Array.isArray(item) ? item : [item?.label, item?.value];
               const normalizedLabel = String(label || "").toLowerCase();
@@ -6247,7 +6664,7 @@ function FluxioEvidenceRail({ onRequestAction, runtimeCompartment, routeControls
           <span>Context health</span>
           <strong>6 of 7 ready</strong>
         </div>
-        {["Project files", "Rulesets", "Package scripts", "Image references", "Terminal logs", "Screenshots"].map(item => (
+        {["Project files", "Workflows", "Package scripts", "Image references", "Terminal logs", "Screenshots"].map(item => (
           <div className="fluxos-check-row" key={item}>
             <CircleCheckBig size={15} strokeWidth={1.9} />
             <span>{item}</span>
@@ -6291,6 +6708,7 @@ function FluxioAgentSurface(props) {
     onSetSurface,
     runtimeCompartment,
     runtimeOptions = [],
+    runtimeStatus,
     routeControls,
     selectedEffortLabel,
     selectedHarnessMeta,
@@ -6552,6 +6970,15 @@ function FluxioAgentSurface(props) {
   const visibleTimeline = orderedAgentMessagesNewestFirst(
     asList(timelineMoments).filter(item => !isLowSignalAgentMessage(item)),
   ).slice(0, 8);
+  const agentReplayEntries = useMemo(
+    () =>
+      buildAgentReplayEntries({
+        messages: compactMessages,
+        moments: asList(timelineMoments).filter(item => !isLowSignalAgentMessage(item)),
+        runtimeCompartment,
+      }),
+    [compactMessages, timelineMoments, runtimeCompartment],
+  );
   const progressValue = clampPercent(workbenchState?.progress?.value);
   const missionStatus = titleizeToken(workbenchState?.missionStatus || missionLoop?.status || "live");
   const progressLabel =
@@ -6578,7 +7005,7 @@ function FluxioAgentSurface(props) {
     .slice(0, 4)
     .map(titleizeToken)
     .join(" / ");
-  const agentMissionRouteRows = ["planner", "executor", "verifier"]
+  const agentMissionRouteRows = ["planner", "backend", "frontend", "executor", "verifier"]
     .map(role => {
       const lane = liveLaneRows.find(item => String(item.role || item.label || "").trim().toLowerCase() === role);
       if (!lane) {
@@ -6697,7 +7124,7 @@ function FluxioAgentSurface(props) {
     },
     [activeMissionIdForMessages, isLiveBackend, visibleMessageEntries],
   );
-  const rawLiveThreadEntries = liveDialogueEntries.length > 0
+  const liveThreadEntries = liveDialogueEntries.length > 0
     ? liveDialogueEntries
     : liveScopedMessageEntries.filter(entry => {
         const message = entry?.message || {};
@@ -6710,8 +7137,8 @@ function FluxioAgentSurface(props) {
             message?.technicalDetail,
         );
       });
-  const liveThreadEntries = filterRuntimeNormalizationEntriesWhenPossible(rawLiveThreadEntries);
-  const rawThreadMessageEntries = isLiveBackend ? liveThreadEntries : visibleMessageEntries;
+  const normalizedLiveThreadEntries = filterRuntimeNormalizationEntriesWhenPossible(liveThreadEntries);
+  const rawThreadMessageEntries = isLiveBackend ? normalizedLiveThreadEntries : visibleMessageEntries;
   const threadMessageEntries = useMemo(
     () => compactAdjacentDuplicateDialogueEntries(rawThreadMessageEntries),
     [rawThreadMessageEntries],
@@ -7440,6 +7867,8 @@ function FluxioAgentSurface(props) {
   const liveMissionPortalSlots = [
     { id: "operator", label: "You", brief: "Mission lead" },
     { id: "planner", label: "Planner", brief: "Plan the route" },
+    { id: "backend", label: "Backend", brief: "Server/API changes" },
+    { id: "frontend", label: "Frontend", brief: "UI changes" },
     { id: "executor", label: "Executor", brief: "Build the change" },
     { id: "verifier", label: "Verifier", brief: "Prove the result" },
   ].map(slot => {
@@ -7575,6 +8004,40 @@ function FluxioAgentSurface(props) {
   const agentStartRuntimeProofReady =
     Boolean(runtimeProofCompleteBundle) ||
     /\b(complete|passed|ready|recorded|fresh|covered)\b/.test(agentStartRuntimeProofStatusText);
+  const agentStartTargetFolderLabel = String(
+    props.workspaceTargetLabel || props.currentProjectLabel || "Choose folder",
+  ).trim();
+  const agentStartTargetFolderPath = String(props.workspaceTargetPath || "").trim();
+  const agentFolderOptions = useMemo(() => {
+    const options = [];
+    const seen = new Set();
+    const addOption = option => {
+      const normalized = buildReferenceFolderOption(option);
+      if (!normalized) return;
+      const key = normalized.workspaceId || normalized.path || normalized.label;
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      options.push(normalized);
+    };
+    addOption({
+      label: agentStartTargetFolderLabel,
+      path: agentStartTargetFolderPath,
+      workspaceId: props.selectedWorkspaceId,
+    });
+    asList(props.workspaceFolders).forEach(addOption);
+    sortLiveBuilderRows(builderRows).forEach(row => addOption({
+      label: row?.workspaceName || row?.folderLabel,
+      path: row?.workspacePath || row?.rootPath,
+      workspaceId: row?.workspaceId,
+    }));
+    return options.slice(0, 6);
+  }, [
+    agentStartTargetFolderLabel,
+    agentStartTargetFolderPath,
+    builderRows,
+    props.selectedWorkspaceId,
+    props.workspaceFolders,
+  ]);
   const showAgentStartSettingsAction = !isLiveBackend || !agentStartStorageReady;
   const showAgentStartCompleteProofAction = runtimeProofCompleteBundleCanOpen;
   const showAgentStartRuntimeProofAction =
@@ -7605,6 +8068,15 @@ function FluxioAgentSurface(props) {
       payload: { sourceSurface: "agent" },
     },
     {
+      id: "target-folder",
+      label: "Add folder",
+      detail: agentStartTargetFolderPath ? agentStartTargetFolderLabel : "Local or NAS",
+      Icon: FolderOpen,
+      action: "browser:browse-folder",
+      payload: { sourceSurface: "agent" },
+      title: agentStartTargetFolderPath || "Choose the local or NAS folder for this mission",
+    },
+    {
       id: "model-collection",
       label: "Model collection",
       detail: "Compare model outputs",
@@ -7617,13 +8089,6 @@ function FluxioAgentSurface(props) {
       detail: "Attach a workflow",
       Icon: Sparkles,
       action: "composer:plus:skill",
-    },
-    {
-      id: "browser",
-      label: "Browser",
-      detail: "Open preview",
-      Icon: Monitor,
-      action: "composer:plus:browser",
     },
     showAgentStartCompleteProofAction
       ? {
@@ -7912,6 +8377,7 @@ function FluxioAgentSurface(props) {
                 const Icon = chip.Icon;
                 return (
                   <button
+                    className={chip.id === "target-folder" ? "is-folder-action" : ""}
                     data-agent-start-action={chip.id}
                     disabled={chip.disabled}
                     key={chip.id}
@@ -7926,7 +8392,10 @@ function FluxioAgentSurface(props) {
                       }
                       fluxioAction(onRequestAction, chip.action, chip.payload);
                     }}
-                    title={chip.id === "runtime-proof" ? runtimeProofNextCommandLine || runtimeProofNextCommandReason : chip.detail}
+                    title={
+                      chip.title ||
+                      (chip.id === "runtime-proof" ? runtimeProofNextCommandLine || runtimeProofNextCommandReason : chip.detail)
+                    }
                     type="button"
                   >
                     <Icon aria-hidden="true" size={16} strokeWidth={2} />
@@ -7952,13 +8421,6 @@ function FluxioAgentSurface(props) {
                 <strong>{livePreviewLabel}</strong>
               </button>
             ) : null}
-            <FluxioRouteQuickControls
-              onRuntimeChange={onRuntimeChange}
-              routeControls={routeControls}
-              runtimeOptions={runtimeOptions}
-              selectedRuntime={selectedRuntime}
-              selectedRuntimeLabel={selectedRuntimeLabel}
-            />
             <FluxioComposer
               activeCommentTarget={props.activeCommentTarget}
               conversationStorageLabel={props.conversationStorageLabel}
@@ -7970,8 +8432,18 @@ function FluxioAgentSurface(props) {
               onRequestAction={onRequestAction}
               onSubmit={onIdleSubmit}
               placeholder="Message Fluxio..."
-              routeControls={agentStartRouteControls.slice(0, 3)}
-              inlineRouteControls={agentStartRouteControls.slice(0, 3)}
+              folderLabel={agentStartTargetFolderLabel}
+              folderPath={agentStartTargetFolderPath}
+              folderOptions={agentFolderOptions}
+              routeQuickControls={
+                <FluxioRouteQuickControls
+                  onRuntimeChange={onRuntimeChange}
+                  routeControls={routeControls}
+                  runtimeOptions={runtimeOptions}
+                  selectedRuntime={selectedRuntime}
+                  selectedRuntimeLabel={selectedRuntimeLabel}
+                />
+              }
               hiddenPlusActionIds={["composer:plus:preview", "composer:plus:browser", "composer:plus:runtime", "composer:plus:model", "composer:plus:thinking"]}
             />
           </section>
@@ -8188,14 +8660,30 @@ function FluxioAgentSurface(props) {
               className="fluxos-agent-thread-first-actions"
               data-live-agent-command-actions="true"
             >
-              <button
-                data-live-agent-action="continue"
-                data-live-agent-proof-repair-action={selectedMissionProofOverride ? "true" : "false"}
-                onClick={() => onRequestAction?.("agent:continue-prefill")}
-                type="button"
-              >
-                {selectedMissionProofOverride ? "Repair proof" : "Continue"}
-              </button>
+              {selectedMissionProofOverride ? (
+                <button
+                  data-live-agent-action="repair-verification"
+                  data-live-agent-proof-repair-action="true"
+                  onClick={() =>
+                    onRequestAction?.("mission:repair-verification", {
+                      missionId: workbenchState?.missionId,
+                      launchAsync: true,
+                    })
+                  }
+                  type="button"
+                >
+                  Repair proof
+                </button>
+              ) : (
+                <button
+                  data-live-agent-action="continue"
+                  data-live-agent-proof-repair-action="false"
+                  onClick={() => onRequestAction?.("agent:continue-prefill")}
+                  type="button"
+                >
+                  Continue
+                </button>
+              )}
               <button
                 data-live-agent-action="modify"
                 onClick={() => onRequestAction?.("run:modify")}
@@ -9084,7 +9572,12 @@ function FluxioAgentSurface(props) {
               >
                 <div className="fluxos-message-head">
                   <span>{messageMeta}</span>
-                  <strong>{messageIsDialogueTurn ? messageSpeaker : agentMessageDisplayTitle(message)}</strong>
+                  <strong data-agent-runtime-author={!["user", "operator"].includes(String(messageRole || "")) ? "true" : "false"}>
+                    {!["user", "operator"].includes(String(messageRole || "")) ? (
+                      <Bot aria-label="Runtime message" className="fluxos-message-runtime-mark" size={13} strokeWidth={2} />
+                    ) : null}
+                    {messageIsDialogueTurn ? messageSpeaker : agentMessageDisplayTitle(message)}
+                  </strong>
                 </div>
                 {messageProvenanceLabel ? (
                   <span
@@ -9138,7 +9631,12 @@ function FluxioAgentSurface(props) {
             const messageDetail = message.detail || message.content || message.message || "";
             return (
               <article className={`fluxos-message role-${message.role || "assistant"}`} key={message.id || index}>
-                <strong>{message.title || titleizeToken(message.role || "agent")}</strong>
+                <strong data-agent-runtime-author={message.role !== "user" ? "true" : "false"}>
+                  {message.role !== "user" ? (
+                    <Bot aria-label="Runtime message" className="fluxos-message-runtime-mark" size={13} strokeWidth={2} />
+                  ) : null}
+                  {message.title || titleizeToken(message.role || "agent")}
+                </strong>
                 {messageDetail ? <p>{messageDetail}</p> : null}
               </article>
             );
@@ -9205,12 +9703,12 @@ function FluxioAgentSurface(props) {
         </div>
         </details>
 
-        <FluxioRouteQuickControls
-          onRuntimeChange={onRuntimeChange}
-          routeControls={routeControls}
-          runtimeOptions={runtimeOptions}
-          selectedRuntime={selectedRuntime}
-          selectedRuntimeLabel={selectedRuntimeLabel}
+        <FluxioAgentReplay
+          entries={agentReplayEntries}
+          missionId={String(workbenchState?.missionId || "")}
+          missionStatus={missionStatus}
+          progressLabel={progressLabel}
+          onSelectMessage={selectAgentMessage}
         />
 
         <FluxioComposer
@@ -9225,8 +9723,19 @@ function FluxioAgentSurface(props) {
           onSend={agentChatMode ? undefined : onSend}
           onSubmit={agentChatMode ? onIdleSubmit : undefined}
           placeholder={agentChatMode ? "Message Fluxio..." : `Message ${liveDialogueRuntimeLabel} about this mission...`}
-          routeControls={agentStartRouteControls.slice(0, 3)}
-          inlineRouteControls={agentStartRouteControls.slice(0, 3)}
+          folderLabel={agentStartTargetFolderLabel}
+          folderPath={agentStartTargetFolderPath}
+          folderOptions={agentFolderOptions}
+          routeQuickControls={
+            <FluxioRouteQuickControls
+              onRuntimeChange={onRuntimeChange}
+              routeControls={routeControls}
+              runtimeStatus={runtimeStatus}
+              runtimeOptions={runtimeOptions}
+              selectedRuntime={selectedRuntime}
+              selectedRuntimeLabel={selectedRuntimeLabel}
+            />
+          }
         />
         </>
         ) : null}
@@ -9582,6 +10091,76 @@ function FluxioBuilderSurface(props) {
     .slice(0, 3);
   const liveNotificationRows = isLiveBackend ? asList(notificationItems).slice(0, 4) : [];
   const latestNotification = liveNotificationRows[0] || null;
+  const liveNotificationByMissionId = new Map(
+    liveNotificationRows
+      .map(item => [String(item?.missionId || item?.mission_id || "").trim(), item])
+      .filter(([missionId]) => missionId),
+  );
+  const liveMissionProgressBoardRows = isLiveBackend
+    ? liveRows.slice(0, 6).map((row, index) => {
+        const missionId = String(row?.id || row?.missionId || row?.mission_id || "").trim();
+        const executionScope = asRecord(row?.executionScope);
+        const delegatedRuntime = asRecord(row?.delegatedRuntime);
+        const latestRuntimeEvents = asList(row?.latestRuntimeEvents);
+        const latestRuntimeEvent = asRecord(latestRuntimeEvents[latestRuntimeEvents.length - 1]);
+        const contextExecution = asRecord(row?.contextRoots?.execution);
+        const notification = liveNotificationByMissionId.get(missionId) || null;
+        const progress = progressPercentValue(row?.progress);
+        const executionRoot =
+          row?.executionRoot ||
+          executionScope.executionRoot ||
+          executionScope.execution_root ||
+          delegatedRuntime.executionRoot ||
+          delegatedRuntime.execution_root ||
+          contextExecution.rootPath ||
+          "";
+        const worktreePath =
+          row?.worktreePath ||
+          executionScope.worktreePath ||
+          executionScope.worktree_path ||
+          delegatedRuntime.worktreePath ||
+          delegatedRuntime.worktree_path ||
+          "";
+        const delegatePid = Number(row?.delegatePid || delegatedRuntime.pid || 0);
+        const delegateSupervisorPid = Number(row?.delegateSupervisorPid || delegatedRuntime.supervisorPid || delegatedRuntime.supervisor_pid || 0);
+        const latestEvent =
+          row?.lastRuntimeEvent ||
+          delegatedRuntime.lastEvent ||
+          delegatedRuntime.last_event ||
+          latestRuntimeEvent.message ||
+          latestRuntimeEvent.detail ||
+          "";
+        const detail =
+          latestEvent ||
+          row?.delegateDetail ||
+          row?.progressNextAction ||
+          row?.turningPoint ||
+          "No latest runtime event attached to this summary row.";
+        return {
+          id: missionId || `live-progress-${index}`,
+          missionId,
+          title: row?.name || row?.title || missionId || "Live mission",
+          status: row?.status || row?.statusLabel || "live",
+          tone: isBlockedBuilderRow(row) ? "warn" : isActiveBuilderRow(row) ? "good" : "neutral",
+          progress,
+          progressLabel: row?.progressLabel || row?.status || "",
+          phase: row?.phase || executionScope.strategy || row?.delegateStatus || "summary",
+          machine: row?.machineLabel || executionScope.hostLocality || delegatedRuntime.hostLocality || "host not reported",
+          root: executionRoot || worktreePath || row?.workspacePath || "execution root not reported",
+          delegate: row?.delegateId || delegatedRuntime.delegatedId || delegatedRuntime.delegated_id || "delegate not reported",
+          pid: delegatePid || delegateSupervisorPid,
+          updated: row?.updated || timestampLabel(delegatedRuntime.updatedAt || delegatedRuntime.updated_at || ""),
+          detail,
+          nextAction:
+            row?.progressNextAction ||
+            notification?.agentMessage ||
+            notification?.detail ||
+            notification?.message ||
+            "Open Agent for the full runtime thread.",
+          notification: notification ? notificationDisplayText(notification?.agentMessage || notification?.detail || notification?.message || notification?.title || "") : "",
+        };
+      })
+    : [];
   const firstWatchdogProblem =
     asList(missionWatchdog?.problemRegistry?.problems).find(item => !["closed", "resolved", "dismissed"].includes(String(item?.status || "open").toLowerCase())) ||
     asList(missionWatchdog?.issues)[0] ||
@@ -10151,7 +10730,7 @@ function FluxioBuilderSurface(props) {
     if (item?.ctaAction === "watchdog:refresh") {
       setBuilderNasRefreshRequestedAt(new Date().toISOString());
     }
-    onRequestAction?.(item?.ctaAction);
+    onRequestAction?.(item?.ctaAction, item);
   };
   const liveMissionOutputQuality = systemAuditDigest?.liveMissionOutputQuality || {};
   const missionArtifactRepairPlan = systemAuditDigest?.missionArtifactRepairPlan || {};
@@ -10179,6 +10758,17 @@ function FluxioBuilderSurface(props) {
     String(missionArtifactRepairPlan.status || "").trim().toLowerCase() === "repairs_ready" ||
     String(liveMissionOutputQuality.status || "").trim().toLowerCase() === "needs_artifact_repair" ||
     firstViewportArtifactRepairCount > 0;
+  const browserDependencyPreflight = asRecord(missionWatchdog?.browserDependencyPreflight);
+  const browserDependencyRepairPlan = asRecord(browserDependencyPreflight.repairPlan);
+  const browserDependencyStatus = String(browserDependencyPreflight.status || "").trim().toLowerCase();
+  const browserDependencyBlocked = Boolean(
+    browserDependencyPreflight.schema &&
+      !browserDependencyPreflight.browserProofAvailable &&
+      browserDependencyStatus &&
+      browserDependencyStatus !== "passed",
+  );
+  const browserDependencyMissingLibraries = asList(browserDependencyPreflight.missingLibraries);
+  const browserDependencyRepairCommand = asList(browserDependencyRepairPlan.commands)[0]?.command || browserDependencyPreflight.installHint || "";
   const criticalBlockerRows = [
     deploymentDurabilityBlocked ? {
       id: "deployment-durability",
@@ -10205,6 +10795,35 @@ function FluxioBuilderSurface(props) {
       receiptState: nasStorageReceiptState,
       receiptTitle: nasStorageReceiptTitle,
       tone: nasStorageMeasuredPressure ? "bad" : "warn",
+    } : null,
+    browserDependencyBlocked ? {
+      id: "browser-dependency-preflight",
+      label: "Browser proof dependencies",
+      title:
+        browserDependencyStatus === "missing_browser"
+          ? "Chromium is missing for browser proof"
+          : browserDependencyStatus === "dependency_missing"
+            ? `${browserDependencyMissingLibraries.length || 1} browser library dependency${(browserDependencyMissingLibraries.length || 1) === 1 ? "" : "ies"} missing`
+            : "Browser proof preflight failed",
+      detail:
+        browserDependencyPreflight.error ||
+        browserDependencyRepairPlan.nextAction ||
+        "Browser proof cannot run until the runtime host can launch Chromium.",
+      action:
+        browserDependencyRepairCommand ||
+        browserDependencyRepairPlan.nextAction ||
+        "Run browser-deps-preflight --repair on the runtime host.",
+      ctaLabel: browserDependencyRepairPlan.status === "ready_to_repair" ? "Run repair" : "Refresh preflight",
+      ctaAction: browserDependencyRepairPlan.status === "ready_to_repair" ? "browser-deps:repair" : "watchdog:refresh",
+      ctaTone: browserDependencyRepairPlan.status === "ready_to_repair" ? "warn" : "bad",
+      receiptLine:
+        browserDependencyPreflight.receiptPath ||
+        browserDependencyRepairPlan.nextAction ||
+        "No browser dependency receipt path reported.",
+      receiptState: browserDependencyRepairPlan.status || browserDependencyStatus,
+      receiptTitle: browserDependencyMissingLibraries.join(", ") || browserDependencyPreflight.chromeExecutable || "",
+      command: browserDependencyRepairCommand,
+      tone: browserDependencyRepairPlan.status === "ready_to_repair" ? "warn" : "bad",
     } : null,
     artifactRepairBlocked ? {
       id: "artifact-repair-gate",
@@ -10266,7 +10885,12 @@ function FluxioBuilderSurface(props) {
         detail: topQueueRow.recommendedAction || topQueueRow.reason || "The scheduler says the top queued project is safe to launch.",
         primaryLabel: "Launch next mission",
         primaryDisabled: false,
-        onPrimary: () => onRequestAction?.("launch:mission"),
+        onPrimary: () =>
+          onRequestAction?.("launch:mission", {
+            sourceSurface: "builder",
+            targetMissionId: topQueueRow.targetMissionId || topQueueRow.missionId || "",
+            workspaceId: topQueueRow.workspaceId || "",
+          }),
         secondaryLabel: "Open top project",
         secondaryDisabled: !topQueueRow.workspaceId,
         onSecondary: () => onSelectProject?.(topQueueRow.workspaceId),
@@ -10411,6 +11035,65 @@ function FluxioBuilderSurface(props) {
           </p>
         </div>
         {builderNextSafeActionPanel}
+        {isLiveBackend ? (
+          <section
+            className="fluxos-builder-live-board"
+            aria-label="Live mission progress board"
+            data-live-builder-progress-board="true"
+          >
+            <div className="fluxos-builder-live-board-head">
+              <div>
+                <span>Current missions</span>
+                <strong>
+                  {liveMissionProgressBoardRows.length
+                    ? `${liveMissionProgressBoardRows.length} live row${liveMissionProgressBoardRows.length === 1 ? "" : "s"} · ${liveActiveCount} active`
+                    : "No live mission rows"}
+                </strong>
+              </div>
+              <p>
+                {latestNotification
+                  ? notificationDisplayText(latestNotification.agentMessage || latestNotification.detail || latestNotification.message || latestNotification.title || "Latest notification attached.")
+                  : "Rows come from the authenticated NAS summary; no sample mission data is inserted."}
+              </p>
+            </div>
+            <div className="fluxos-builder-live-board-grid">
+              {liveMissionProgressBoardRows.length ? liveMissionProgressBoardRows.map(item => (
+                <button
+                  className={`tone-${item.tone || "neutral"}`}
+                  data-live-builder-progress-row="true"
+                  data-mission-id={item.missionId}
+                  key={item.id}
+                  onClick={() => item.missionId && onOpenBuilderDetail?.(item.missionId)}
+                  type="button"
+                >
+                  <span>{titleizeToken(item.status)} · {titleizeToken(item.phase)}</span>
+                  <strong>{item.title}</strong>
+                  <p>{item.detail}</p>
+                  <div className="fluxos-builder-live-board-meta">
+                    <em>{item.machine}</em>
+                    <em>{item.delegate}</em>
+                    <em>{item.pid ? `pid ${item.pid}` : "pid not reported"}</em>
+                    <em>{item.updated || "no update time"}</em>
+                  </div>
+                  <small title={item.root}>{item.root}</small>
+                  {item.notification ? <p className="fluxos-builder-live-board-notification">{item.notification}</p> : null}
+                  {item.progress == null ? (
+                    <i aria-label="No numeric progress reported" />
+                  ) : (
+                    <i aria-label={`${item.progressLabel || "Mission progress"} ${item.progress}%`} style={{ "--progress": `${item.progress}%` }} />
+                  )}
+                  <em className="fluxos-builder-live-board-next">{item.nextAction}</em>
+                </button>
+              )) : (
+                <article className="fluxos-flow-empty">
+                  <span>Live NAS only</span>
+                  <strong>No current mission rows attached</strong>
+                  <p>Launch a mission or refresh the authenticated summary. Builder will not fill this board with cached fixtures.</p>
+                </article>
+              )}
+            </div>
+          </section>
+        ) : null}
         {isLiveBackend ? (
           <section
             className="fluxos-builder-timeline"
@@ -10828,7 +11511,13 @@ function FluxioBuilderSurface(props) {
                 data-launch-blocked-by-storage={nasStorageBlocked ? "true" : "false"}
                 data-launch-storage-unverified={nasStorageUnverified ? "true" : "false"}
                 disabled={nasStorageBlocked}
-                onClick={() => onRequestAction?.("launch:mission")}
+                onClick={() =>
+                  onRequestAction?.("launch:mission", {
+                    sourceSurface: "builder",
+                    targetMissionId: topQueueRow?.targetMissionId || topQueueRow?.missionId || "",
+                    workspaceId: topQueueRow?.workspaceId || "",
+                  })
+                }
                 type="button"
               >
                 {nasStorageBlocked ? "Launch blocked by measured storage" : "Launch next mission"}
@@ -11978,7 +12667,7 @@ function FluxioBuilderSurface(props) {
           </article>
         )}
         <div className="fluxos-review-actions">
-          <button disabled={!selectedMissionId} onClick={() => onOpenBuilderDetail?.(selectedMissionId)} type="button">Open in Agent</button>
+          <button disabled={!selectedMissionId} onClick={() => onOpenBuilderDetail?.(selectedMissionId)} type="button">Open review</button>
           <button className="primary" onClick={() => onSelectProject?.("current")} type="button">Publish check</button>
         </div>
         <div className="fluxos-builder-proof-grid">
@@ -12050,6 +12739,187 @@ function FluxioBuilderSurface(props) {
         )}
       </section>
     </div>
+  );
+}
+
+function FluxioBuilderReviewSurface({
+  builderRows = [],
+  liveDataStatus,
+  messages = [],
+  onSelectFlow,
+  onSetSurface,
+  runtimeCompartment,
+  timelineMoments = [],
+  workbenchState,
+}) {
+  const missionId = String(
+    workbenchState?.missionId ||
+      workbenchState?.mission_id ||
+      runtimeCompartment?.missionId ||
+      runtimeCompartment?.mission_id ||
+      "",
+  ).trim();
+  const sortedRows = sortLiveBuilderRows(builderRows);
+  const selectedRow =
+    sortedRows.find(row => String(row?.id || row?.missionId || row?.mission_id || "").trim() === missionId) ||
+    sortedRows[0] ||
+    null;
+  const missionTitle =
+    selectedRow?.name ||
+    selectedRow?.title ||
+    workbenchState?.missionTitle ||
+    workbenchState?.title ||
+    missionId ||
+    "Selected mission";
+  const missionStatus = selectedRow?.status || workbenchState?.status || runtimeCompartment?.status || "status unavailable";
+  const progressValue =
+    clampPercent(selectedRow?.progress) ??
+    clampPercent(workbenchState?.progress?.value) ??
+    clampPercent(runtimeCompartment?.progress?.value);
+  const progressLabel = progressValue == null ? "Progress not reported" : `${progressValue}%`;
+  const reviewEntries = useMemo(
+    () => buildAgentReplayEntries({
+      messages,
+      moments: timelineMoments,
+      runtimeCompartment,
+    }),
+    [messages, runtimeCompartment, timelineMoments],
+  );
+  const kindCounts = reviewEntries.reduce((acc, entry) => {
+    acc[entry.kind] = (acc[entry.kind] || 0) + 1;
+    return acc;
+  }, {});
+  const reviewChartRows = [
+    { id: "messages", label: "Messages", value: kindCounts.message || 0 },
+    { id: "commands", label: "Commands", value: kindCounts.command || 0 },
+    { id: "files", label: "Code changes", value: kindCounts.files || 0 },
+    { id: "previews", label: "Previews", value: kindCounts.preview || 0 },
+  ];
+  const maxChartValue = Math.max(1, ...reviewChartRows.map(row => row.value));
+  const runtimeLabel =
+    selectedRow?.runtime ||
+    selectedRow?.runtimeId ||
+    workbenchState?.runtime ||
+    runtimeCompartment?.runtime ||
+    "Runtime not reported";
+  const routeLabel = [
+    runtimeCompartment?.route?.provider ? routeProviderDisplayLabel(runtimeCompartment.route.provider, "") : "",
+    runtimeCompartment?.route?.model ? routeModelDisplayLabel(runtimeCompartment.route.model, "") : "",
+  ].filter(Boolean).join(" / ") || selectedRow?.route || "Route not reported";
+  const liveSourceLabel = liveDataStatus?.source || (liveDataStatus?.previewMode === "live" ? "live backend" : "local snapshot");
+
+  return (
+    <section
+      className="fluxos-builder-review-surface"
+      data-builder-review-surface="true"
+      data-mission-id={missionId}
+    >
+      <header className="fluxos-builder-review-head">
+        <button
+          className="fluxos-builder-review-back"
+          onClick={() => onSetSurface?.("builder")}
+          type="button"
+        >
+          <ArrowLeft size={16} strokeWidth={2} />
+          <span>Builder</span>
+        </button>
+        <div>
+          <span>Agent Review</span>
+          <h1>{missionTitle}</h1>
+          <p>{missionId ? `Mission ${missionId}` : "Select a mission in Builder to load replay evidence."}</p>
+        </div>
+        <div className="fluxos-builder-review-actions">
+          <button disabled={!missionId} onClick={() => missionId && onSelectFlow?.(missionId)} type="button">
+            Open Agent Live
+          </button>
+        </div>
+      </header>
+
+      <section className="fluxos-builder-review-state" aria-label="Mission state summary">
+        <article>
+          <span>Status</span>
+          <strong>{titleizeToken(missionStatus)}</strong>
+        </article>
+        <article>
+          <span>Progress</span>
+          <strong>{progressLabel}</strong>
+        </article>
+        <article>
+          <span>Runtime</span>
+          <strong>{runtimeDisplayLabel(runtimeLabel)}</strong>
+        </article>
+        <article>
+          <span>Route</span>
+          <strong>{routeLabel}</strong>
+        </article>
+        <article>
+          <span>Source</span>
+          <strong>{liveSourceLabel}</strong>
+        </article>
+      </section>
+
+      <section className="fluxos-builder-review-chart" aria-label="Replay evidence chart">
+        <div className="fluxos-builder-review-progress">
+          <span>Mission progress</span>
+          <strong>{progressLabel}</strong>
+          <div aria-hidden="true"><i style={{ width: `${progressValue == null ? 0 : progressValue}%` }} /></div>
+        </div>
+        <div className="fluxos-builder-review-bars">
+          {reviewChartRows.map(row => (
+            <article key={row.id}>
+              <span>{row.label}</span>
+              <strong>{row.value}</strong>
+              <div aria-hidden="true"><i style={{ width: `${Math.max(4, (row.value / maxChartValue) * 100)}%` }} /></div>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      {reviewEntries.length ? (
+        <>
+          <FluxioAgentReplay
+            entries={reviewEntries}
+            missionId={missionId}
+            missionStatus={missionStatus}
+            progressLabel={progressLabel}
+          />
+          <section className="fluxos-builder-review-timeline" aria-label="Full mission replay timeline">
+            {reviewEntries.map((entry, index) => {
+              const EntryIcon = AGENT_REPLAY_KIND_ICONS[entry.kind] || History;
+              return (
+                <article data-review-timeline-row="true" key={entry.id || `review-entry-${index}`}>
+                  <span className="fluxos-builder-review-mark"><EntryIcon size={16} strokeWidth={2} /></span>
+                  <div>
+                    <strong>{entry.title || titleizeToken(entry.kind || "activity")}</strong>
+                    {entry.detail ? <p>{entry.detail}</p> : null}
+                    {asList(entry.files).length ? (
+                      <ul>
+                        {asList(entry.files).slice(0, 8).map(file => (
+                          <li key={`${entry.id}-${file}`}>{String(file)}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    {entry.image ? <img alt={entry.title || "Preview artifact"} loading="lazy" src={entry.image} /> : null}
+                  </div>
+                  <small>{entry.time || entry.actor || "runtime"}</small>
+                </article>
+              );
+            })}
+          </section>
+        </>
+      ) : (
+        <section className="fluxos-builder-review-empty" data-builder-review-empty="true">
+          <Bot size={20} strokeWidth={1.9} />
+          <div>
+            <strong>No replay evidence loaded for this mission yet</strong>
+            <p>Builder Review is ready, but the current mission detail has not returned messages, runtime activity, changed files, or preview artifacts.</p>
+          </div>
+          <button disabled={!missionId} onClick={() => missionId && onSelectFlow?.(missionId)} type="button">
+            Open Agent Live
+          </button>
+        </section>
+      )}
+    </section>
   );
 }
 
@@ -12356,8 +13226,8 @@ function FluxioSkillsSurface({ callBackend, onRequestAction, studioState, skillS
     >
       <section className="fluxos-skills-list">
         <div className="fluxos-section-head">
-          <span>{isRuleSets ? "Rule Sets" : "Skill library"}</span>
-          <strong>{isRuleSets ? "Core policy and Approval gates" : "Active skills"}</strong>
+          <span>{isRuleSets ? "Workflows" : "Skill library"}</span>
+          <strong>{isRuleSets ? "Core policy and approval gates" : "Active skills"}</strong>
           {showSkillDiagnostics && effectiveStudioState?.liveReady && !isRuleSets ? (
             <div className="fluxos-builder-clarity-switch" aria-label="Skills clarity mode" data-live-skills-clarity-switch="true">
               <button
@@ -12637,8 +13507,8 @@ function FluxioSkillsSurface({ callBackend, onRequestAction, studioState, skillS
           >
             <Shield size={20} strokeWidth={1.7} />
             <div>
-              <strong>{item.name || item.label || "Rule set"}</strong>
-              <p>{item.summary || item.description || "Live rule set returned by the NAS snapshot."}</p>
+              <strong>{item.name || item.label || "Workflow"}</strong>
+              <p>{item.summary || item.description || "Live workflow returned by the NAS snapshot."}</p>
             </div>
             <span>{item.status || "live"}</span>
             <em>{item.scope || item.badge || "rules"}</em>
@@ -12646,14 +13516,14 @@ function FluxioSkillsSurface({ callBackend, onRequestAction, studioState, skillS
         )) : isRuleSets ? (
           <article className="fluxos-flow-empty">
             <span>Live data only</span>
-            <strong>No live rule sets returned</strong>
+            <strong>No live workflows returned</strong>
             <p>The current NAS snapshot did not include rule rows for this surface.</p>
           </article>
         ) : null}
       </section>
       <section className={cx("fluxos-editor", !isRuleSets && "is-diagnostics-hidden")} data-live-skills-secondary-panel="true">
         <div className="fluxos-section-head">
-          <span>{isRuleSets ? "Ruleset editor" : "Mission-slice feedback loop"}</span>
+          <span>{isRuleSets ? "Workflow editor" : "Mission-slice feedback loop"}</span>
           <strong>{isRuleSets ? ruleSets[0]?.name || "Frontend merge policy" : "System gap routing"}</strong>
         </div>
         {!isRuleSets ? (
@@ -12794,10 +13664,27 @@ function FluxioImagesSurface({ callBackend, onRequestAction }) {
   const [prompt, setPrompt] = useState("Create a calm Fluxio agent command center with live preview, evidence rail, and approval state.");
   const [sessions, setSessions] = useState(loadFluxioRealImageSessions);
   const [status, setStatus] = useState({ state: "idle", message: "" });
+  const [providerDiagnostics, setProviderDiagnostics] = useState([]);
   useEffect(() => {
     if (typeof window === "undefined") return;
     window.localStorage.setItem(FLUXIO_REAL_IMAGE_SESSIONS_KEY, JSON.stringify(sessions.slice(0, 12)));
   }, [sessions]);
+  const imageDiagnosticRows = value => {
+    const result = value && typeof value === "object" ? value : {};
+    const details = result.details && typeof result.details === "object" ? result.details : {};
+    const expected = details.expected && typeof details.expected === "object" ? details.expected : {};
+    const reported = details.reported && typeof details.reported === "object" ? details.reported : {};
+    const authStatus = details.authStatus && typeof details.authStatus === "object" ? details.authStatus : {};
+    return [
+      ["Provider", result.provider || result.providerId || "codex-gpt-image2"],
+      ["Model", result.model || "gpt-image-2"],
+      ["Route", result.route || "codex_subscription"],
+      ["Reason", result.blockedReason || result.status || ""],
+      ["Expected", [expected.provider, expected.model].filter(Boolean).join(" / ")],
+      ["Reported", [reported.provider, reported.model].filter(Boolean).join(" / ")],
+      ["Auth", authStatus.source ? `${authStatus.source}${authStatus.authenticated ? " authenticated" : " not authenticated"}` : ""],
+    ].filter(([, rowValue]) => String(rowValue || "").trim());
+  };
 
   const generateImage = async () => {
     const text = prompt.trim();
@@ -12811,6 +13698,7 @@ function FluxioImagesSurface({ callBackend, onRequestAction }) {
     }
     const requestId = `imgreq-ui-${Date.now().toString(36)}`;
     setStatus({ state: "running", message: "Generating through Codex GPT-Image..." });
+    setProviderDiagnostics([]);
     try {
       const result = await callBackend("image_playground_operation_command", {
         requestId,
@@ -12821,6 +13709,7 @@ function FluxioImagesSurface({ callBackend, onRequestAction }) {
         prompt: { text },
       });
       if (!result?.previewUrl || result?.providerStatus !== "available") {
+        setProviderDiagnostics(imageDiagnosticRows(result));
         throw new Error(result?.message || "Image provider did not return a generated artifact.");
       }
       const session = {
@@ -12837,6 +13726,7 @@ function FluxioImagesSurface({ callBackend, onRequestAction }) {
       };
       setSessions(current => [session, ...current.filter(item => item.requestId !== session.requestId)].slice(0, 12));
       setStatus({ state: "ready", message: "Minted real Codex image session with artifact proof." });
+      setProviderDiagnostics([]);
     } catch (error) {
       setStatus({ state: "blocked", message: String(error?.message || error || "Image generation failed.") });
     }
@@ -12857,10 +13747,26 @@ function FluxioImagesSurface({ callBackend, onRequestAction }) {
           </button>
         </div>
         {status.message ? <p className={`fluxos-image-status state-${status.state}`}>{status.message}</p> : null}
+        {providerDiagnostics.length ? (
+          <dl className="image-provider-diagnostics">
+            {providerDiagnostics.map(([label, value]) => (
+              <div key={`image-diagnostic-${label}`}>
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
         <div className="fluxos-reference-strip">
           <span>Provider openai-codex</span>
           <span>Model gpt-image-2</span>
           <span>{sessions.length} minted session{sessions.length === 1 ? "" : "s"}</span>
+        </div>
+      </section>
+      <section className="fluxos-image-library-head" aria-label="My images gallery">
+        <div className="fluxos-section-head">
+          <span>Gallery</span>
+          <strong>My images</strong>
         </div>
       </section>
       <section className="fluxos-variant-grid">
@@ -12870,11 +13776,13 @@ function FluxioImagesSurface({ callBackend, onRequestAction }) {
             <strong>{session.prompt.slice(0, 42) || "Generated image"}</strong>
             <span>{session.provider} · {session.model}</span>
             <em>{new Date(session.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</em>
+            <small>Edit/annotate</small>
           </button>
         )) : (
           <article className="fluxos-empty-minted-session">
             <strong>No minted image sessions yet</strong>
             <p>Generate through the Codex GPT-Image lane to create a real artifact-backed session.</p>
+            <button disabled type="button">Edit/annotate</button>
           </article>
         )}
       </section>
@@ -13530,6 +14438,8 @@ function FluxioPreviewSurface({ liveDataStatus, onRequestAction, onSetSurface, w
   const [loadedUrl, setLoadedUrl] = useState(initialPreviewUrl);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectionDraft, setSelectionDraft] = useState(null);
+  const [annotationDraft, setAnnotationDraft] = useState("");
+  const [pinnedAnnotations, setPinnedAnnotations] = useState([]);
   const [proofPanelOpen, setProofPanelOpen] = useState(false);
   const [probeEvents, setProbeEvents] = useState([]);
   const [browserRefreshNonce, setBrowserRefreshNonce] = useState(0);
@@ -13599,6 +14509,7 @@ function FluxioPreviewSurface({ liveDataStatus, onRequestAction, onSetSurface, w
     ? `${selectionDraft.width}% x ${selectionDraft.height}% at ${selectionDraft.x}, ${selectionDraft.y}`
     : "No region selected";
   const selectionSummary = selectionDraft ? "Region selected" : "No region selected";
+  const pinnedAnnotationCount = pinnedAnnotations.length;
   const viewportLabel = typeof window !== "undefined"
     ? `${window.innerWidth} x ${window.innerHeight}`
     : "unknown viewport";
@@ -13646,19 +14557,74 @@ function FluxioPreviewSurface({ liveDataStatus, onRequestAction, onSetSurface, w
     selectionStartRef.current = null;
     setSelectionMode(false);
   };
-  const sendSelectionToAgent = () => {
-    if (!selectionDraft) return;
-    fluxioAction(onRequestAction, "browser:send-annotation-to-agent", {
+  const buildAnnotationPayload = (selection, overrides = {}) => {
+    const note = String(overrides.comment || annotationDraft || "").trim();
+    const textSnippet = String(
+      overrides.textSnippet ||
+        latestProbeEvent?.detail ||
+        (localProbeActive ? "Local interaction probe" : browserTargetSummary),
+    ).trim();
+    const crop = selection
+      ? {
+          x: selection.x,
+          y: selection.y,
+          width: selection.width,
+          height: selection.height,
+          units: "percent",
+        }
+      : null;
+    return {
       sourceSurface: "browser",
-      title: "Browser selected region",
+      title: overrides.title || "Browser pinned comment",
       targetUrl: browserTargetLabel,
-      selector: selectionDraft.selector,
-      rectangle: selectionDraft,
+      selector: overrides.selector || selection?.selector || "browser selected region",
+      rectangle: selection || {},
       viewport: {
         width: typeof window !== "undefined" ? window.innerWidth : 0,
         height: typeof window !== "undefined" ? window.innerHeight : 0,
       },
       latestProbeEvent,
+      textSnippet,
+      comment: note,
+      screenshotCrop: crop,
+    };
+  };
+  const pinSelectionComment = () => {
+    if (!selectionDraft) return;
+    const payload = buildAnnotationPayload(selectionDraft, {
+      selector: selectionDraft.selector,
+    });
+    const pinned = {
+      id: `browser-pin-${Date.now()}`,
+      createdAt: new Date().toISOString(),
+      ...payload,
+    };
+    setPinnedAnnotations(current => [pinned, ...current].slice(0, 12));
+    setAnnotationDraft("");
+  };
+  const sendAnnotationToAgent = annotation => {
+    if (!annotation) return;
+    fluxioAction(onRequestAction, "browser:send-annotation-to-agent", {
+      ...annotation,
+      title: annotation.title || "Browser selected region",
+    });
+  };
+  const sendSelectionToAgent = () => {
+    if (!selectionDraft) return;
+    sendAnnotationToAgent(buildAnnotationPayload(selectionDraft, {
+      selector: selectionDraft.selector,
+      title: "Browser selected region",
+    }));
+  };
+  const sendPinnedAnnotationsToAgent = () => {
+    if (!pinnedAnnotations.length) return;
+    const [firstAnnotation] = pinnedAnnotations;
+    sendAnnotationToAgent({
+      ...firstAnnotation,
+      title: `${pinnedAnnotations.length} browser pinned comment${pinnedAnnotations.length === 1 ? "" : "s"}`,
+      selector: pinnedAnnotations.map(item => item.selector).join(", "),
+      comment: pinnedAnnotations.map((item, index) => `${index + 1}. ${item.comment || item.textSnippet || item.selector}`).join("\n"),
+      annotations: pinnedAnnotations,
     });
   };
 
@@ -13681,13 +14647,14 @@ function FluxioPreviewSurface({ liveDataStatus, onRequestAction, onSetSurface, w
           <button
             aria-label={selectionMode ? "Selecting page region" : "Select page region"}
             aria-pressed={selectionMode ? "true" : "false"}
+            data-browser-inspect-mode="true"
             data-browser-select-region="true"
             disabled={!localProbeActive && !iframeUrl}
             onClick={() => setSelectionMode(current => !current)}
             title={selectionMode ? "Selecting page region" : "Select page region"}
             type="button"
           >
-            {selectionMode ? "Selecting" : "Select region"}
+            {selectionMode ? "Inspecting" : "Inspect"}
           </button>
           <button
             aria-label="Open preview details"
@@ -13792,6 +14759,26 @@ function FluxioPreviewSurface({ liveDataStatus, onRequestAction, onSetSurface, w
             }}
           />
         ) : null}
+        {pinnedAnnotations.map(annotation => {
+          const rect = annotation.rectangle || {};
+          const left = Number(rect.x || 0) + Number(rect.width || 0) / 2;
+          const top = Number(rect.y || 0) + Number(rect.height || 0) / 2;
+          return (
+            <button
+              aria-label={annotation.comment || annotation.textSnippet || "Browser pinned comment"}
+              className="fluxos-browser-pin"
+              key={annotation.id}
+              onClick={() => sendAnnotationToAgent(annotation)}
+              style={{
+                left: `${Math.max(0, Math.min(100, left))}%`,
+                top: `${Math.max(0, Math.min(100, top))}%`,
+              }}
+              type="button"
+            >
+              <NotebookPen size={13} strokeWidth={2} />
+            </button>
+          );
+        })}
         {selectionMode ? (
           <div
             aria-label="Drag to select browser region"
@@ -13814,6 +14801,11 @@ function FluxioPreviewSurface({ liveDataStatus, onRequestAction, onSetSurface, w
           <span>Selection</span>
           <strong data-browser-selection-summary-copy="true" title={selectionGeometrySummary}>{selectionSummary}</strong>
           <p data-browser-selection-ready-copy="true">{selectionDraft ? "Region ready for Agent" : "Use Select region to attach exact UI context to Agent."}</p>
+        </article>
+        <article>
+          <span>Pinned</span>
+          <strong data-browser-pinned-comment-count="true">{pinnedAnnotationCount}</strong>
+          <p>{pinnedAnnotationCount ? "Pinned comments are ready for Agent." : "Pin comments after selecting regions."}</p>
         </article>
         <article>
           <span>Interaction</span>
@@ -13869,23 +14861,63 @@ function FluxioPreviewSurface({ liveDataStatus, onRequestAction, onSetSurface, w
           <i />
         </div>
         <div className="fluxos-browser-proof-actions">
+          <label className="fluxos-browser-comment-field">
+            <span>Comment</span>
+            <input
+              data-browser-annotation-comment="true"
+              disabled={!selectionDraft}
+              onChange={event => setAnnotationDraft(event.target.value)}
+              placeholder="What should change here?"
+              value={annotationDraft}
+            />
+          </label>
+          <button
+            data-browser-pin-comment-action="true"
+            disabled={!selectionDraft}
+            onClick={pinSelectionComment}
+            type="button"
+          >
+            Pin comment
+          </button>
           <button
             data-browser-send-selection-action="true"
             disabled={!selectionDraft}
             onClick={sendSelectionToAgent}
             type="button"
           >
-            Send to Agent
+            Add to chat
+          </button>
+          <button
+            data-browser-send-pins-action="true"
+            disabled={!pinnedAnnotations.length}
+            onClick={sendPinnedAnnotationsToAgent}
+            type="button"
+          >
+            Add all pins
           </button>
           <button
             data-browser-clear-selection-action="true"
-            disabled={!selectionDraft}
-            onClick={() => setSelectionDraft(null)}
+            disabled={!selectionDraft && !pinnedAnnotations.length}
+            onClick={() => {
+              setSelectionDraft(null);
+              setPinnedAnnotations([]);
+              setAnnotationDraft("");
+            }}
             type="button"
           >
-            Clear selection
+            Clear
           </button>
         </div>
+        {pinnedAnnotations.length ? (
+          <div className="fluxos-browser-pin-list" data-browser-pinned-comments="true">
+            {pinnedAnnotations.map(annotation => (
+              <button key={`pin-list-${annotation.id}`} onClick={() => sendAnnotationToAgent(annotation)} type="button">
+                <strong>{annotation.comment || "Pinned comment"}</strong>
+                <span>{annotation.textSnippet || annotation.selector}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
     </section>
   );
@@ -14752,12 +15784,12 @@ function FluxioSettingsSurface({ activeTheme, onRequestAction, onSelectTheme, se
   const renderRulesSettings = () => (
     <div className="fluxos-settings-section-body" data-settings-rules-panel="true">
       <div className="fluxos-settings-fact-grid">
-        <article><span>Active rule set</span><strong>{settingsState?.activeRuleSet?.name || "Default policy"}</strong><p>{settingsState?.activeRuleSet?.description || "No rule-set detail reported."}</p></article>
+        <article><span>Active workflow</span><strong>{settingsState?.activeRuleSet?.name || "Default policy"}</strong><p>{settingsState?.activeRuleSet?.description || "No workflow detail reported."}</p></article>
         <article><span>Execution targets</span>{renderOptionChips(executionTargets)}</article>
         <article><span>Route strategies</span>{renderOptionChips(routingStrategies)}</article>
       </div>
       <div className="fluxos-settings-action-row">
-        {renderActionButton("Apply active rule set", () => settingsState?.onApplyActiveRuleSet?.())}
+        {renderActionButton("Apply active workflow", () => settingsState?.onApplyActiveRuleSet?.())}
         {renderActionButton("Save workspace policy", () => settingsState?.onSaveWorkspacePolicy?.())}
       </div>
     </div>
@@ -14876,6 +15908,7 @@ function FluxioSurfaceContent(props) {
     );
   }
   if (props.surface === "builder") return <FluxioBuilderSurface {...props} />;
+  if (props.surface === "builder-review") return <FluxioBuilderReviewSurface {...props} />;
   if (props.surface === "browser") return <FluxioPreviewSurface {...props} />;
   if (props.surface === "phone") return <FluxioPhoneProgressSurface {...props} />;
   if (props.surface === "skills" || props.surface === "rule-sets") return <FluxioSkillsSurface {...props} />;
@@ -14905,6 +15938,14 @@ function FluxioProviderAdmissionTruth({ compact = false, liveDataStatus, routeCo
   );
 }
 
+function normalizeRailProjectGroupName(value) {
+  const label = String(value || "Workspace").replace(/\s+/g, " ").trim() || "Workspace";
+  if (/^(?:fluxio\s+platform|platform)$/i.test(label)) {
+    return { key: "fluxio", label: "Fluxio" };
+  }
+  return { key: label.toLowerCase(), label };
+}
+
 function FluxioAgentOS(props) {
   const {
     agentScene = "run",
@@ -14926,15 +15967,87 @@ function FluxioAgentOS(props) {
     selectedEffortLabel,
     selectedHarnessMeta,
     selectedModelLabel,
+    selectedWorkspaceId,
     surface = "agent",
+    workspaceFolders = [],
   } = props;
   const route = routeControls?.selectedRoute || {};
   const modelLabel = selectedModelLabel || route.model || "GPT route";
   const harnessLabel = selectedHarnessMeta?.label || route.harness || "Fluxio hybrid";
   const recentLiveRows = sortLiveBuilderRows(builderRows).slice(0, 3);
+  const railMissionRows = sortLiveBuilderRows(builderRows).slice(0, 24);
+  const railWorkspaceFolders = asList(workspaceFolders)
+    .map((item, index) => buildReferenceFolderOption(item, `Folder ${index + 1}`))
+    .filter(Boolean);
+  const railProjectGroups = [];
+  {
+    const groupsByWorkspace = new Map();
+    const ensureGroup = option => {
+      const normalized = buildReferenceFolderOption(option);
+      if (!normalized) return null;
+      const folderLeaf = referencePathLeaf(normalized.path);
+      const displayLabel = folderLeaf || normalized.label;
+      const groupName = normalizeRailProjectGroupName(
+        displayLabel || normalized.path || normalized.workspaceId || "Workspace",
+      );
+      const key = groupName.key;
+      let group = groupsByWorkspace.get(key);
+      if (!group) {
+        group = {
+          key,
+          name: groupName.label,
+          path: normalized.path,
+          workspaceId: normalized.workspaceId,
+          rows: [],
+        };
+        groupsByWorkspace.set(key, group);
+        railProjectGroups.push(group);
+      }
+      if (!group.path && normalized.path) group.path = normalized.path;
+      if (!group.workspaceId && normalized.workspaceId) group.workspaceId = normalized.workspaceId;
+      return group;
+    };
+    railWorkspaceFolders.forEach(ensureGroup);
+    for (const row of railMissionRows) {
+      const group = ensureGroup({
+        label: row?.workspaceName || row?.folderLabel,
+        path: row?.workspacePath || row?.rootPath,
+        workspaceId: row?.workspaceId,
+      });
+      if (!group) continue;
+      group.rows.push(row);
+    }
+  }
+  const selectedRailMissionId = String(
+    props.workbenchState?.missionId || props.selectedAgentMissionId || "",
+  ).trim();
+  const visibleRailProjectGroups = railProjectGroups.filter(group => {
+    if (group.rows.length > 0) return true;
+    if (selectedWorkspaceId && group.workspaceId === selectedWorkspaceId) return true;
+    return !isReferenceInternalRuntimeFolder(group);
+  });
+  const activeRailFolder =
+    visibleRailProjectGroups.find(group =>
+      group.rows.some(row => {
+        const missionId = String(row?.id || row?.missionId || row?.mission_id || "").trim();
+        return Boolean(row?.selected) || (missionId && missionId === selectedRailMissionId);
+      }),
+    ) ||
+    visibleRailProjectGroups.find(group => selectedWorkspaceId && group.workspaceId === selectedWorkspaceId) ||
+    visibleRailProjectGroups[0] ||
+    null;
+  const activeRailFolderPayload = activeRailFolder
+    ? {
+        sourceSurface: "sidebar",
+        workspaceId: activeRailFolder.workspaceId,
+        folderPath: activeRailFolder.path,
+        folderLabel: activeRailFolder.name,
+      }
+    : { sourceSurface: "sidebar" };
   const isLiveBackend = liveDataStatus?.previewMode === "live";
   const isLiveLoading = isLiveBackend && liveDataStatus?.loading && recentLiveRows.length === 0;
   const effectiveSurface = surface === "home" ? "agent" : surface;
+  const railActiveSurface = effectiveSurface === "builder-review" ? "builder" : effectiveSurface;
   const focusSurfaceOwnsScreen = effectiveSurface !== "settings";
   const showRailContext = !focusSurfaceOwnsScreen;
   const showSharedTopStrip = effectiveSurface === "settings";
@@ -14980,7 +16093,7 @@ function FluxioAgentOS(props) {
         </button>
         <nav aria-label="Fluxio surfaces">
           {FLUXIO_NAV_ITEMS.map(({ id, label, Icon }) => {
-            const surface = effectiveSurface;
+            const surface = railActiveSurface;
             return (
               <button
                 aria-label={`Open ${label}`}
@@ -15034,8 +16147,8 @@ function FluxioAgentOS(props) {
             </section>
             <div className="fluxos-rail-footer">
               <span className="fluxos-status-dot" />
-              <strong>{isLiveBackend ? "Live NAS" : "Local"}</strong>
-              <small>{liveDataStatus?.source || "worktree clean check pending"}</small>
+              <strong>{isLiveBackend && liveDataStatus?.loading ? "Local launch" : isLiveBackend ? "Live NAS" : "Local"}</strong>
+              <small>{isLiveBackend && liveDataStatus?.loading ? "NAS sync pending" : liveDataStatus?.source || "worktree clean check pending"}</small>
             </div>
           </>
         ) : null}
@@ -15046,6 +16159,96 @@ function FluxioAgentOS(props) {
             onCheckAppUpdate={onCheckAppUpdate}
             onOpenSettings={() => onSetSurface?.("settings")}
           />
+        </div>
+      </aside>
+
+      <aside
+        aria-label="Projects and conversations"
+        className="fluxos-context-sidebar"
+        data-rail-conversations="true"
+      >
+        <div className="fluxos-context-actions">
+          <button
+            className="fluxos-context-new"
+            data-context-new-mission="true"
+            onClick={() => fluxioAction(onRequestAction, "launch:mission", activeRailFolderPayload)}
+            title={activeRailFolder?.name ? `New mission in ${activeRailFolder.name}` : "New mission"}
+            type="button"
+          >
+            <Plus size={15} strokeWidth={2} />
+            <span>New mission</span>
+          </button>
+          <button
+            aria-label="Add folder"
+            className="fluxos-context-add-folder"
+            data-context-add-folder="true"
+            onClick={() => fluxioAction(onRequestAction, "browser:browse-folder", { sourceSurface: "sidebar-folder" })}
+            title="Add folder"
+            type="button"
+          >
+            <FolderOpen size={15} strokeWidth={1.9} />
+          </button>
+        </div>
+        <div className="fluxos-context-groups">
+          {visibleRailProjectGroups.length > 0 ? visibleRailProjectGroups.map(group => (
+            <section key={`context-project-${group.name}`}>
+              <header className="fluxos-context-folder-head" title={group.path || group.name}>
+                <FolderOpen size={14} strokeWidth={1.9} />
+                <span>{compactFolderLabel(group.name)}</span>
+                <button
+                  aria-label={`New mission in ${group.name}`}
+                  data-context-folder-new-mission="true"
+                  onClick={() => fluxioAction(onRequestAction, "launch:mission", {
+                    sourceSurface: "sidebar",
+                    workspaceId: group.workspaceId,
+                    folderPath: group.path,
+                    folderLabel: group.name,
+                  })}
+                  title={`New mission in ${group.name}`}
+                  type="button"
+                >
+                  <Plus size={12} strokeWidth={2.2} />
+                </button>
+              </header>
+              {group.rows.map((row, index) => {
+                const missionId = String(row?.id || row?.missionId || row?.mission_id || "").trim();
+                const selected = Boolean(row?.selected) || (missionId && missionId === selectedRailMissionId);
+                return (
+                  <button
+                    aria-current={selected ? "true" : undefined}
+                    className={selected ? "active" : ""}
+                    data-context-mission-id={missionId}
+                    key={`context-mission-${missionId || index}`}
+                    onClick={() => {
+                      if (missionId && typeof onSelectFlow === "function") {
+                        onSelectFlow(missionId);
+                        return;
+                      }
+                      onSetSurface?.("builder");
+                    }}
+                    title={row?.name || row?.title || missionId || "Mission"}
+                    type="button"
+                  >
+                    <span>{row?.name || row?.title || "Mission"}</span>
+                    <small>{row?.status || row?.updated || "live"}</small>
+                  </button>
+                );
+              })}
+            </section>
+          )) : (
+            <p className="fluxos-context-empty">
+              {isLiveBackend
+                ? liveDataStatus?.loading
+                  ? "Local launch is ready. NAS mission sync is connecting..."
+                  : "No live missions reported yet. Launch one to start a conversation."
+                : "Conversations appear here once missions run."}
+            </p>
+          )}
+        </div>
+        <div className="fluxos-context-footer">
+          <span className="fluxos-status-dot" />
+          <strong>{isLiveBackend && liveDataStatus?.loading ? "Local launch" : isLiveBackend ? "Live NAS" : "Local"}</strong>
+          <small>{isLiveBackend && liveDataStatus?.loading ? "NAS sync pending" : liveDataStatus?.source || "local preview"}</small>
         </div>
       </aside>
 

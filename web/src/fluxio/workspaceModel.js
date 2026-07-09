@@ -2,9 +2,12 @@ export const WORKSPACE_SURFACES = Object.freeze([
   { id: "home", label: "Home", section: "global" },
   { id: "agent", label: "Agent", section: "workspace" },
   { id: "builder", label: "Builder", section: "workspace" },
+  { id: "builder-review", label: "Agent Review", section: "workspace", hidden: true },
+  { id: "phone", label: "Phone", section: "workspace", hidden: true },
   { id: "skills", label: "Skills", section: "workspace" },
-  { id: "rule-sets", label: "Rule Sets", section: "workspace" },
+  { id: "rule-sets", label: "Workflows", section: "workspace" },
   { id: "images", label: "Images", section: "workspace" },
+  { id: "browser", label: "Browser", section: "workspace", hidden: true },
   { id: "workbench", label: "Workbench", section: "workspace" },
   { id: "settings", label: "Settings", section: "global" },
 ]);
@@ -24,7 +27,7 @@ export const AGENT_STATUS_DEFINITIONS = Object.freeze({
   stopped: { label: "Stopped", tone: "neutral" },
 });
 
-export const ROUTE_ROLE_OPTIONS = Object.freeze(["planner", "executor", "verifier"]);
+export const ROUTE_ROLE_OPTIONS = Object.freeze(["planner", "backend", "frontend", "executor", "verifier"]);
 
 export const MODEL_PROVIDER_OPTIONS = Object.freeze([
   { value: "openai-codex", label: "OpenAI provider (Codex auth)" },

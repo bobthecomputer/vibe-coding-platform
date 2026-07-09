@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -24,6 +25,7 @@ from .models import (
 from .execution_truth import derive_execution_target
 from .runtimes import runtime_adapter_map
 from .runtimes.base import runtime_subprocess_env, runtime_which
+from .platform_config import platform_config
 from .subprocess_utils import background_creationflags, hidden_windows_subprocess_kwargs
 
 HEARTBEAT_STALE_FLOOR_SECONDS = max(
@@ -60,29 +62,29 @@ PID_ALIVE_CACHE_MAX_SIZE = max(
 _PID_ALIVE_CACHE: dict[int, tuple[float, bool]] = {}
 
 
+def _wsl_has_command(command_name: str) -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        completed = subprocess.run(  # noqa: S603
+            ["wsl", "bash", "-lc", f"command -v {shlex.quote(command_name)} >/dev/null 2>&1"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+            **hidden_windows_subprocess_kwargs(),
+        )
+    except Exception:
+        return False
+    return completed.returncode == 0
+
+
 def _path_candidates(path: Path) -> list[Path]:
-    candidates = [path]
-    raw = str(path)
-    if os.name != "nt" and len(raw) >= 3 and raw[1:3] in {":\\", ":/"}:
-        drive = raw[0].lower()
-        tail = raw[3:].replace("\\", "/").lstrip("/")
-        candidates.append(Path("/mnt") / drive / tail)
-    return candidates
+    return platform_config().path_candidates(path)
 
 
 def _coerce_platform_path(value: str | Path, *, posix: bool | None = None) -> Path:
-    raw = str(value or "").strip()
-    is_posix = os.name != "nt" if posix is None else posix
-    if is_posix and len(raw) >= 3:
-        drive_index = -1
-        for index in range(len(raw) - 2):
-            if raw[index].isalpha() and raw[index + 1 : index + 3] in {":\\", ":/"}:
-                drive_index = index
-        if drive_index >= 0:
-            drive = raw[drive_index].lower()
-            tail = raw[drive_index + 3 :].replace("\\", "/").lstrip("/")
-            return Path("/mnt") / drive / tail
-    return Path(raw).expanduser()
+    return platform_config().coerce_path(value, posix=posix)
 
 
 def _failed_unreadable_session(
@@ -105,6 +107,7 @@ def _failed_unreadable_session(
 class DelegatedRuntimeSupervisor:
     def __init__(self, root: Path) -> None:
         self.root = _coerce_platform_path(root).resolve()
+        self.platform_config = platform_config(self.root)
         self.control_dir = self.root / ".agent_control" / "runtime_sessions"
         self.control_dir.mkdir(parents=True, exist_ok=True)
         self.worker_path = Path(__file__).with_name("runtime_worker.py")
@@ -138,8 +141,19 @@ class DelegatedRuntimeSupervisor:
                 or workspace.root_path
             ).resolve()
         )
+        scoped_execution_root = ""
+        if bool(getattr(mission_scope, "isolated", False)):
+            scoped_execution_root = str(
+                getattr(mission_scope, "execution_root", "")
+                or getattr(mission_scope, "worktree_path", "")
+                or ""
+            ).strip()
         execution_root = str(
-            _coerce_platform_path(launch.get("workspace") or workspace.root_path).resolve()
+            _coerce_platform_path(
+                scoped_execution_root
+                or launch.get("workspace")
+                or workspace.root_path
+            ).resolve()
         )
         session = DelegatedRuntimeSession(
             delegated_id=delegated_id,
@@ -255,7 +269,7 @@ class DelegatedRuntimeSupervisor:
             self._write_session(session)
             return self.refresh_session(session)
 
-        worker_env = os.environ.copy()
+        worker_env = runtime_subprocess_env(Path(execution_root))
         package_src_root = Path(__file__).resolve().parents[1]
         python_path_entries = [str(package_src_root)]
         workspace_src_root = self.root / "src"
@@ -305,6 +319,12 @@ class DelegatedRuntimeSupervisor:
         _apply_execution_truth(payload)
         _apply_heartbeat_truth(payload)
         if payload.status in {"completed", "failed", "stopped"}:
+            terminal_detail = _terminal_session_detail(payload)
+            if terminal_detail and (
+                not payload.detail or _is_stale_runtime_detail(payload.detail)
+            ):
+                payload.detail = terminal_detail
+                payload.updated_at = utc_now_iso()
             stored = self._load_session(payload.session_path)
             if (
                 stored is not None
@@ -384,7 +404,7 @@ class DelegatedRuntimeSupervisor:
                 self._write_session(payload)
                 return payload
             payload.status = "completed" if payload.exit_code == 0 else "failed"
-            payload.detail = "Delegated runtime process is no longer active."
+            payload.detail = _terminal_session_detail(payload)
             payload.updated_at = utc_now_iso()
             _apply_heartbeat_truth(payload)
             self._write_session(payload)
@@ -422,11 +442,21 @@ class DelegatedRuntimeSupervisor:
             return ""
         execution_root = Path(session.execution_root or session.workspace_root or self.root)
         command = runtime_which("hermes", execution_root)
-        if not command:
+        use_wsl_hermes = not command and _wsl_has_command("hermes")
+        if not command and not use_wsl_hermes:
             return "Hermes CLI is not available, so the delegated provider route cannot start."
+        if use_wsl_hermes:
+            command_args = [
+                "wsl",
+                "bash",
+                "-lc",
+                f"hermes auth status {shlex.quote(provider)}",
+            ]
+        else:
+            command_args = [command, "auth", "status", provider]
         try:
             completed = subprocess.run(  # noqa: S603
-                [command, "auth", "status", provider],
+                command_args,
                 cwd=str(execution_root),
                 capture_output=True,
                 text=True,
@@ -640,7 +670,10 @@ class DelegatedRuntimeSupervisor:
             delegated_id = str(session.get("delegated_id") or "")
         elif not path.suffix:
             delegated_id = str(session)
-        existing_path = next((candidate for candidate in _path_candidates(path) if candidate.exists()), None)
+        existing_path = next(
+            (candidate for candidate in self.platform_config.path_candidates(path) if candidate.exists()),
+            None,
+        )
         if existing_path is None and delegated_id:
             fallback = self.control_dir / f"{delegated_id}.json"
             existing_path = fallback if fallback.exists() else None
@@ -845,6 +878,65 @@ def _apply_heartbeat_truth(session: DelegatedRuntimeSession) -> DelegatedRuntime
     else:
         session.heartbeat_status = "healthy"
     return session
+
+
+def _is_stale_runtime_detail(detail: str) -> bool:
+    text = str(detail or "").strip().lower()
+    if not text:
+        return True
+    stale_fragments = (
+        "process is running",
+        "process is active",
+        "heartbeat: session is healthy",
+        "supervisor started",
+        "state is settling",
+        "no longer active",
+    )
+    return any(fragment in text for fragment in stale_fragments)
+
+
+def _terminal_session_detail(session: DelegatedRuntimeSession) -> str:
+    exit_code = session.exit_code
+    log_tail = ""
+    if session.log_path:
+        log_path = Path(session.log_path)
+        if log_path.exists() and log_path.is_file():
+            log_tail = _tail_summary(log_path, max_lines=5)
+    terminal_event = ""
+    for event in reversed(session.latest_events or []):
+        kind = str(event.get("kind") or "").lower()
+        message = str(event.get("message") or "").strip()
+        if not message:
+            continue
+        if kind in {"session.failed", "session.completed", "session.stopped"}:
+            terminal_event = message
+            break
+        if not _is_stale_runtime_detail(message):
+            terminal_event = message
+            break
+    current_detail = str(session.detail or "").strip()
+    current_detail_lower = current_detail.lower()
+    if (
+        session.status == "failed"
+        and current_detail
+        and not _is_stale_runtime_detail(current_detail)
+        and "delegated runtime failed" not in current_detail_lower
+        and "runtime process failed" not in current_detail_lower
+    ):
+        if exit_code is not None and "exit" not in current_detail_lower:
+            return f"{current_detail} Exit code {exit_code}."
+        return current_detail
+    if session.status == "completed" or exit_code == 0:
+        return log_tail or terminal_event or "Delegated runtime completed."
+    if log_tail:
+        return f"Delegated runtime exited with code {exit_code if exit_code is not None else -1}: {log_tail}"
+    if terminal_event and not _is_stale_runtime_detail(terminal_event):
+        if exit_code is not None and "exit" not in terminal_event.lower():
+            return f"{terminal_event} Exit code {exit_code}."
+        return terminal_event
+    if terminal_event:
+        return f"{terminal_event} Exit code {exit_code if exit_code is not None else -1}."
+    return f"Delegated runtime exited with code {exit_code if exit_code is not None else -1} without terminal output."
 
 
 def _atomic_write_json(path: Path, payload: dict) -> None:

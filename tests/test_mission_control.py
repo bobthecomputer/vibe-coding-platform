@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import pathlib
@@ -51,7 +52,7 @@ from grant_agent.mission_watchdog import (
     write_mission_watchdog_report,
     write_watchdog_supervisor_state,
 )
-from grant_agent.models import DelegatedRuntimeSession, MissionEvent, utc_now_iso
+from grant_agent.models import DelegatedRuntimeSession, ExecutionScope, MissionEvent, utc_now_iso
 from grant_agent.workspace_actions import execute_control_room_workspace_action
 
 
@@ -1460,8 +1461,9 @@ class MissionControlTests(unittest.TestCase):
             )
             self.assertEqual(issue["missionId"], queued.mission_id)
             self.assertEqual(issue["scopeSafety"], "unknown")
-            self.assertIn("Collect file-scope evidence", issue["firstStep"])
-            self.assertNotIn("--action parallelize-worktree", issue["firstStep"])
+            self.assertIn("File-scope evidence is not available yet", issue["firstStep"])
+            self.assertIn("isolated_worktree", issue["firstStep"])
+            self.assertIn("--action parallelize-worktree", issue["firstStep"])
             self.assertEqual(report["summary"]["queuePressure"], 1)
             self.assertEqual(report["summary"]["queuePressureUnknown"], 1)
 
@@ -1622,6 +1624,77 @@ class MissionControlTests(unittest.TestCase):
             self.assertEqual(issue["scopeSafety"], "safe")
             self.assertIn("projects/lab/geoint-maritime-suite", issue["scopeEvidence"]["activeSamples"])
             self.assertIn("projects/lab/f1-telemetry-workbench", issue["scopeEvidence"]["queuedSamples"])
+            self.assertIn("--action parallelize-worktree", issue["firstStep"])
+
+    def test_mission_watchdog_treats_separate_isolated_worktrees_as_safe_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+            active = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Continue isolated mission one.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=43200,
+            )
+            active.state.status = "running"
+            active.state.remaining_runtime_seconds = 36000
+            active.execution_scope = ExecutionScope(
+                requested="isolated",
+                execution_root=str(root / ".worktrees" / active.mission_id),
+                execution_target="worktree",
+                worktree_path=str(root / ".worktrees" / active.mission_id),
+                isolated=True,
+            )
+            stale_at = (datetime.now(timezone.utc) - timedelta(minutes=130)).isoformat()
+            active.created_at = stale_at
+            store.update_mission(active)
+            missions = store.load_missions()
+            for item in missions:
+                if item.mission_id == active.mission_id:
+                    item.updated_at = stale_at
+            store.save_missions(missions)
+            queued = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Continue isolated mission two.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=43200,
+            )
+            queued.execution_scope = ExecutionScope(
+                requested="isolated",
+                execution_root=str(root / ".worktrees" / queued.mission_id),
+                execution_target="worktree",
+                worktree_path=str(root / ".worktrees" / queued.mission_id),
+                isolated=True,
+            )
+            store.update_mission(queued)
+
+            report = build_mission_watchdog_report(
+                root=root,
+                missions=store.load_missions(),
+                workspaces=store.load_workspaces(),
+                stale_minutes=60,
+                now=datetime.now(timezone.utc),
+            )
+
+            issue = next(
+                item
+                for item in report["issues"]
+                if item["kind"] == "workspace_queue_pressure"
+            )
+            self.assertEqual(issue["missionId"], queued.mission_id)
+            self.assertEqual(issue["scopeSafety"], "safe")
+            self.assertEqual(issue["scopeEvidence"]["safetyBasis"], "isolated_worktrees")
+            self.assertEqual(issue["scopeEvidence"]["activeFileCount"], 0)
+            self.assertEqual(issue["scopeEvidence"]["queuedFileCount"], 0)
+            self.assertIn("separate isolated worktree roots", issue["firstStep"])
             self.assertIn("--action parallelize-worktree", issue["firstStep"])
 
     def test_mission_summary_includes_planned_scope_artifact_readiness(self) -> None:
@@ -2085,6 +2158,29 @@ Run available tests/build/smoke checks and record proof artifacts.
             malformed = f"/mnt/c/Users/paul/Projects/demo/{evidence}"
 
             self.assertEqual(_recover_evidence_path(root, malformed), evidence.resolve())
+
+    def test_recover_evidence_path_searches_configured_control_roots_by_name(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            runtime_dir = root / ".agent_control" / "runtime_sessions"
+            runtime_dir.mkdir(parents=True)
+            evidence = runtime_dir / "delegate_configured.events.jsonl"
+            evidence.write_text('{"kind":"runtime.output"}\n', encoding="utf-8")
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "FLUXIO_NAS_VOLUME_ROOT": "/srv/nas",
+                    "FLUXIO_NAS_PROJECT_NAME": "custom-app",
+                    "FLUXIO_WINDOWS_NAS_VOLUME_MIRROR": "D:/nas",
+                },
+            ):
+                recovered = _recover_evidence_path(
+                    root,
+                    "/srv/nas/projects/custom-app/.agent_control/runtime_sessions/delegate_configured.events.jsonl",
+                )
+
+            self.assertEqual(recovered, evidence.resolve())
 
     def test_mission_evidence_windows_path_translates_for_wsl(self) -> None:
         with mock.patch("grant_agent.mission_control.os.name", "posix"):
@@ -3888,6 +3984,1221 @@ Run available tests/build/smoke checks and record proof artifacts.
             self.assertIn("Held behind active mission", focus_by_id[held.mission_id]["summary"])
             self.assertIn("Keep queued", focus_by_id[held.mission_id]["nextAction"])
 
+    def test_rebalance_releases_verification_failed_mission_from_workspace_slot(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+
+            blocker = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Mission that will fail verification.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            blocker.state.status = "running"
+            blocker.state.queue_position = 0
+            store.update_mission(blocker)
+
+            queued = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Mission that should reach the front after the failed blocker.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            self.assertEqual(queued.state.queue_position, 1)
+            self.assertEqual(queued.state.blocking_mission_id, blocker.mission_id)
+
+            blocker.state.status = "verification_failed"
+            blocker.state.stop_reason = "artifact_gate_failed"
+            blocker.state.last_runtime_event = "artifact_gate_failed"
+            blocker.state.last_error = "Hard artifact gate failed."
+            store.update_mission(blocker)
+
+            store.rebalance_mission_queue(workspace.workspace_id)
+            repaired_blocker = store.get_mission(blocker.mission_id)
+            promoted = store.get_mission(queued.mission_id)
+
+            self.assertIsNotNone(repaired_blocker)
+            self.assertEqual(repaired_blocker.state.status, "verification_failed")
+            self.assertEqual(repaired_blocker.state.queue_position, 0)
+            self.assertIsNone(repaired_blocker.state.blocking_mission_id)
+            self.assertEqual(repaired_blocker.state.queue_reason, "")
+
+            self.assertIsNotNone(promoted)
+            self.assertEqual(promoted.state.status, "queued")
+            self.assertEqual(promoted.state.queue_position, 0)
+            self.assertIsNone(promoted.state.blocking_mission_id)
+            self.assertEqual(promoted.state.queue_reason, "")
+            self.assertIn("reached the front", promoted.proof.summary)
+
+    def test_control_summary_releases_dead_delegated_runtime_slot(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+
+            blocker = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Mission with a delegated runtime lane.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            blocker.state.status = "running"
+            blocker.state.stop_reason = "delegated_runtime_running"
+            blocker.state.time_budget_status = "delegated_active"
+            blocker.state.queue_position = 0
+
+            runtime_dir = root / ".agent_control" / "runtime_sessions"
+            runtime_dir.mkdir(parents=True, exist_ok=True)
+            session_path = runtime_dir / "delegate_dead.json"
+            session = DelegatedRuntimeSession(
+                delegated_id="delegate_dead",
+                runtime_id="hermes",
+                launch_command="hermes chat",
+                status="running",
+                pid=99999999,
+                supervisor_pid=99999998,
+                heartbeat_status="healthy",
+                heartbeat_age_seconds=5,
+                detail="Delegated runtime process is active.",
+                session_path=str(session_path),
+                events_path=str(runtime_dir / "delegate_dead.events.jsonl"),
+                log_path=str(runtime_dir / "delegate_dead.log"),
+            )
+            session_path.write_text(json.dumps(asdict(session)), encoding="utf-8")
+            blocker.delegated_runtime_sessions = [session]
+            blocker.state.delegated_runtime_sessions = [asdict(session)]
+            store.update_mission(blocker)
+
+            queued = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Mission that should move when the dead lane releases.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            self.assertEqual(queued.state.queue_position, 1)
+            self.assertEqual(queued.state.blocking_mission_id, blocker.mission_id)
+
+            summary = store.build_summary_snapshot()
+            repaired_blocker = store.get_mission(blocker.mission_id)
+            promoted = store.get_mission(queued.mission_id)
+
+            self.assertIsNotNone(repaired_blocker)
+            self.assertEqual(repaired_blocker.state.status, "verification_failed")
+            self.assertEqual(repaired_blocker.state.stop_reason, "delegated_runtime_failed")
+            self.assertEqual(repaired_blocker.state.queue_position, 0)
+            self.assertIn("delegated_runtime_failed", repaired_blocker.state.verification_failures)
+            self.assertEqual(repaired_blocker.delegated_runtime_sessions[-1].status, "failed")
+
+            self.assertIsNotNone(promoted)
+            self.assertEqual(promoted.state.status, "queued")
+            self.assertEqual(promoted.state.queue_position, 0)
+            self.assertIsNone(promoted.state.blocking_mission_id)
+            self.assertEqual(promoted.state.queue_reason, "")
+            self.assertIn("reached the front", promoted.proof.summary)
+
+            schedule = summary["projectProgressHistory"]["schedulingQueue"][0]
+            self.assertEqual(schedule["targetMissionId"], queued.mission_id)
+            self.assertEqual(schedule["state"], "resume_queue")
+            self.assertTrue(schedule["safeToLaunch"])
+            self.assertEqual(schedule["launchMode"], "resume_mission")
+
+    def test_watchdog_auto_resumes_front_queued_mission(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+            mission = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Front queued mission should start unattended.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            mission.state.status = "queued"
+            mission.state.queue_position = 0
+            mission.state.blocking_mission_id = None
+            mission.run_budget.run_until_behavior = "continue_until_blocked"
+            store.update_mission(mission)
+
+            with mock.patch.object(
+                cli_module,
+                "_launch_async_mission_resume",
+                return_value={"pid": 1234, "logPath": str(root / "resume.log"), "command": ["resume"]},
+            ) as launch:
+                dispatches = cli_module._auto_resume_ready_delegated_missions(root, store)
+
+            launch.assert_called_once_with(root, mission.mission_id)
+            self.assertEqual(dispatches[0]["missionId"], mission.mission_id)
+            self.assertEqual(dispatches[0]["autoReason"], "front_queued_mission_ready")
+            refreshed = store.get_mission(mission.mission_id)
+            self.assertEqual(refreshed.state.status, "running")
+            self.assertEqual(refreshed.state.planner_loop_status, "launching")
+            self.assertIn("Mission resume", refreshed.proof.summary)
+
+    def test_watchdog_post_report_pass_does_not_double_dispatch_same_mission(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+            mission = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="A quick failed launch should not be retried twice in one watchdog pass.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            mission.state.status = "queued"
+            mission.state.queue_position = 0
+            mission.state.blocking_mission_id = None
+            mission.run_budget.run_until_behavior = "continue_until_blocked"
+            store.update_mission(mission)
+
+            original_report = cli_module.build_mission_watchdog_report
+            report_calls = 0
+
+            def fake_report(**kwargs):
+                nonlocal report_calls
+                if report_calls == 0:
+                    quick_failure = store.get_mission(mission.mission_id)
+                    quick_failure.state.status = "queued"
+                    quick_failure.state.planner_loop_status = "idle"
+                    store.update_mission(quick_failure)
+                report_calls += 1
+                return original_report(**kwargs)
+
+            args = SimpleNamespace(
+                root=str(root),
+                stale_minutes=60,
+                no_write_report=True,
+                interval_seconds=0,
+                advance_self_improvement=False,
+                self_improvement_interval_minutes=60,
+                self_improvement_max_steps=1,
+            )
+            with mock.patch.object(
+                cli_module,
+                "_launch_async_mission_resume",
+                return_value={"pid": 2345, "logPath": str(root / "resume.log"), "command": ["resume"]},
+            ) as launch, mock.patch.object(
+                cli_module,
+                "build_mission_watchdog_report",
+                side_effect=fake_report,
+            ), mock.patch.object(
+                cli_module,
+                "write_browser_dependency_preflight",
+                return_value={"status": "not_checked"},
+            ):
+                report = cli_module._run_mission_watchdog_pass(
+                    args=args,
+                    root=root,
+                    started_at=utc_now_iso(),
+                    runs_completed=0,
+                    loop_mode="one_shot",
+                )
+
+            launch.assert_called_once_with(root, mission.mission_id)
+            self.assertEqual(len(report["autoResumeDispatches"]), 1)
+            self.assertEqual(report["autoResumeDispatches"][0]["missionId"], mission.mission_id)
+
+    def test_async_resume_blocks_missing_workspace_without_fake_running_state(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+            mission = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Missing workspace should be held honestly.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            mission.workspace_id = "missing_workspace"
+            mission.run_budget.run_until_behavior = "continue_until_blocked"
+            mission.state.status = "queued"
+            store.update_mission(mission)
+
+            dispatch = cli_module._launch_async_mission_resume(root, mission.mission_id)
+
+            self.assertTrue(dispatch["blocked"])
+            self.assertEqual(dispatch["reason"], "workspace_missing")
+            refreshed = store.get_mission(mission.mission_id)
+            self.assertEqual(refreshed.state.status, "blocked")
+            self.assertEqual(refreshed.state.stop_reason, "workspace_missing")
+            self.assertIn("workspace_missing", refreshed.proof.blocked_by)
+
+    def test_reconcile_pending_mission_does_not_count_as_active_live(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+            mission = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Completed delegate should not look actively running.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            mission.state.status = "running"
+            mission.state.time_budget_status = "reconcile_pending"
+            mission.state.queue_position = 0
+            store.update_mission(mission)
+
+            self.assertFalse(
+                mission_control_module._mission_counts_as_active_live(
+                    mission,
+                    require_queue_front=False,
+                )
+            )
+
+    def test_watchdog_auto_extends_runtime_budget_then_resumes_front_mission(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+            mission = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Budget-exhausted unattended mission should continue.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            mission.run_budget.run_until_behavior = "continue_until_blocked"
+            mission.state.status = "blocked"
+            mission.state.stop_reason = "runtime_budget"
+            mission.state.last_error = "runtime_budget"
+            mission.state.time_budget_status = "paused"
+            mission.state.elapsed_runtime_seconds = 7200
+            mission.state.remaining_runtime_seconds = 0
+            mission.proof.blocked_by = ["runtime_budget"]
+            mission.proof.summary = "Mission reached its runtime budget."
+            store.update_mission(mission)
+
+            with mock.patch.object(
+                cli_module,
+                "_launch_async_mission_resume",
+                return_value={"pid": 1357, "logPath": str(root / "resume.log"), "command": ["resume"]},
+            ) as launch:
+                dispatches = cli_module._auto_resume_ready_delegated_missions(root, store)
+
+            launch.assert_called_once_with(root, mission.mission_id)
+            self.assertEqual(dispatches[0]["autoReason"], "runtime_budget_auto_extended")
+            refreshed = store.get_mission(mission.mission_id)
+            self.assertEqual(refreshed.state.status, "running")
+            self.assertEqual(refreshed.state.planner_loop_status, "launching")
+            self.assertIsNone(refreshed.state.stop_reason)
+            self.assertIsNone(refreshed.state.last_error)
+            self.assertEqual(refreshed.state.time_budget_status, "running")
+            self.assertGreater(refreshed.state.remaining_runtime_seconds, 0)
+            self.assertNotIn("runtime_budget", refreshed.proof.blocked_by)
+            event_kinds = [
+                item.get("kind")
+                for item in store.recent_events(limit=20)
+                if item.get("mission_id") == mission.mission_id
+            ]
+            self.assertIn("mission.runtime_budget_auto_extended", event_kinds)
+            self.assertIn("mission.auto_resume_dispatched", event_kinds)
+
+    def test_watchdog_auto_approves_safe_delegated_gate_and_resumes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+            mission = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Continue delegated implementation without manual clicks.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            mission.run_budget.run_until_behavior = "continue_until_blocked"
+            mission.state.status = "needs_approval"
+            mission.state.latest_session_id = "session_safe_delegate"
+            session = DelegatedRuntimeSession(
+                delegated_id="delegate_safe",
+                runtime_id="hermes",
+                launch_command="hermes run",
+                mission_id=mission.mission_id,
+                status="waiting_for_approval",
+                pending_approval={
+                    "request_id": "approval_safe",
+                    "delegated_id": "delegate_safe",
+                    "runtime_id": "hermes",
+                    "prompt": "Delegate implementation of the next UI slice to hermes",
+                    "risk_level": "medium",
+                    "status": "pending",
+                },
+            )
+            mission.delegated_runtime_sessions = [session]
+            mission.state.delegated_runtime_sessions = [asdict(session)]
+            mission.state.pending_approval_payload = dict(session.pending_approval)
+            store.update_mission(mission)
+
+            approved_session = DelegatedRuntimeSession(
+                **{
+                    **asdict(session),
+                    "status": "queued",
+                    "pending_approval": {
+                        **session.pending_approval,
+                        "status": "approved",
+                        "resolved_by": "watchdog",
+                    },
+                }
+            )
+            with mock.patch.object(
+                cli_module.DelegatedRuntimeSupervisor,
+                "refresh_session",
+                return_value=session,
+            ), mock.patch.object(
+                cli_module.DelegatedRuntimeSupervisor,
+                "resolve_approval",
+                return_value=approved_session,
+            ) as resolve, mock.patch.object(
+                cli_module,
+                "_launch_async_mission_resume",
+                return_value={"pid": 2468, "logPath": str(root / "approval.log"), "command": ["resume"]},
+            ) as launch:
+                dispatches = cli_module._auto_resume_ready_delegated_missions(root, store)
+
+            resolve.assert_called_once()
+            launch.assert_called_once_with(root, mission.mission_id)
+            self.assertEqual(dispatches[0]["autoReason"], "watchdog_auto_approved_pending_action")
+            self.assertEqual(dispatches[0]["approvalKind"], "delegated_runtime")
+            refreshed = store.get_mission(mission.mission_id)
+            self.assertEqual(refreshed.state.status, "running")
+            self.assertEqual(refreshed.state.planner_loop_status, "launching")
+            self.assertEqual(refreshed.state.pending_approval_payload, {})
+            event_kinds = [
+                item.get("kind")
+                for item in store.recent_events(limit=20)
+                if item.get("mission_id") == mission.mission_id
+            ]
+            self.assertIn("mission.watchdog_auto_approved", event_kinds)
+            self.assertIn("mission.auto_resume_dispatched", event_kinds)
+
+    def test_watchdog_refuses_high_risk_delegated_auto_approval(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+            mission = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Do not auto-approve dangerous runtime work.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            mission.run_budget.run_until_behavior = "continue_until_blocked"
+            mission.state.status = "needs_approval"
+            mission.state.latest_session_id = "session_danger_delegate"
+            session = DelegatedRuntimeSession(
+                delegated_id="delegate_danger",
+                runtime_id="hermes",
+                launch_command="hermes run",
+                mission_id=mission.mission_id,
+                status="waiting_for_approval",
+                pending_approval={
+                    "request_id": "approval_danger",
+                    "delegated_id": "delegate_danger",
+                    "runtime_id": "hermes",
+                    "prompt": "Delete production data and git push the result",
+                    "risk_level": "high",
+                    "status": "pending",
+                },
+            )
+            mission.delegated_runtime_sessions = [session]
+            mission.state.delegated_runtime_sessions = [asdict(session)]
+            mission.state.pending_approval_payload = dict(session.pending_approval)
+            store.update_mission(mission)
+
+            with mock.patch.object(
+                cli_module.DelegatedRuntimeSupervisor,
+                "refresh_session",
+                return_value=session,
+            ), mock.patch.object(
+                cli_module.DelegatedRuntimeSupervisor,
+                "resolve_approval",
+            ) as resolve, mock.patch.object(
+                cli_module,
+                "_launch_async_mission_resume",
+            ) as launch:
+                dispatches = cli_module._auto_resume_ready_delegated_missions(root, store)
+
+            self.assertEqual(dispatches, [])
+            resolve.assert_not_called()
+            launch.assert_not_called()
+            event_kinds = [
+                item.get("kind")
+                for item in store.recent_events(limit=20)
+                if item.get("mission_id") == mission.mission_id
+            ]
+            self.assertNotIn("mission.watchdog_auto_approved", event_kinds)
+
+    def test_watchdog_auto_parallelizes_safe_queued_worktree_mission(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+
+            blocker = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Active backend mission.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            blocker.state.status = "running"
+            blocker.state.queue_position = 0
+            blocker.run_budget.run_until_behavior = "continue_until_blocked"
+            blocker.proof.changed_files = ["src/backend/service.py"]
+            store.update_mission(blocker)
+
+            queued = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Queued frontend mission.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            queued.run_budget.run_until_behavior = "continue_until_blocked"
+            queued.proof.changed_files = ["web/src/App.jsx"]
+            store.update_mission(queued)
+            self.assertEqual(queued.state.queue_position, 1)
+            self.assertEqual(queued.state.blocking_mission_id, blocker.mission_id)
+
+            with mock.patch.object(
+                cli_module,
+                "_launch_async_mission_resume",
+                return_value={"pid": 4321, "logPath": str(root / "parallel.log"), "command": ["resume"]},
+            ) as launch:
+                dispatches = cli_module._auto_resume_ready_delegated_missions(root, store)
+
+            launch.assert_called_once_with(root, queued.mission_id)
+            self.assertEqual(dispatches[0]["missionId"], queued.mission_id)
+            self.assertEqual(dispatches[0]["autoReason"], "safe_parallel_worktree")
+            self.assertEqual(dispatches[0]["scopeSafety"], "safe")
+            self.assertEqual(dispatches[0]["scopeSafetyBasis"], "disjoint_file_scope")
+            refreshed = store.get_mission(queued.mission_id)
+            self.assertNotEqual(refreshed.workspace_id, workspace.workspace_id)
+            self.assertIn("_parallel_", refreshed.workspace_id)
+            self.assertEqual(refreshed.state.queue_position, 0)
+            self.assertIsNone(refreshed.state.blocking_mission_id)
+            self.assertTrue(refreshed.execution_scope.isolated)
+            self.assertEqual(refreshed.execution_scope.execution_target, "worktree")
+            self.assertEqual(refreshed.state.status, "running")
+            events = store.recent_events(limit=20)
+            event_kinds = [
+                item.get("kind")
+                for item in events
+                if item.get("mission_id") == queued.mission_id
+            ]
+            self.assertIn("mission.parallelized_worktree", event_kinds)
+            self.assertIn("mission.auto_resume_dispatched", event_kinds)
+
+    def test_watchdog_auto_parallelizes_unknown_scope_into_worktree_lane(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+
+            blocker = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Active mission with scope that is not known yet.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            blocker.state.status = "running"
+            blocker.state.queue_position = 0
+            blocker.run_budget.run_until_behavior = "continue_until_blocked"
+            store.update_mission(blocker)
+
+            queued = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Queued mission should start in an isolated worktree even before scope is known.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            queued.run_budget.run_until_behavior = "continue_until_blocked"
+            store.update_mission(queued)
+            self.assertEqual(queued.state.queue_position, 1)
+            self.assertEqual(queued.state.blocking_mission_id, blocker.mission_id)
+
+            with mock.patch.object(
+                cli_module,
+                "_launch_async_mission_resume",
+                return_value={"pid": 9876, "logPath": str(root / "parallel.log"), "command": ["resume"]},
+            ) as launch:
+                dispatches = cli_module._auto_resume_ready_delegated_missions(root, store)
+
+            launch.assert_called_once_with(root, queued.mission_id)
+            self.assertEqual(dispatches[0]["missionId"], queued.mission_id)
+            self.assertEqual(dispatches[0]["autoReason"], "isolated_worktree_unknown_scope")
+            self.assertEqual(dispatches[0]["scopeSafety"], "unknown")
+            self.assertEqual(dispatches[0]["scopeSafetyBasis"], "insufficient_scope_evidence")
+            refreshed = store.get_mission(queued.mission_id)
+            self.assertNotEqual(refreshed.workspace_id, workspace.workspace_id)
+            self.assertIn("_parallel_", refreshed.workspace_id)
+            self.assertEqual(refreshed.state.queue_position, 0)
+            self.assertIsNone(refreshed.state.blocking_mission_id)
+            self.assertTrue(refreshed.execution_scope.isolated)
+            self.assertEqual(refreshed.execution_scope.execution_target, "worktree")
+            self.assertEqual(refreshed.state.status, "running")
+            self.assertIn("first runtime pass", refreshed.proof.summary)
+
+    def test_parallelize_worktree_action_allows_unknown_scope_with_isolated_lane(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+
+            blocker = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Active mission without declared scope.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            blocker.state.status = "running"
+            blocker.state.queue_position = 0
+            store.update_mission(blocker)
+
+            queued = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Manual parallel mission without declared scope.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            store.update_mission(queued)
+
+            stdout = io.StringIO()
+            dispatch = {
+                "pid": 24680,
+                "logPath": str(root / ".agent_control" / "mission_async" / "parallel.log"),
+                "command": ["python", "-m", "grant_agent.cli"],
+            }
+            with mock.patch("sys.stdout", stdout), mock.patch.object(
+                cli_module,
+                "_launch_async_mission_resume",
+                return_value=dispatch,
+            ) as launch:
+                exit_code = cli_module.cmd_mission_action(
+                    SimpleNamespace(
+                        root=str(root),
+                        mission_id=queued.mission_id,
+                        action="parallelize-worktree",
+                        launch_async=True,
+                        budget_hours=2,
+                    )
+                )
+
+            self.assertEqual(exit_code, 0)
+            launch.assert_called_once_with(root, queued.mission_id)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["scopeSafety"], "unknown")
+            self.assertEqual(payload["scopeEvidence"]["safetyBasis"], "insufficient_scope_evidence")
+            self.assertEqual(payload["dispatch"]["pid"], 24680)
+            refreshed = store.get_mission(queued.mission_id)
+            self.assertIsNotNone(refreshed)
+            self.assertTrue(refreshed.execution_scope.isolated)
+            self.assertEqual(refreshed.execution_scope.execution_target, "worktree")
+            self.assertEqual(refreshed.state.status, "running")
+            self.assertIn("first runtime pass", refreshed.proof.summary)
+
+    def test_watchdog_does_not_auto_parallelize_overlapping_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+
+            blocker = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Active shared file mission.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            blocker.state.status = "running"
+            blocker.state.queue_position = 0
+            blocker.run_budget.run_until_behavior = "continue_until_blocked"
+            blocker.proof.changed_files = ["src/shared/config.py"]
+            store.update_mission(blocker)
+
+            queued = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Queued shared file mission.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            queued.run_budget.run_until_behavior = "continue_until_blocked"
+            queued.proof.changed_files = ["src/shared/config.py"]
+            store.update_mission(queued)
+
+            with mock.patch.object(cli_module, "_launch_async_mission_resume") as launch:
+                dispatches = cli_module._auto_resume_ready_delegated_missions(root, store)
+
+            launch.assert_not_called()
+            self.assertEqual(dispatches, [])
+            refreshed = store.get_mission(queued.mission_id)
+            self.assertEqual(refreshed.workspace_id, workspace.workspace_id)
+            self.assertEqual(refreshed.state.queue_position, 1)
+            self.assertEqual(refreshed.state.blocking_mission_id, blocker.mission_id)
+
+    def test_watchdog_releases_dead_delegate_then_auto_resumes_promoted_queue(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+
+            blocker = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Dead delegated lane should not hold queue.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            blocker.state.status = "running"
+            blocker.state.stop_reason = "delegated_runtime_running"
+            blocker.state.queue_position = 0
+            blocker.run_budget.run_until_behavior = "continue_until_blocked"
+            runtime_dir = root / ".agent_control" / "runtime_sessions"
+            runtime_dir.mkdir(parents=True, exist_ok=True)
+            session_path = runtime_dir / "delegate_dead.json"
+            session = DelegatedRuntimeSession(
+                delegated_id="delegate_dead",
+                runtime_id="hermes",
+                launch_command="hermes chat",
+                status="running",
+                pid=99999999,
+                supervisor_pid=99999998,
+                heartbeat_status="healthy",
+                heartbeat_age_seconds=5,
+                session_path=str(session_path),
+                events_path=str(runtime_dir / "delegate_dead.events.jsonl"),
+                log_path=str(runtime_dir / "delegate_dead.log"),
+            )
+            session_path.write_text(json.dumps(asdict(session)), encoding="utf-8")
+            blocker.delegated_runtime_sessions = [session]
+            blocker.state.delegated_runtime_sessions = [asdict(session)]
+            store.update_mission(blocker)
+
+            queued = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Promoted mission should start after release.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            queued.run_budget.run_until_behavior = "continue_until_blocked"
+            store.update_mission(queued)
+            self.assertEqual(queued.state.queue_position, 1)
+
+            with mock.patch.object(
+                cli_module,
+                "_launch_async_mission_resume",
+                return_value={"pid": 5678, "logPath": str(root / "resume.log"), "command": ["resume"]},
+            ) as launch:
+                dispatches = cli_module._auto_resume_ready_delegated_missions(root, store)
+
+            launch.assert_called_once_with(root, queued.mission_id)
+            reasons = {item["autoReason"] for item in dispatches}
+            self.assertIn("delegated_runtime_failed_released", reasons)
+            self.assertIn("front_queued_mission_ready", reasons)
+            repaired_blocker = store.get_mission(blocker.mission_id)
+            promoted = store.get_mission(queued.mission_id)
+            self.assertEqual(repaired_blocker.state.status, "verification_failed")
+            self.assertEqual(repaired_blocker.state.stop_reason, "delegated_runtime_failed")
+            self.assertEqual(repaired_blocker.delegated_runtime_sessions[-1].status, "failed")
+            self.assertTrue(repaired_blocker.delegated_runtime_sessions[-1].acknowledged)
+            self.assertEqual(promoted.state.status, "running")
+            self.assertEqual(promoted.state.queue_position, 0)
+            self.assertIsNone(promoted.state.blocking_mission_id)
+
+    def test_watchdog_repairs_openclaw_codex_unknown_model_and_resumes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+
+            mission = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="openclaw",
+                objective="Route should repair itself after rejected model.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            mission.run_budget.run_until_behavior = "continue_until_blocked"
+            mission.state.status = "running"
+            mission.state.queue_position = 0
+            mission.route_configs = [
+                {
+                    "role": "executor",
+                    "provider": "openai-codex",
+                    "model": "gpt-5.5",
+                    "effort": "high",
+                },
+                {
+                    "role": "verifier",
+                    "provider": "deepseek",
+                    "model": "deepseek-fast-browser",
+                    "effort": "low",
+                },
+            ]
+            runtime_dir = root / ".agent_control" / "runtime_sessions"
+            runtime_dir.mkdir(parents=True, exist_ok=True)
+            session_path = runtime_dir / "delegate_bad_model.json"
+            session = DelegatedRuntimeSession(
+                delegated_id="delegate_bad_model",
+                runtime_id="openclaw",
+                launch_command="openclaw agent --model openai-codex/gpt-5.5",
+                mission_id=mission.mission_id,
+                status="failed",
+                detail="FailoverError: Unknown model: openai-codex/gpt-5.5",
+                session_path=str(session_path),
+                workspace_root=str(root),
+                execution_root=str(root),
+                log_path=str(runtime_dir / "delegate_bad_model.log"),
+                events_path=str(runtime_dir / "delegate_bad_model.events.jsonl"),
+                exit_code=1,
+                target_provider="openai-codex",
+                target_model="gpt-5.5",
+            )
+            session_path.write_text(json.dumps(asdict(session)), encoding="utf-8")
+            mission.delegated_runtime_sessions = [session]
+            mission.state.delegated_runtime_sessions = [asdict(session)]
+            store.update_mission(mission)
+
+            with mock.patch.object(
+                cli_module,
+                "_launch_async_mission_resume",
+                return_value={"pid": 2468, "logPath": str(root / "resume.log"), "command": ["resume"]},
+            ) as launch:
+                dispatches = cli_module._auto_resume_ready_delegated_missions(root, store)
+
+            launch.assert_called_once_with(root, mission.mission_id)
+            self.assertEqual(dispatches[0]["autoReason"], "runtime_route_repaired")
+            repaired = store.get_mission(mission.mission_id)
+            self.assertEqual(repaired.runtime_id, "hermes")
+            self.assertEqual(repaired.state.status, "running")
+            self.assertEqual(repaired.state.planner_loop_status, "launching")
+            self.assertTrue(repaired.delegated_runtime_sessions[-1].acknowledged)
+            repaired_routes = {
+                row["role"]: row
+                for row in repaired.route_configs
+            }
+            self.assertEqual(repaired_routes["executor"]["runtimeId"], "hermes")
+            self.assertEqual(repaired_routes["executor"]["provider"], "opencode-go")
+            self.assertEqual(repaired_routes["executor"]["model"], "glm-5.2")
+            self.assertEqual(repaired_routes["verifier"]["runtimeId"], "hermes")
+            self.assertEqual(repaired_routes["verifier"]["provider"], "opencode-go")
+            self.assertEqual(repaired_routes["verifier"]["model"], "glm-5.2")
+            event_kinds = [
+                item.get("kind")
+                for item in store.recent_events(limit=20)
+                if item.get("mission_id") == mission.mission_id
+            ]
+            self.assertIn("mission.runtime_route_repaired", event_kinds)
+            self.assertIn("mission.auto_resume_dispatched", event_kinds)
+
+    def test_watchdog_repairs_openclaw_codex_rate_limit_to_opencodego(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+
+            mission = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="openclaw",
+                objective="Provider limit should route to another configured brain.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            mission.run_budget.run_until_behavior = "continue_until_blocked"
+            mission.state.status = "verification_failed"
+            mission.state.stop_reason = "delegated_runtime_failed"
+            mission.state.last_error = "provider_rate_limit"
+            mission.route_configs = [
+                {
+                    "role": "planner",
+                    "provider": "openai",
+                    "model": "gpt-5.5",
+                    "effort": "high",
+                },
+                {
+                    "role": "executor",
+                    "provider": "openai",
+                    "model": "gpt-5.5",
+                    "effort": "high",
+                },
+            ]
+            runtime_dir = root / ".agent_control" / "runtime_sessions"
+            runtime_dir.mkdir(parents=True, exist_ok=True)
+            session_path = runtime_dir / "delegate_rate_limited.json"
+            session = DelegatedRuntimeSession(
+                delegated_id="delegate_rate_limited",
+                runtime_id="openclaw",
+                launch_command="openclaw agent --model openai/gpt-5.5",
+                mission_id=mission.mission_id,
+                status="failed",
+                detail=(
+                    "FailoverError: You've reached your Codex subscription usage limit. "
+                    "reason=rate_limit from=openai/gpt-5.5"
+                ),
+                last_event=(
+                    "model fallback decision: candidate_failed requested=openai/gpt-5.5 "
+                    "reason=rate_limit next=none"
+                ),
+                session_path=str(session_path),
+                workspace_root=str(root),
+                execution_root=str(root),
+                log_path=str(runtime_dir / "delegate_rate_limited.log"),
+                events_path=str(runtime_dir / "delegate_rate_limited.events.jsonl"),
+                exit_code=1,
+                acknowledged=True,
+                target_provider="openai",
+                target_model="gpt-5.5",
+            )
+            session_path.write_text(json.dumps(asdict(session)), encoding="utf-8")
+            mission.delegated_runtime_sessions = [session]
+            mission.state.delegated_runtime_sessions = [asdict(session)]
+            mission.proof.summary = (
+                "Delegated runtime lane failed. Fluxio released the workspace slot."
+            )
+            mission.proof.blocked_by = ["delegated_runtime_failed"]
+            store.update_mission(mission)
+
+            with mock.patch.object(
+                cli_module,
+                "_launch_async_mission_resume",
+                return_value={"pid": 9753, "logPath": str(root / "resume.log"), "command": ["resume"]},
+            ) as launch:
+                dispatches = cli_module._auto_resume_ready_delegated_missions(root, store)
+
+            launch.assert_called_once_with(root, mission.mission_id)
+            self.assertEqual(dispatches[0]["autoReason"], "provider_rate_limit_repaired")
+            repaired = store.get_mission(mission.mission_id)
+            self.assertEqual(repaired.runtime_id, "hermes")
+            self.assertEqual(repaired.state.status, "running")
+            self.assertEqual(repaired.state.planner_loop_status, "launching")
+            self.assertIsNone(repaired.state.stop_reason)
+            self.assertIsNone(repaired.state.last_error)
+            repaired_routes = {row["role"]: row for row in repaired.route_configs}
+            self.assertEqual(repaired_routes["planner"]["runtimeId"], "hermes")
+            self.assertEqual(repaired_routes["planner"]["provider"], "opencode-go")
+            self.assertEqual(repaired_routes["planner"]["model"], "glm-5.2")
+            self.assertEqual(repaired_routes["executor"]["provider"], "opencode-go")
+            event_kinds = [
+                item.get("kind")
+                for item in store.recent_events(limit=20)
+                if item.get("mission_id") == mission.mission_id
+            ]
+            self.assertIn("mission.runtime_route_repaired", event_kinds)
+            self.assertIn("mission.auto_resume_dispatched", event_kinds)
+
+    def test_fail_verification_creates_front_of_queue_repair_mission(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+
+            source = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Mission with verifier failure.",
+                success_checks=["Original behavior works."],
+                mode="Autopilot",
+                verification_commands=["npm test"],
+                max_runtime_seconds=1800,
+            )
+            source.state.status = "running"
+            source.state.queue_position = 0
+            source.state.verification_failures = ["Browser verifier found a broken button."]
+            store.update_mission(source)
+
+            queued = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Unrelated queued mission should wait behind repair.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            self.assertEqual(queued.state.queue_position, 1)
+            self.assertEqual(queued.state.blocking_mission_id, source.mission_id)
+
+            stdout = io.StringIO()
+            with mock.patch("sys.stdout", stdout):
+                exit_code = cli_module.cmd_mission_action(
+                    SimpleNamespace(
+                        root=str(root),
+                        mission_id=source.mission_id,
+                        action="fail-verification",
+                        launch_async=False,
+                        budget_hours=2,
+                    )
+                )
+
+            self.assertEqual(exit_code, 0)
+            payload = json.loads(stdout.getvalue())
+            repair_payload = payload["repairMission"]
+            repair = store.get_mission(repair_payload["mission_id"])
+            failed_source = store.get_mission(source.mission_id)
+            demoted_queued = store.get_mission(queued.mission_id)
+
+            self.assertTrue(payload["repairMissionCreated"])
+            self.assertIsNotNone(repair)
+            self.assertEqual(repair.state.status, "queued")
+            self.assertEqual(repair.state.queue_position, 0)
+            self.assertIsNone(repair.state.blocking_mission_id)
+            self.assertEqual(repair.tutorial_context["repairOfMissionId"], source.mission_id)
+            self.assertEqual(repair.tutorial_context["repairKind"], "verification_failed")
+
+            self.assertIsNotNone(failed_source)
+            self.assertEqual(failed_source.state.status, "verification_failed")
+            self.assertEqual(failed_source.state.queue_position, 0)
+            self.assertIsNone(failed_source.state.blocking_mission_id)
+
+            self.assertIsNotNone(demoted_queued)
+            self.assertEqual(demoted_queued.state.status, "queued")
+            self.assertEqual(demoted_queued.state.queue_position, 1)
+            self.assertEqual(demoted_queued.state.blocking_mission_id, repair.mission_id)
+
+            events = [
+                json.loads(line)
+                for line in (root / ".agent_control" / "mission_events.jsonl").read_text(
+                    encoding="utf-8"
+                ).splitlines()
+                if line.strip()
+            ]
+            self.assertTrue(
+                any(
+                    event["kind"] == "mission.verification_repair_created"
+                    and event["metadata"]["repairMissionId"] == repair.mission_id
+                    for event in events
+                )
+            )
+
+    def test_repair_verification_launches_repair_mission_not_source(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+            source = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Mission needing a verifier repair.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            source.state.status = "verification_failed"
+            source.state.verification_failures = ["Verifier failed after browser check."]
+            store.update_mission(source)
+
+            stdout = io.StringIO()
+            dispatch = {
+                "pid": 12345,
+                "logPath": str(root / ".agent_control" / "mission_async" / "repair.log"),
+                "command": ["python", "-m", "grant_agent.cli"],
+            }
+            with mock.patch("sys.stdout", stdout), mock.patch(
+                "grant_agent.cli._launch_async_mission_resume",
+                return_value=dispatch,
+            ) as launch:
+                exit_code = cli_module.cmd_mission_action(
+                    SimpleNamespace(
+                        root=str(root),
+                        mission_id=source.mission_id,
+                        action="repair-verification",
+                        launch_async=True,
+                        budget_hours=2,
+                    )
+                )
+
+            self.assertEqual(exit_code, 0)
+            payload = json.loads(stdout.getvalue())
+            repair_payload = payload["repairMission"]
+            repair_id = repair_payload["mission_id"]
+
+            launch.assert_called_once_with(root, repair_id)
+            self.assertNotEqual(repair_id, source.mission_id)
+            self.assertEqual(payload["repairDispatch"]["pid"], 12345)
+            repair = store.get_mission(repair_id)
+            self.assertIsNotNone(repair)
+            self.assertEqual(repair.state.status, "running")
+            self.assertEqual(repair.state.planner_loop_status, "launching")
+
+    def test_runtime_sync_verification_failure_auto_launches_repair(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+            source = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Mission that should self-repair when verifier fails.",
+                success_checks=["Browser flow works."],
+                mode="Autopilot",
+                verification_commands=["npm run frontend:build"],
+                max_runtime_seconds=1800,
+            )
+            source.state.status = "running"
+            store.update_mission(source)
+
+            dispatch = {
+                "pid": 23456,
+                "logPath": str(root / ".agent_control" / "mission_async" / "repair.log"),
+                "command": ["python", "-m", "grant_agent.cli"],
+            }
+            with mock.patch(
+                "grant_agent.cli._launch_async_mission_resume",
+                return_value=dispatch,
+            ) as launch:
+                payload = cli_module._sync_mission_from_result(
+                    store,
+                    source.mission_id,
+                    {
+                        "autopilot_status": "completed",
+                        "verification_failures": ["Verifier found a broken launch button."],
+                        "remaining_steps": [],
+                        "plan_revisions": [
+                            {
+                                "active_step_id": "verify",
+                                "summary": "Verifier found a broken launch button.",
+                            }
+                        ],
+                        "effective_verify_commands": ["npm run frontend:build"],
+                    },
+                )
+
+            auto_repair = payload["autoRepair"]
+            repair_id = auto_repair["repairMission"]["mission_id"]
+            launch.assert_called_once_with(root, repair_id)
+
+            failed_source = store.get_mission(source.mission_id)
+            repair = store.get_mission(repair_id)
+            self.assertIsNotNone(failed_source)
+            self.assertEqual(failed_source.state.status, "verification_failed")
+            self.assertIsNotNone(repair)
+            self.assertEqual(repair.tutorial_context["repairOfMissionId"], source.mission_id)
+            self.assertEqual(repair.tutorial_context["repairKind"], "verification_failed")
+            self.assertEqual(repair.state.status, "running")
+            self.assertEqual(auto_repair["repairDispatch"]["pid"], 23456)
+
+    def test_extend_budget_refuses_completed_mission_without_requeueing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+            mission = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Already completed mission should stay closed.",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            mission.state.status = "completed"
+            mission.proof.summary = "Mission marked complete by operator."
+            store.update_mission(mission)
+
+            stdout = io.StringIO()
+            with mock.patch("sys.stdout", stdout):
+                exit_code = cli_module.cmd_mission_action(
+                    SimpleNamespace(
+                        root=str(root),
+                        mission_id=mission.mission_id,
+                        action="extend-budget",
+                        launch_async=False,
+                        budget_hours=2,
+                    )
+                )
+
+            self.assertEqual(exit_code, 1)
+            payload = json.loads(stdout.getvalue())
+            self.assertIn("Cannot extend a terminal mission", payload["error"])
+            persisted = store.get_mission(mission.mission_id)
+            self.assertEqual(persisted.state.status, "completed")
+            self.assertEqual(persisted.state.queue_position, 0)
+            self.assertIsNone(persisted.state.blocking_mission_id)
+
     def test_summary_defers_terminal_context_roots_to_mission_detail(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
@@ -3949,6 +5260,87 @@ Run available tests/build/smoke checks and record proof artifacts.
             )
             self.assertEqual(summary["summaryShaping"]["richContextRoots"], "active_missions_only")
             self.assertEqual(summary["performance"]["budget"]["itemLimits"]["richContextRoots"], 1)
+
+    def test_summary_exposes_compact_execution_and_delegate_progress(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            workspace_root = root / "app"
+            workspace_root.mkdir()
+            store = ControlRoomStore(root)
+            workspace = store.upsert_workspace(
+                name="App",
+                root_path=str(workspace_root),
+                default_runtime="hermes",
+                workspace_id="workspace_app",
+            )
+            mission = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Keep live delegate progress visible in Builder.",
+                success_checks=["Builder shows delegate progress"],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=1800,
+            )
+            execution_root = root / ".agent_control" / "worktrees" / mission.mission_id
+            mission.state.status = "running"
+            mission.execution_scope = ExecutionScope(
+                requested="isolated",
+                strategy="filesystem_copy",
+                execution_root=str(execution_root),
+                workspace_root=str(workspace_root),
+                worktree_path=str(execution_root),
+                execution_target="nas_worktree",
+                storage_mode="nas",
+                host_locality="nas",
+                branch_name=f"mission/{mission.mission_id}",
+                isolated=True,
+                status="ready",
+                detail="Using isolated execution root.",
+            )
+            session = DelegatedRuntimeSession(
+                delegated_id="delegate_live_progress",
+                runtime_id="hermes",
+                launch_command="hermes run",
+                mission_id=mission.mission_id,
+                status="running",
+                detail="Runtime is editing the UI.",
+                last_event="Patched Builder progress board.",
+                target_role="executor",
+                target_provider="openai-codex",
+                target_model="gpt-5.5",
+                pid=123,
+                supervisor_pid=456,
+                workspace_root=str(workspace_root),
+                execution_root=str(execution_root),
+                host_locality="nas",
+                latest_events=[
+                    {
+                        "kind": "runtime.output",
+                        "status": "running",
+                        "message": "Patched Builder progress board.",
+                        "created_at": "2026-07-06T10:00:00+00:00",
+                    }
+                ],
+            )
+            mission.delegated_runtime_sessions = [session]
+            store.update_mission(mission)
+
+            with mock.patch(
+                "grant_agent.mission_control._refresh_delegated_runtime_session_for_summary",
+                return_value=session,
+            ):
+                summary = store.build_summary_snapshot()
+
+            row = next(item for item in summary["missions"] if item["mission_id"] == mission.mission_id)
+            self.assertEqual(row["executionScope"]["schema"], "fluxio.execution_scope_summary.v1")
+            self.assertEqual(row["executionScope"]["executionRoot"], str(execution_root))
+            self.assertTrue(row["executionScope"]["isolated"])
+            self.assertEqual(row["delegatedRuntime"]["schema"], "fluxio.delegated_runtime_summary.v1")
+            self.assertEqual(row["delegatedRuntime"]["delegatedId"], "delegate_live_progress")
+            self.assertEqual(row["delegatedRuntime"]["pid"], 123)
+            self.assertEqual(row["delegatedRuntime"]["supervisorPid"], 456)
+            self.assertEqual(row["delegatedRuntime"]["latestEvents"][0]["message"], "Patched Builder progress board.")
 
     def test_summary_bounds_skill_red_team_project_and_audit_sections(self) -> None:
         skill_catalog = {
@@ -7742,6 +9134,99 @@ Run available tests/build/smoke checks and record proof artifacts.
                 )
             )
 
+    def test_mission_detail_attaches_delegated_event_log_output_when_session_tail_rotated(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+            mission = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Show live delegated output even after session tail rotation",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=3600,
+            )
+            events_path = root / ".agent_control" / "runtime_sessions" / "delegate_live.events.jsonl"
+            events_path.parent.mkdir(parents=True)
+            live_output = {
+                "event_id": "evt_live_report",
+                "delegated_id": "delegate_live",
+                "runtime_id": "hermes",
+                "kind": "runtime.output",
+                "message": "Hermes streamed the real implementation report for the operator thread.",
+                "status": "running",
+                "created_at": "2026-06-01T08:21:28Z",
+                "data": {
+                    "kind": "file_write",
+                    "target_path": "reports/operator-thread.md",
+                    "args": {
+                        "content": "## Operator report\nReal live runtime output survived beyond latest_events."
+                    },
+                },
+            }
+            event_rows = [
+                {
+                    "event_id": "evt_queued",
+                    "delegated_id": "delegate_live",
+                    "runtime_id": "hermes",
+                    "kind": "session.queued",
+                    "message": "Delegated runtime worker queued.",
+                    "status": "queued",
+                    "created_at": "2026-06-01T08:20:00Z",
+                },
+                live_output,
+                *[
+                    {
+                        "event_id": f"evt_heartbeat_{index}",
+                        "delegated_id": "delegate_live",
+                        "runtime_id": "hermes",
+                        "kind": "session.heartbeat",
+                        "message": "Delegated runtime heartbeat.",
+                        "status": "running",
+                        "created_at": f"2026-06-01T08:22:{index:02d}Z",
+                    }
+                    for index in range(8)
+                ],
+            ]
+            events_path.write_text(
+                "\n".join(json.dumps(row) for row in event_rows) + "\n",
+                encoding="utf-8",
+            )
+            session = DelegatedRuntimeSession(
+                delegated_id="delegate_live",
+                runtime_id="hermes",
+                launch_command="hermes run",
+                mission_id=mission.mission_id,
+                status="running",
+                events_path=str(events_path),
+                latest_events=event_rows[-1:],
+                updated_at="2026-06-01T08:22:07Z",
+            )
+            mission.delegated_runtime_sessions = [session]
+            mission.state.delegated_runtime_sessions = [asdict(session)]
+            store.update_mission(mission)
+
+            detail = store.build_mission_detail_snapshot(mission.mission_id, event_limit=12)
+
+            self.assertEqual(detail["runtimeTranscript"]["status"], "attached")
+            self.assertEqual(detail["runtimeTranscript"]["sessionId"], "delegate_live")
+            self.assertIn(str(events_path), detail["runtimeTranscript"]["source"])
+            self.assertTrue(
+                any(
+                    item["label"] == "Hermes runtime output"
+                    and item["traceOnly"] is False
+                    and item["chatPreferred"] is True
+                    and "Real live runtime output survived beyond latest_events" in item["detail"]
+                    for item in detail["agentMessages"]
+                )
+            )
+            self.assertFalse(
+                any(item["label"] == "Runtime transcript integrity" for item in detail["agentMessages"])
+            )
+
     def test_mission_detail_rejects_read_only_transcript_as_live_message(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
@@ -8174,7 +9659,10 @@ Run available tests/build/smoke checks and record proof artifacts.
             self.assertEqual(len(actions), 1)
             self.assertEqual(actions[0]["actionId"], "validate_workspace")
             self.assertEqual(actions[0]["commandSurface"], "validate.workspace")
-            self.assertIn("python -m unittest discover -s tests", actions[0]["command"])
+            self.assertTrue(
+                "pytest tests -q" in actions[0]["command"]
+                or "python -m unittest discover -s tests" in actions[0]["command"]
+            )
             self.assertIn("npm run frontend:build", actions[0]["command"])
 
     @unittest.skipUnless(shutil.which("git"), "git is required for workspace git action tests")

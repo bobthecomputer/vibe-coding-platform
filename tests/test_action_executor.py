@@ -63,6 +63,32 @@ class ActionExecutorTests(unittest.TestCase):
             self.assertEqual(scope.storage_mode, "local_disk")
             self.assertEqual(scope.host_locality, "local_machine")
 
+    def test_prepare_execution_scope_uses_filesystem_copy_when_git_unavailable(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / "README.md").write_text("# Demo\n", encoding="utf-8")
+            (root / ".agent_control").mkdir()
+            (root / ".agent_control" / "secret.txt").write_text("secret", encoding="utf-8")
+            (root / "node_modules").mkdir()
+            (root / "node_modules" / "cache.txt").write_text("cache", encoding="utf-8")
+
+            with mock.patch("grant_agent.action_executor._is_git_workspace", return_value=False):
+                scope = prepare_execution_scope(root, "mission_copy_scope_test", profile_name="builder")
+
+            execution_root = pathlib.Path(scope.execution_root)
+            self.assertTrue(scope.isolated)
+            self.assertEqual(scope.strategy, "filesystem_copy")
+            self.assertTrue(execution_root.exists())
+            self.assertNotEqual(execution_root, root)
+            self.assertEqual((execution_root / "README.md").read_text(encoding="utf-8"), "# Demo\n")
+            self.assertFalse((execution_root / ".agent_control").exists())
+            self.assertFalse((execution_root / "node_modules").exists())
+
+            cleanup = cleanup_execution_scope(scope)
+
+            self.assertTrue(cleanup["cleaned"])
+            self.assertFalse(execution_root.exists())
+
     def test_cleanup_execution_scope_removes_isolated_worktree_root(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)

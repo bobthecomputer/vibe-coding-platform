@@ -62,6 +62,7 @@ from .mission_watchdog import (
     load_watchdog_supervisor_state,
 )
 from .profiles import ProfileRegistry
+from .platform_config import platform_config
 from .runtimes import detect_runtime_statuses, invalidate_runtime_status_cache
 from .runtime_supervisor import DelegatedRuntimeSupervisor
 from .skill_library import SkillLibrary, load_codex_home_skill_rows
@@ -69,9 +70,12 @@ from .skills import SkillRegistry
 from .verification import detect_default_verification_commands
 
 TERMINAL_MISSION_STATUSES = {"completed", "failed", "stopped"}
+WORKSPACE_SLOT_RELEASE_STATUSES = TERMINAL_MISSION_STATUSES | {"verification_failed"}
 ACTIVE_TIME_BUDGET_STATUSES = {"running", "delegated_active", "resume_dispatched", "active"}
 EXHAUSTED_TIME_BUDGET_STATUSES = {"budget_exhausted", "runtime_budget_exhausted"}
 PROCESS_RUNTIME_KINDS = {"runtime.output", "runtime.stdout", "runtime.stderr"}
+MODEL_RUNTIME_KINDS = {"runtime.model_message", "model.message", "assistant.message"}
+DELEGATED_TRANSCRIPT_RUNTIME_KINDS = PROCESS_RUNTIME_KINDS | MODEL_RUNTIME_KINDS | {"runtime.report"}
 HARD_ARTIFACT_GATE_CHECK_ID = "hard_artifact_gate"
 HARD_ARTIFACT_GATE_FAILURE = (
     "Hard artifact gate failed: no concrete runtime-output body or served artifact was recorded."
@@ -119,7 +123,7 @@ def is_process_runtime_kind(kind: object) -> bool:
 
 def _mission_runtime_budget_exhausted(mission: Mission) -> bool:
     status = str(mission.state.status or "").strip().lower()
-    if status in TERMINAL_MISSION_STATUSES or status == "draft":
+    if status in WORKSPACE_SLOT_RELEASE_STATUSES or status == "draft":
         return False
     stop_reason = str(
         mission.state.stop_reason or mission.state.last_budget_pause_reason or ""
@@ -146,6 +150,32 @@ def _mission_runtime_budget_exhausted(mission: Mission) -> bool:
     )
 
 
+def _refresh_delegated_runtime_session_for_summary(
+    runtime_supervisor: DelegatedRuntimeSupervisor,
+    session: DelegatedRuntimeSession,
+) -> DelegatedRuntimeSession:
+    try:
+        refreshed = runtime_supervisor.refresh_session(session)
+    except FileNotFoundError:
+        return session
+    lightweight_active = (
+        str(session.status or "").strip().lower()
+        in {"launching", "running", "waiting_for_approval"}
+        and not str(session.session_path or "").strip()
+        and int(session.pid or 0) <= 0
+        and int(session.supervisor_pid or 0) <= 0
+        and session.exit_code is None
+    )
+    missing_file_failure = (
+        str(refreshed.status or "").strip().lower() == "failed"
+        and "session file is missing or inaccessible"
+        in str(refreshed.detail or "").strip().lower()
+    )
+    if lightweight_active and missing_file_failure:
+        return session
+    return refreshed
+
+
 def _mission_counts_as_active_live(
     mission: Mission,
     *,
@@ -154,6 +184,8 @@ def _mission_counts_as_active_live(
     status = str(mission.state.status or "").strip().lower()
     if status not in {"launching", "running", "resume_dispatched"}:
         return False
+    if str(mission.state.time_budget_status or "").strip().lower() == "reconcile_pending":
+        return False
     if require_queue_front and int(mission.state.queue_position or 0) != 0:
         return False
     return not _mission_runtime_budget_exhausted(mission)
@@ -161,11 +193,18 @@ def _mission_counts_as_active_live(
 
 def _mission_occupies_workspace_slot(mission: Mission) -> bool:
     status = str(mission.state.status or "").strip().lower()
-    if status in TERMINAL_MISSION_STATUSES or status == "draft":
+    if status in WORKSPACE_SLOT_RELEASE_STATUSES or status == "draft":
+        return False
+    if str(mission.state.time_budget_status or "").strip().lower() == "reconcile_pending":
         return False
     if int(mission.state.queue_position or 0) != 0:
         return False
     return not _mission_runtime_budget_exhausted(mission)
+
+
+def _mission_releases_workspace_slot(mission: Mission) -> bool:
+    status = str(mission.state.status or "").strip().lower()
+    return status in WORKSPACE_SLOT_RELEASE_STATUSES or status == "draft"
 
 
 def _mission_counts_as_attention(mission: Mission) -> bool:
@@ -460,6 +499,188 @@ def _read_gate_text(path: Path, *, max_chars: int = 4000) -> str:
         return ""
 
 
+def _delegated_session_value(session: object, key: str, default: object = "") -> object:
+    if isinstance(session, dict):
+        return session.get(key, default)
+    return getattr(session, key, default)
+
+
+def _runtime_event_metadata(row: dict) -> dict:
+    metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    if metadata:
+        return metadata
+    data = row.get("data") if isinstance(row.get("data"), dict) else {}
+    return data
+
+
+def _delegated_runtime_event_rows(
+    session: DelegatedRuntimeSession | dict,
+    *,
+    limit: int = 40,
+) -> list[dict]:
+    rows: list[dict] = []
+    seen: set[str] = set()
+    normalized_limit = max(1, int(limit or 1))
+
+    def append(row: object) -> None:
+        if not isinstance(row, dict):
+            return
+        key = str(row.get("event_id") or row.get("id") or "").strip()
+        if not key:
+            key = hashlib.sha1(
+                json.dumps(row, sort_keys=True, default=str).encode("utf-8", errors="ignore")
+            ).hexdigest()
+        if key in seen:
+            return
+        seen.add(key)
+        rows.append(row)
+
+    events_path_value = str(_delegated_session_value(session, "events_path", "") or "").strip()
+    if events_path_value:
+        events_path = Path(events_path_value)
+        for row in _read_jsonl_tail(events_path, limit=normalized_limit):
+            append(row)
+    for row in list(_delegated_session_value(session, "latest_events", []) or [])[-normalized_limit:]:
+        append(row)
+    return rows[-normalized_limit:]
+
+
+def _low_signal_delegated_runtime_event(kind: str, message: str) -> bool:
+    normalized = " ".join(str(message or "").strip().lower().split())
+    if not normalized:
+        return True
+    if normalized in {"running", "launching", "queued", "completed"}:
+        return True
+    if normalized.startswith("delegated runtime heartbeat"):
+        return True
+    kind_normalized = str(kind or "").strip().lower()
+    return kind_normalized in {"session.heartbeat", "session.queued", "session.launching"}
+
+
+def _delegated_runtime_event_transcript_messages(
+    mission: Mission,
+    *,
+    limit: int = 10,
+) -> tuple[list[dict], list[str], list[str]]:
+    messages: list[dict] = []
+    session_ids: list[str] = []
+    sources: list[str] = []
+    seen_messages: set[str] = set()
+    event_limit = max(limit * 5, 30)
+
+    for session in list(mission.delegated_runtime_sessions or [])[-8:]:
+        session_id = str(
+            _delegated_session_value(session, "delegated_id", "")
+            or _delegated_session_value(session, "runtime_id", "")
+            or ""
+        ).strip()
+        if session_id and session_id not in session_ids:
+            session_ids.append(session_id)
+        runtime_id = str(_delegated_session_value(session, "runtime_id", "") or mission.runtime_id or "")
+        runtime_name = runtime_label(runtime_id)
+        provider = str(_delegated_session_value(session, "target_provider", "") or "")
+        model = str(_delegated_session_value(session, "target_model", "") or "")
+        events_path = str(_delegated_session_value(session, "events_path", "") or "").strip()
+        if events_path and events_path not in sources:
+            sources.append(events_path)
+
+        for event_index, row in enumerate(_delegated_runtime_event_rows(session, limit=event_limit)):
+            kind = str(row.get("kind") or row.get("event") or "runtime.event").strip()
+            kind_normalized = kind.lower()
+            message = str(row.get("message") or row.get("detail") or "").strip()
+            metadata = _runtime_event_metadata(row)
+            source_kind = str(metadata.get("sourceKind") or metadata.get("source_kind") or "").strip().lower()
+            is_transcript_event = (
+                kind_normalized in DELEGATED_TRANSCRIPT_RUNTIME_KINDS
+                or kind_normalized.endswith(".output")
+                or source_kind == "real-runtime-output"
+            )
+            if not is_transcript_event or _low_signal_delegated_runtime_event(kind_normalized, message):
+                continue
+            message_key = hashlib.sha1(
+                f"{runtime_id}:{session_id}:{kind_normalized}:{message[:500]}".encode("utf-8", errors="ignore")
+            ).hexdigest()
+            if message_key in seen_messages:
+                continue
+            seen_messages.add(message_key)
+
+            detail = _runtime_transcript_detail(row)
+            runtime_output = (
+                is_process_runtime_kind(kind_normalized)
+                or _runtime_transcript_has_concrete_output(row, detail)
+                or source_kind == "real-runtime-output"
+            )
+            if runtime_output and "runtime output:" not in detail.lower():
+                detail = f"Runtime output:\n{message}"
+            elif not detail:
+                detail = message
+            created_at = str(
+                row.get("created_at")
+                or row.get("timestamp")
+                or _delegated_session_value(session, "updated_at", "")
+                or ""
+            )
+            event_id = str(row.get("event_id") or row.get("id") or f"event_{event_index}")
+            is_dialogue = kind_normalized in MODEL_RUNTIME_KINDS or source_kind == "real-runtime-output"
+            label = (
+                f"{runtime_name} reply"
+                if is_dialogue
+                else f"{runtime_name} runtime output"
+                if runtime_output
+                else f"{runtime_name} live event"
+            )
+            turn_receipt = {
+                "schema": "fluxio.agent_dialogue_runtime_provenance.v1",
+                "sourceKind": source_kind or kind_normalized,
+                "captureMode": "delegated-runtime-event-log",
+                "captureLabel": "live delegated runtime event",
+                "sessionId": session_id,
+                "sourcePath": events_path,
+                "externalRuntimeSessionId": str(
+                    metadata.get("externalRuntimeSessionId")
+                    or metadata.get("external_runtime_session_id")
+                    or metadata.get("sessionId")
+                    or metadata.get("session_id")
+                    or ""
+                ),
+            }
+            messages.append(
+                {
+                    "id": f"delegated-runtime-event:{session_id}:{event_id}",
+                    "sessionId": session_id,
+                    "kind": kind,
+                    "label": label,
+                    "title": message[:320],
+                    "detail": detail[:4800],
+                    "technicalDetail": json.dumps(
+                        {
+                            "eventId": event_id,
+                            "eventsPath": events_path,
+                            "kind": kind,
+                            "status": row.get("status", ""),
+                            "provider": provider,
+                            "model": model,
+                            "metadata": metadata,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                        default=str,
+                    )[:3000],
+                    "createdAt": created_at,
+                    "role": "assistant" if is_dialogue else "runtime",
+                    "runtimeId": runtime_id,
+                    "tone": "bad" if any(token in kind_normalized for token in ("fail", "error", "block")) else "neutral",
+                    "runtimeOutput": runtime_output,
+                    "traceOnly": False,
+                    "messageKind": "dialogue" if is_dialogue else "activity",
+                    "conversationTurn": is_dialogue,
+                    "source": "backend-runtime-reply" if is_dialogue else "delegated-runtime-event",
+                    "turnReceipt": turn_receipt,
+                }
+            )
+    return messages[-limit:], session_ids, sources
+
+
 def mission_runtime_dialogue_turns(
     mission: Mission,
     *,
@@ -519,16 +740,11 @@ def mission_runtime_dialogue_turns(
         model = str(getattr(session, "target_model", "") or "")
         session_id = str(getattr(session, "delegated_id", "") or "")
         runtime_id = str(getattr(session, "runtime_id", "") or mission.runtime_id or "")
-        events = [
-            event
-            for event in list(getattr(session, "latest_events", []) or [])
-            if isinstance(event, dict)
-        ]
+        events = _delegated_runtime_event_rows(session, limit=max(limit * 6, 30))
         for event in reversed(events):
             text = str(event.get("message") or event.get("detail") or "").strip()
             kind = str(event.get("kind") or "").lower()
-            event_data = event.get("data") if isinstance(event.get("data"), dict) else {}
-            metadata = event.get("metadata") if isinstance(event.get("metadata"), dict) else event_data
+            metadata = _runtime_event_metadata(event)
             source_kind = str(metadata.get("sourceKind") or metadata.get("source_kind") or "").lower()
             source_path = str(metadata.get("sourcePath") or metadata.get("source_path") or metadata.get("recoveredFrom") or "")
             capture_mode = str(metadata.get("captureMode") or metadata.get("capture_mode") or "").lower()
@@ -537,7 +753,7 @@ def mission_runtime_dialogue_turns(
             if not capture_mode and source_kind == "real-runtime-output":
                 capture_mode = "fresh-runtime-command"
             real_output_kind = (
-                kind in {"runtime.output", "runtime.model_message", "model.message", "assistant.message"}
+                kind in DELEGATED_TRANSCRIPT_RUNTIME_KINDS
                 or kind.endswith(".output")
                 or source_kind == "real-runtime-output"
             )
@@ -1148,7 +1364,7 @@ MISSION_TITLE_PREFIXES = [
     r"^help\s+me\s+(?:to\s+)?",
     r"^(let's|lets)\s+",
 ]
-ROUTE_OVERRIDE_ROLES = {"planner", "executor", "verifier"}
+ROUTE_OVERRIDE_ROLES = {"planner", "backend", "frontend", "executor", "verifier"}
 OPENAI_CODEX_AUTH_MODES = {"none", "api", "oauth"}
 MINIMAX_AUTH_MODES = {"none", "minimax-portal-oauth", "minimax-api"}
 MINIMAX_SETUP_ACTION_IDS = {
@@ -1157,6 +1373,33 @@ MINIMAX_SETUP_ACTION_IDS = {
     "minimax-global-api",
     "minimax-cn-api",
 }
+
+
+def normalize_route_role(value: object) -> str:
+    normalized = str(value or "").strip().lower().replace("_", "-")
+    aliases = {
+        "plan": "planner",
+        "planning": "planner",
+        "back-end": "backend",
+        "back end": "backend",
+        "server": "backend",
+        "server-side": "backend",
+        "api": "backend",
+        "front-end": "frontend",
+        "front end": "frontend",
+        "client": "frontend",
+        "client-side": "frontend",
+        "ui": "frontend",
+        "ux": "frontend",
+        "execute": "executor",
+        "execution": "executor",
+        "verify": "verifier",
+        "verification": "verifier",
+    }
+    normalized = aliases.get(normalized, normalized)
+    return normalized if normalized in ROUTE_OVERRIDE_ROLES else ""
+
+
 HARNESS_RECENT_RUN_LIMIT = max(
     int(os.environ.get("FLUXIO_HARNESS_RECENT_RUN_LIMIT", "20")),
     8,
@@ -1697,7 +1940,7 @@ def _runtime_home_candidates() -> list[Path]:
         if release_index >= 1:
             base = Path(*parts[:release_index])
             candidates.append(base / "runtime" / "home")
-    candidates.append(Path("/volume1/Saclay/projects/syntelos/runtime/home"))
+    candidates.append(platform_config().nas_projects_root / "syntelos" / "runtime" / "home")
     return _dedupe_paths(candidates)
 
 
@@ -1716,14 +1959,14 @@ def normalize_route_overrides(route_overrides: object, *, canonicalize_models: b
     for item in route_overrides:
         if not isinstance(item, dict):
             continue
-        role = str(item.get("role", "")).strip().lower()
+        role = normalize_route_role(item.get("role", ""))
         provider = str(item.get("provider", "")).strip().lower()
         model = (
             canonical_route_model(provider, item.get("model", ""))
             if canonicalize_models
             else str(item.get("model", "")).strip()
         )
-        if role not in ROUTE_OVERRIDE_ROLES or not provider or not model:
+        if not role or not provider or not model:
             continue
         row = {
             "role": role,
@@ -2649,7 +2892,7 @@ class ControlRoomStore:
                         item
                         for item in missions
                         if item.workspace_id == workspace_id
-                        and item.state.status not in TERMINAL_MISSION_STATUSES
+                        and not _mission_releases_workspace_slot(item)
                         and item.state.queue_position > 0
                     ]
                 )
@@ -3048,10 +3291,10 @@ class ControlRoomStore:
                 mission_records_changed = True
             refreshed_sessions = []
             for session in mission.delegated_runtime_sessions:
-                try:
-                    refreshed = runtime_supervisor.refresh_session(session)
-                except FileNotFoundError:
-                    refreshed = session
+                refreshed = _refresh_delegated_runtime_session_for_summary(
+                    runtime_supervisor,
+                    session,
+                )
                 refreshed_sessions.append(refreshed)
             visible_refreshed_sessions = [
                 item for item in refreshed_sessions if not _is_low_signal_stopped_session(item)
@@ -3359,6 +3602,39 @@ class ControlRoomStore:
         project_history_events = self.recent_events(limit=80)
         provider_auth_presence = _provider_auth_presence_from_env()
         record_section("base_store_load")
+
+        runtime_supervisor = DelegatedRuntimeSupervisor(self.root)
+        mission_records_changed = False
+        for mission in missions:
+            before_runtime_signature = _mission_runtime_persistence_signature(mission)
+            refreshed_sessions = []
+            for session in mission.delegated_runtime_sessions:
+                refreshed = _refresh_delegated_runtime_session_for_summary(
+                    runtime_supervisor,
+                    session,
+                )
+                refreshed_sessions.append(refreshed)
+            visible_refreshed_sessions = [
+                item for item in refreshed_sessions if not _is_low_signal_stopped_session(item)
+            ]
+            refreshed_sessions = sorted(
+                visible_refreshed_sessions,
+                key=_delegated_runtime_session_order_key,
+            )
+            mission.delegated_runtime_sessions = refreshed_sessions
+            mission.state.delegated_runtime_sessions = [asdict(item) for item in refreshed_sessions]
+            refresh_mission_runtime_state(mission, refreshed_sessions)
+            sync_mission_state_snapshot(mission)
+            if _mission_runtime_persistence_signature(mission) != before_runtime_signature:
+                mission_records_changed = True
+        before_queue_signature = _mission_queue_persistence_signature(missions)
+        self._rebalance_workspace_queue_in_place(missions)
+        if _mission_queue_persistence_signature(missions) != before_queue_signature:
+            mission_records_changed = True
+        if mission_records_changed:
+            self.save_missions(missions)
+        record_section("runtime_reconcile")
+
         skill_catalog = self._fast_summary_skill_catalog_payload()
         record_section("skill_catalog")
 
@@ -3614,6 +3890,9 @@ class ControlRoomStore:
                 "schema": mission_watchdog["schema"],
                 "checkedAt": mission_watchdog["checkedAt"],
                 "summary": mission_watchdog["summary"],
+                "browserDependencyPreflight": self._summary_browser_dependency_preflight_payload(
+                    mission_watchdog.get("browserDependencyPreflight", {})
+                ),
                 "issues": [
                     self._summary_watchdog_issue_payload(item)
                     for item in mission_watchdog["issues"][:6]
@@ -3814,6 +4093,58 @@ class ControlRoomStore:
             "detailCommand": "get_control_room_snapshot_command",
         }
         return compact
+
+    @staticmethod
+    def _summary_browser_dependency_preflight_payload(preflight: dict) -> dict:
+        if not isinstance(preflight, dict) or not preflight:
+            return {}
+        repair_plan = preflight.get("repairPlan")
+        compact_repair_plan: dict[str, Any] = {}
+        if isinstance(repair_plan, dict):
+            package_manager = repair_plan.get("packageManager")
+            compact_repair_plan = {
+                "schema": repair_plan.get("schema", "fluxio.browser_dependency_repair_plan.v1"),
+                "status": repair_plan.get("status", ""),
+                "packages": [
+                    str(item)
+                    for item in list(repair_plan.get("packages") or [])[:14]
+                    if str(item or "").strip()
+                ],
+                "commands": [
+                    {
+                        "id": item.get("id", ""),
+                        "label": item.get("label", ""),
+                        "command": str(item.get("command") or "")[:360],
+                        "requiresRoot": bool(item.get("requiresRoot")),
+                    }
+                    for item in list(repair_plan.get("commands") or [])[:3]
+                    if isinstance(item, dict)
+                ],
+                "nextAction": str(repair_plan.get("nextAction") or "")[:360],
+            }
+            if isinstance(package_manager, dict):
+                compact_repair_plan["packageManager"] = {
+                    "id": package_manager.get("id", ""),
+                    "supportsInstall": bool(package_manager.get("supportsInstall")),
+                    "rootAvailable": bool(package_manager.get("rootAvailable")),
+                    "reason": str(package_manager.get("reason") or "")[:240],
+                }
+        return {
+            "schema": preflight.get("schema", "fluxio.browser_dependency_preflight.v1"),
+            "checkedAt": preflight.get("checkedAt", ""),
+            "status": preflight.get("status", ""),
+            "browserProofAvailable": bool(preflight.get("browserProofAvailable")),
+            "chromeExecutable": str(preflight.get("chromeExecutable") or "")[:320],
+            "missingLibraries": [
+                str(item)
+                for item in list(preflight.get("missingLibraries") or [])[:12]
+                if str(item or "").strip()
+            ],
+            "error": str(preflight.get("error") or "")[:420],
+            "installHint": str(preflight.get("installHint") or "")[:420],
+            "repairPlan": compact_repair_plan,
+            "receiptPath": str(preflight.get("receiptPath") or "")[:320],
+        }
 
     @staticmethod
     def _summary_planned_scope_artifacts_payload(artifacts: dict) -> dict:
@@ -4019,6 +4350,77 @@ class ControlRoomStore:
         if isinstance(lane_control_receipt, dict) and lane_control_receipt:
             compact["laneControlReceipt"] = dict(lane_control_receipt)
         return compact
+
+    @staticmethod
+    def _summary_execution_scope_payload(scope: ExecutionScope | dict | None) -> dict:
+        payload = asdict(scope) if is_dataclass(scope) else dict(scope or {})
+        if not payload:
+            return {}
+        return {
+            "schema": "fluxio.execution_scope_summary.v1",
+            "requested": str(payload.get("requested") or "")[:80],
+            "strategy": str(payload.get("strategy") or "")[:80],
+            "executionRoot": str(payload.get("execution_root") or "")[:320],
+            "workspaceRoot": str(payload.get("workspace_root") or "")[:320],
+            "worktreePath": str(payload.get("worktree_path") or "")[:320],
+            "branchName": str(payload.get("branch_name") or "")[:180],
+            "executionTarget": str(payload.get("execution_target") or "")[:120],
+            "storageMode": str(payload.get("storage_mode") or "")[:120],
+            "hostLocality": str(payload.get("host_locality") or "")[:120],
+            "isolated": bool(payload.get("isolated")),
+            "status": str(payload.get("status") or "")[:120],
+            "detail": str(payload.get("detail") or payload.get("execution_target_detail") or "")[:320],
+        }
+
+    @staticmethod
+    def _summary_delegated_runtime_payload(session: DelegatedRuntimeSession | dict | None) -> dict:
+        payload = asdict(session) if is_dataclass(session) else dict(session or {})
+        if not payload:
+            return {}
+        latest_events = []
+        for event in list(payload.get("latest_events") or [])[-3:]:
+            if not isinstance(event, dict):
+                continue
+            latest_events.append(
+                {
+                    "kind": str(event.get("kind") or "")[:120],
+                    "status": str(event.get("status") or "")[:80],
+                    "message": str(event.get("message") or event.get("detail") or "")[:260],
+                    "createdAt": str(event.get("created_at") or event.get("createdAt") or "")[:80],
+                }
+            )
+        return {
+            "schema": "fluxio.delegated_runtime_summary.v1",
+            "delegatedId": str(payload.get("delegated_id") or "")[:120],
+            "runtimeId": str(payload.get("runtime_id") or "")[:80],
+            "status": str(payload.get("status") or "")[:80],
+            "detail": str(payload.get("detail") or "")[:420],
+            "lastEvent": str(payload.get("last_event") or "")[:420],
+            "lastEventKind": str(payload.get("last_event_kind") or "")[:120],
+            "updatedAt": str(payload.get("updated_at") or "")[:80],
+            "createdAt": str(payload.get("created_at") or "")[:80],
+            "targetPhase": str(payload.get("target_phase") or "")[:80],
+            "targetRole": str(payload.get("target_role") or "")[:80],
+            "targetProvider": str(payload.get("target_provider") or "")[:120],
+            "targetModel": str(payload.get("target_model") or "")[:120],
+            "pid": int(payload.get("pid") or 0),
+            "supervisorPid": int(payload.get("supervisor_pid") or 0),
+            "heartbeatStatus": str(payload.get("heartbeat_status") or "")[:80],
+            "heartbeatAgeSeconds": payload.get("heartbeat_age_seconds"),
+            "workspaceRoot": str(payload.get("workspace_root") or "")[:320],
+            "executionRoot": str(payload.get("execution_root") or "")[:320],
+            "executionTarget": str(payload.get("execution_target") or "")[:120],
+            "storageMode": str(payload.get("storage_mode") or "")[:120],
+            "hostLocality": str(payload.get("host_locality") or "")[:120],
+            "sessionPath": str(payload.get("session_path") or "")[:320],
+            "logPath": str(payload.get("log_path") or "")[:320],
+            "latestEvents": latest_events,
+            "changedFiles": [
+                str(item)[:240]
+                for item in list(payload.get("changed_files") or [])[-6:]
+                if str(item or "").strip()
+            ],
+        }
 
     @staticmethod
     def _summary_provider_capabilities_payload(capabilities: dict) -> dict:
@@ -5353,12 +5755,11 @@ class ControlRoomStore:
                 mission
                 for mission in rows
                 if mission.state.status not in TERMINAL_MISSION_STATUSES
+                and not _mission_releases_workspace_slot(mission)
                 and (
-                    mission.state.status in {"blocked", "needs_approval", "verification_failed"}
+                    mission.state.status in {"blocked", "needs_approval"}
                     or _mission_runtime_budget_exhausted(mission)
                     or mission.proof.pending_approvals
-                    or mission.proof.failed_checks
-                    or mission.state.verification_failures
                 )
             ]
 
@@ -5395,12 +5796,18 @@ class ControlRoomStore:
                 for mission in rows
                 if _mission_counts_as_active_live(mission)
             ]
-            queued = [
-                mission
-                for mission in rows
-                if mission.state.status not in TERMINAL_MISSION_STATUSES
-                and mission.state.queue_position > 0
-            ]
+            queued = sorted(
+                [
+                    mission
+                    for mission in rows
+                    if mission.state.status == "queued"
+                ],
+                key=lambda mission: (
+                    int(mission.state.queue_position or 0),
+                    mission.created_at,
+                    mission.mission_id,
+                ),
+            )
             blocked = blocked_rows(rows)
             completed = [mission for mission in rows if mission.state.status == "completed"]
             workspace_events = sorted(
@@ -5513,7 +5920,7 @@ class ControlRoomStore:
             elif active:
                 next_action = "Let the active mission continue and watch for the next slice-complete notification."
             elif queued:
-                next_action = "Resume the front queued mission once the workspace slot is available."
+                next_action = "Resume the front queued mission now; the workspace slot is available."
             elif completed:
                 next_action = "Open the latest proof digest and decide the next project mission."
             else:
@@ -6060,12 +6467,11 @@ class ControlRoomStore:
                 mission
                 for mission in other_rows
                 if mission.state.status not in TERMINAL_MISSION_STATUSES
+                and not _mission_releases_workspace_slot(mission)
                 and (
-                    mission.state.status in {"blocked", "needs_approval", "verification_failed"}
+                    mission.state.status in {"blocked", "needs_approval"}
                     or _mission_runtime_budget_exhausted(mission)
                     or mission.proof.pending_approvals
-                    or mission.proof.failed_checks
-                    or mission.state.verification_failures
                 )
             ]
             if other_active:
@@ -6121,7 +6527,7 @@ class ControlRoomStore:
         elif queued:
             state = "resume_queue"
             priority = 84
-            recommended_action = "Resume or parallelize the front queued mission when the workspace slot clears."
+            recommended_action = "Resume the front queued mission now; the workspace slot is clear."
             target_mission = queued[0]
         elif dependency_active and not active:
             state = "dependency_wait"
@@ -6178,8 +6584,21 @@ class ControlRoomStore:
             "downstreamActiveWorkspaces": downstream_active,
             "declaredDependencyIds": sorted(dependency_ids),
             "dependencyWarnings": dependency_warnings,
-            "safeToLaunch": state in {"launch_first", "plan_next"} and not related_blocked and not dependency_blocked,
-            "launchMode": "new_mission" if state in {"launch_first", "plan_next"} and not dependency_blocked else "hold_or_repair",
+            "safeToLaunch": (
+                state in {"resume_queue", "launch_first", "plan_next"}
+                and not active
+                and not related_active
+                and not related_blocked
+                and not dependency_active
+                and not dependency_blocked
+            ),
+            "launchMode": (
+                "resume_mission"
+                if state == "resume_queue" and not dependency_blocked
+                else "new_mission"
+                if state in {"launch_first", "plan_next"} and not dependency_blocked
+                else "hold_or_repair"
+            ),
             "reason": (
                 f"{len(active)} active, {len(queued)} queued, {len(blocked)} blocked, "
                 f"{len(completed)} completed mission(s); {len(related_active)} related active workspace(s); "
@@ -6549,6 +6968,24 @@ class ControlRoomStore:
             workspace=workspace,
         )
         mark_section("planned_scope_artifacts")
+        if mission.delegated_runtime_sessions:
+            runtime_supervisor = DelegatedRuntimeSupervisor(self.root)
+            refreshed_sessions: list[DelegatedRuntimeSession] = []
+            for session in mission.delegated_runtime_sessions:
+                try:
+                    refreshed_sessions.append(runtime_supervisor.refresh_session(session))
+                except Exception:
+                    refreshed_sessions.append(session)
+            mission.delegated_runtime_sessions = sorted(
+                refreshed_sessions,
+                key=_delegated_runtime_session_order_key,
+            )
+            mission.state.delegated_runtime_sessions = [
+                asdict(item) for item in mission.delegated_runtime_sessions
+            ]
+            refresh_mission_runtime_state(mission, mission.delegated_runtime_sessions)
+            self.update_mission(mission)
+            mark_section("delegated_runtime_refresh")
         if _apply_planned_scope_artifact_gate_if_completed(mission, planned_scope_artifacts):
             self.update_mission(mission)
         mission_summary = self._mission_summary_payload(
@@ -6712,14 +7149,21 @@ class ControlRoomStore:
                 item for item in rows
                 if _mission_counts_as_active_live(item)
             ]
-            queued = [
-                item for item in rows
-                if item.state.status not in TERMINAL_MISSION_STATUSES
-                and item.state.queue_position > 0
-            ]
+            queued = sorted(
+                [
+                    item for item in rows
+                    if item.state.status == "queued"
+                ],
+                key=lambda item: (
+                    int(item.state.queue_position or 0),
+                    item.created_at,
+                    item.mission_id,
+                ),
+            )
             blocked = [
                 item for item in rows
-                if item.state.status in {"blocked", "needs_approval", "verification_failed", "failed"}
+                if not _mission_releases_workspace_slot(item)
+                and item.state.status in {"blocked", "needs_approval", "failed"}
             ]
             completed = [item for item in rows if item.state.status == "completed"]
             target = active[0] if active else queued[0] if queued else blocked[0] if blocked else rows[0]
@@ -6746,7 +7190,7 @@ class ControlRoomStore:
                 "workspaceName": workspace.name,
                 "state": state,
                 "priorityScore": priority_score,
-                "safeToLaunch": not active and not blocked,
+                "safeToLaunch": not active and bool(queued) and not blocked,
                 "recommendedAction": recommended_action,
                 "reason": "Bootstrap queue derived from current live workspace mission rows.",
                 "runtime": workspace.default_runtime or target.runtime_id or "hermes",
@@ -7412,12 +7856,7 @@ class ControlRoomStore:
         runtime_progress_value = None
         runtime_progress_label = "Runtime progress unavailable"
         runtime_budget_progress_used = False
-        runtime_budget_exhausted = (
-            mission.state.status == "running"
-            and max_runtime_seconds > 0
-            and (remaining_runtime_seconds <= 0 or stale_over_budget_without_active_window)
-            and elapsed_runtime_seconds > 0
-        )
+        runtime_budget_exhausted = _mission_runtime_budget_exhausted(mission)
         if mission.state.status == "completed":
             runtime_progress_value = 100
             runtime_progress_label = "Mission completed"
@@ -7518,6 +7957,9 @@ class ControlRoomStore:
             "maxRuntimeSeconds": max_runtime_seconds,
             "timeBudgetStatus": mission.state.time_budget_status,
             "liveProgress": progress_payload,
+            "executionScope": ControlRoomStore._summary_execution_scope_payload(
+                mission.execution_scope
+            ),
             "updated_at": mission.updated_at,
             "created_at": mission.created_at,
             "proofSummary": mission.proof.summary,
@@ -7538,14 +7980,9 @@ class ControlRoomStore:
             "hasExplicitRouteContract": has_explicit_route_contract,
             "delegatedLaneCount": len(runtime_lanes),
             "activeDelegatedLaneCount": active_runtime_lane_count,
-            "delegatedRuntime": {
-                "status": latest_session_payload.get("status", ""),
-                "detail": latest_session_payload.get("detail", ""),
-                "targetProvider": latest_session_payload.get("target_provider", ""),
-                "targetModel": latest_session_payload.get("target_model", ""),
-                "heartbeatStatus": latest_session_payload.get("heartbeat_status", ""),
-                "heartbeatAgeSeconds": latest_session_payload.get("heartbeat_age_seconds"),
-            },
+            "delegatedRuntime": ControlRoomStore._summary_delegated_runtime_payload(
+                latest_session_payload
+            ),
         }
 
     @staticmethod
@@ -7825,6 +8262,30 @@ class ControlRoomStore:
                 "detail": f"Attached {len(attached_messages[-limit:])} live session transcript row(s) from {attached_session_id}.",
             }
 
+        delegated_messages, delegated_session_ids, delegated_sources = _delegated_runtime_event_transcript_messages(
+            mission,
+            limit=limit,
+        )
+        if delegated_messages:
+            for delegated_session_id in delegated_session_ids:
+                if delegated_session_id and delegated_session_id not in session_ids:
+                    session_ids.append(delegated_session_id)
+            return {
+                "schema": "fluxio.runtime_transcript.v1",
+                "status": "attached",
+                "source": " | ".join(delegated_sources) or "delegated_runtime_session.events",
+                "sessionId": delegated_messages[-1].get("sessionId", ""),
+                "candidateSessionIds": session_ids[-12:],
+                "missingSessionIds": missing_session_ids,
+                "nonConcreteSessionIds": non_concrete_session_ids,
+                "messageCount": len(delegated_messages),
+                "messages": delegated_messages[-limit:],
+                "detail": (
+                    f"Attached {len(delegated_messages[-limit:])} live delegated runtime event row(s) "
+                    "because the runtime event stream contains real output even when .agent_runs is unavailable."
+                ),
+            }
+
         for candidate in _mission_artifact_root_candidates(mission, root=root):
             artifact_dir = (
                 candidate
@@ -8064,6 +8525,8 @@ class ControlRoomStore:
                 trace_only=bool(item.get("traceOnly")),
                 message_kind=str(item.get("messageKind") or item.get("kind") or "activity"),
                 conversation_turn=bool(item.get("conversationTurn")),
+                source=str(item.get("source") or "runtime-transcript"),
+                turn_receipt=item.get("turnReceipt") if isinstance(item.get("turnReceipt"), dict) else None,
                 chips=[
                     str(item.get("sessionId") or ""),
                     str(item.get("kind") or ""),
@@ -8553,6 +9016,10 @@ class ControlRoomStore:
                     continue
                 message = concrete_text(item)
                 if not low_signal(message):
+                    if str(item.get("source") or "") == "delegated-runtime-event":
+                        runtime_id = str(item.get("runtimeId") or mission.runtime_id or "")
+                        session_id = str(item.get("sessionId") or transcript.get("sessionId") or "")
+                        return message, f"runtime_output:{runtime_id}:{session_id}"
                     return message, f"runtime_transcript:{item.get('sessionId') or transcript.get('sessionId') or ''}"
             for item in reversed(transcript_messages):
                 if not isinstance(item, dict):
@@ -9039,7 +9506,7 @@ class ControlRoomStore:
             candidates = [
                 item
                 for item in workspace_missions
-                if item.state.status not in TERMINAL_MISSION_STATUSES
+                if not _mission_releases_workspace_slot(item)
             ]
             active_candidates = [
                 item
@@ -9065,7 +9532,7 @@ class ControlRoomStore:
                 active = waiting.pop(0)
             if active is None:
                 for mission in workspace_missions:
-                    if _mission_runtime_budget_exhausted(mission):
+                    if _mission_releases_workspace_slot(mission) or _mission_runtime_budget_exhausted(mission):
                         mission.state.queue_position = 0
                         mission.state.blocking_mission_id = None
                         mission.state.queue_reason = ""
@@ -9095,7 +9562,7 @@ class ControlRoomStore:
                 queued.proof.summary = queued.state.queue_reason
 
             for mission in workspace_missions:
-                if mission.state.status in TERMINAL_MISSION_STATUSES:
+                if _mission_releases_workspace_slot(mission):
                     mission.state.queue_position = 0
                     mission.state.blocking_mission_id = None
                     mission.state.queue_reason = ""
@@ -9626,7 +10093,7 @@ def _provider_env_file_candidates() -> list[Path]:
         if release_index >= 1:
             base = Path(*parts[:release_index])
             candidates.append(base / "runtime" / "home" / ".fluxio_provider_env")
-    candidates.append(Path("/volume1/Saclay/projects/syntelos/runtime/home/.fluxio_provider_env"))
+    candidates.append(platform_config().nas_projects_root / "syntelos" / "runtime" / "home" / ".fluxio_provider_env")
     return _dedupe_paths(candidates)
 
 
@@ -9673,7 +10140,7 @@ def _route_rows_for_mission(mission: Mission) -> list[dict]:
     for item in rows:
         if not isinstance(item, dict):
             continue
-        role = str(item.get("role", "")).strip().lower()
+        role = normalize_route_role(item.get("role", ""))
         if role not in ROUTE_OVERRIDE_ROLES:
             continue
         normalized.append(
@@ -10827,7 +11294,7 @@ def _effective_route_contract_for_mission(mission: Mission) -> dict:
     route_rows = []
     for item in mission.route_configs or []:
         route = dict(item) if isinstance(item, dict) else asdict(item)
-        role = str(route.get("role", "")).strip().lower()
+        role = normalize_route_role(route.get("role", ""))
         if role not in ROUTE_OVERRIDE_ROLES:
             continue
         explanation = str(route.get("explanation", "") or "")
@@ -10909,8 +11376,9 @@ def _reconcile_mission_route_policy(
     changed = False
     by_role: dict[str, dict] = {}
     for route in current_routes:
-        role = str(route.get("role") or "").strip().lower()
+        role = normalize_route_role(route.get("role") or "")
         if role:
+            route["role"] = role
             by_role.setdefault(role, route)
     for role, workspace_route in workspace_routes.items():
         current = by_role.get(role)
@@ -11029,9 +11497,17 @@ def refresh_mission_runtime_state(
         for item in refreshed_sessions
         if item.status in {"completed", "failed"} and not item.acknowledged
     ]
+    failed_terminal_unacknowledged = [
+        item for item in terminal_unacknowledged if item.status == "failed"
+    ]
     active_delegated = [
         item for item in refreshed_sessions if item.status in {"launching", "running"}
     ]
+    stale_delegated_parent = (
+        str(mission.state.status or "").strip().lower()
+        in {"launching", "running", "resume_dispatched"}
+        or str(mission.state.stop_reason or "").strip() == "delegated_runtime_running"
+    )
 
     if _mission_has_hard_artifact_gate_failure(mission):
         mission.state.status = "verification_failed"
@@ -11047,6 +11523,31 @@ def refresh_mission_runtime_state(
         mission.state.status = "running"
         mission.proof.summary = (
             "Delegated runtime lane is active. Fluxio will continue when it finishes."
+        )
+    elif failed_terminal_unacknowledged and stale_delegated_parent:
+        latest = failed_terminal_unacknowledged[-1]
+        detail = (
+            latest.detail
+            or latest.last_event
+            or "Delegated runtime lane failed before mission reconciliation."
+        )
+        failure_marker = "delegated_runtime_failed"
+        mission.state.status = "verification_failed"
+        mission.state.planner_loop_status = "paused"
+        mission.state.stop_reason = failure_marker
+        mission.state.last_error = detail[:500]
+        mission.state.last_runtime_event = latest.last_event or failure_marker
+        mission.state.last_verification_summary = (
+            "Delegated runtime lane failed before mission reconciliation."
+        )
+        if failure_marker not in mission.state.verification_failures:
+            mission.state.verification_failures.append(failure_marker)
+        if mission.state.last_verification_summary not in mission.proof.failed_checks:
+            mission.proof.failed_checks.append(mission.state.last_verification_summary)
+        if failure_marker not in mission.proof.blocked_by:
+            mission.proof.blocked_by.append(failure_marker)
+        mission.proof.summary = (
+            "Delegated runtime lane failed. The workspace slot was released so queued missions can continue."
         )
     elif terminal_unacknowledged and _completion_summary_needs_replacement(mission.proof.summary):
         latest = terminal_unacknowledged[-1]
@@ -11357,6 +11858,27 @@ def mission_time_budget_window(
         )
     else:
         remaining_seconds = max(0, max_runtime_seconds - elapsed_seconds)
+    stored_elapsed_seconds = max(0, int(mission.state.elapsed_runtime_seconds or 0))
+    stored_remaining_seconds = max(0, int(mission.state.remaining_runtime_seconds or 0))
+    stored_time_budget_status = str(mission.state.time_budget_status or "").strip().lower()
+    preserve_stored_window = (
+        str(mission.state.status or "").strip().lower() == "running"
+        and stored_elapsed_seconds > elapsed_seconds
+        and (
+            stored_remaining_seconds > 0
+            or stored_elapsed_seconds >= max_runtime_seconds
+            or bool(stored_time_budget_status)
+        )
+    )
+    if preserve_stored_window:
+        elapsed_seconds = stored_elapsed_seconds
+        remaining_seconds = stored_remaining_seconds
+        if (
+            stored_time_budget_status in ACTIVE_TIME_BUDGET_STATUSES
+            and remaining_seconds > 0
+            and elapsed_seconds + remaining_seconds > max_runtime_seconds
+        ):
+            max_runtime_seconds = elapsed_seconds + remaining_seconds
 
     return {
         "startedAt": started_at.isoformat(),
@@ -11374,6 +11896,7 @@ def _time_budget_snapshot_for_mission(mission: Mission) -> dict:
     max_runtime_seconds = int(budget_window["maxRuntimeSeconds"])
     remaining_seconds = int(budget_window["remainingSeconds"])
     pause_reason = _pause_reason_for_mission(mission, delegated)
+    stored_time_budget_status = str(mission.state.time_budget_status or "").strip().lower()
 
     terminal_unacknowledged = any(
         item.status in {"completed", "failed"} and not item.acknowledged
@@ -11392,10 +11915,19 @@ def _time_budget_snapshot_for_mission(mission: Mission) -> dict:
         status = "paused"
     elif mission.state.status == "queued":
         status = "queued"
+    elif mission.state.status == "running" and stored_time_budget_status == "reconcile_pending":
+        status = "reconcile_pending"
     elif any(item.status in {"launching", "running"} for item in delegated):
         status = "delegated_active"
     elif terminal_unacknowledged:
         status = "reconcile_pending"
+    elif (
+        mission.state.status == "running"
+        and max_runtime_seconds > 0
+        and elapsed_seconds >= max_runtime_seconds
+        and remaining_seconds <= 0
+    ):
+        status = "budget_exhausted"
     elif mission.state.status == "running":
         status = "running"
     else:
@@ -13246,9 +13778,10 @@ def _read_jsonl_tail(path: Path, *, limit: int = 10) -> list[dict]:
 
 
 def _runtime_transcript_has_concrete_output(row: dict, detail: str = "") -> bool:
-    metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    metadata = _runtime_event_metadata(row)
     args = metadata.get("args") if isinstance(metadata.get("args"), dict) else {}
     result = metadata.get("result") if isinstance(metadata.get("result"), dict) else {}
+    data = row.get("data") if isinstance(row.get("data"), dict) else {}
     return any(
         str(value or "").strip()
         for value in (
@@ -13258,6 +13791,10 @@ def _runtime_transcript_has_concrete_output(row: dict, detail: str = "") -> bool
             result.get("result_summary"),
             result.get("stdout"),
             result.get("error"),
+            data.get("content"),
+            data.get("text"),
+            data.get("stdout"),
+            data.get("stderr"),
         )
     ) or "runtime output:" in str(detail or "").lower()
 
@@ -13273,7 +13810,7 @@ def _is_low_signal_session_state_value(value: str) -> bool:
 
 
 def _runtime_transcript_detail(row: dict) -> str:
-    metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    metadata = _runtime_event_metadata(row)
     if not metadata:
         return ""
     parts: list[str] = []
@@ -13780,7 +14317,7 @@ def _runtime_lane_rows_for_mission(mission: Mission, session: DelegatedRuntimeSe
     ]
     lanes: list[dict] = []
     seen_roles: set[str] = set()
-    for role in ("planner", "executor", "verifier"):
+    for role in ("planner", "backend", "frontend", "executor", "verifier"):
         latest_control_receipt = next(
             (
                 item
@@ -16103,8 +16640,10 @@ _VERIFIER_PROOF_ALLOWED_SUFFIXES = {
 
 def _live_storage_mount_label(probe_path: Path) -> str:
     normalized = str(probe_path).replace("\\", "/")
-    if normalized == "/volume1/Saclay" or normalized.startswith("/volume1/Saclay/"):
-        return "/volume1/Saclay"
+    config = platform_config()
+    nas_volume = str(config.nas_volume_root).replace("\\", "/").rstrip("/")
+    if normalized == nas_volume or normalized.startswith(f"{nas_volume}/"):
+        return nas_volume
     if normalized.startswith("/volume1/"):
         parts = normalized.split("/")
         return "/".join(parts[:3]) if len(parts) >= 3 else "/volume1"
@@ -16114,11 +16653,13 @@ def _live_storage_mount_label(probe_path: Path) -> str:
 
 def _resolve_live_storage_probe_path(root: Path, raw_path: object | None = None) -> Path:
     root = Path(root).expanduser().resolve()
+    config = platform_config(root)
     raw = str(raw_path or "").strip()
     candidates: list[Path] = []
     if raw:
         requested = Path(raw).expanduser()
         candidates.append(requested if requested.is_absolute() else root / requested)
+        candidates.extend(config.path_candidates(raw))
     candidates.append(root)
 
     for candidate in candidates:
@@ -16501,11 +17042,11 @@ def _storage_triage_summary(*, nas_storage_pressure: dict, nas_storage_cleanup_p
         and (status_text in {"critical", "full"} or available_bytes <= 0 or used_percent >= 99)
     )
     headroom_detail = (
-        f"{nas_storage_pressure.get('mount') or nas_storage_cleanup_plan.get('mount') or '/volume1/Saclay'} "
+        f"{nas_storage_pressure.get('mount') or nas_storage_cleanup_plan.get('mount') or str(platform_config().nas_volume_root)} "
         "write headroom is unverified because the bounded NAS storage probe did not return current df data."
         if not measured_usage_available or probe_failed
         else (
-            f"{nas_storage_pressure.get('mount') or nas_storage_cleanup_plan.get('mount') or '/volume1/Saclay'} "
+            f"{nas_storage_pressure.get('mount') or nas_storage_cleanup_plan.get('mount') or str(platform_config().nas_volume_root)} "
             f"is {used_percent}% used with {available_bytes} available bytes."
         )
     )
@@ -17744,7 +18285,7 @@ def _system_loss_breakdown(
                 or "Free NAS volume or Synology snapshot space, then rerun storage verification."
             ),
             evidence=(
-                f"{storage.get('mount', '/volume1/Saclay')} "
+                f"{storage.get('mount', str(platform_config().nas_volume_root))} "
                 f"{int(storage.get('usedPercent') or 0)}% used; "
                 f"{int(storage.get('availableBytes') or 0)} available bytes."
             ),
@@ -17834,37 +18375,17 @@ def _artifact_api_url_if_safe(path: Path) -> str:
 
 
 def _platform_path_for_windows_drive(raw_path: object) -> Path:
-    value = str(raw_path or "").strip()
-    match = re.match(r"^([A-Za-z]):[\\/](.*)$", value)
-    if not match:
-        return Path(value)
-    if os.name == "nt":
-        return Path(value)
-    drive = match.group(1).lower()
-    rest = match.group(2).replace("\\", "/").lstrip("/")
-    return Path(f"/mnt/{drive}/{rest}")
+    return platform_config().windows_drive_to_posix_mount(raw_path)
 
 
 def _recover_evidence_path(root: Path, raw_path: object) -> Path:
     raw = str(raw_path or "").strip()
     candidates: list[Path] = []
     if raw:
+        config = platform_config(root)
         candidate = Path(raw)
         candidates.append(candidate if candidate.is_absolute() else root / candidate)
-        normalized = raw.replace("\\", "/")
-        if re.match(r"^[A-Za-z]:[\\/]", raw):
-            candidates.append(_platform_path_for_windows_drive(raw))
-        embedded_windows = re.search(r"([A-Za-z]:[\\/][^\r\n]+)$", raw)
-        if embedded_windows:
-            candidates.append(_platform_path_for_windows_drive(embedded_windows.group(1)))
-        embedded_normalized = re.search(r"([A-Za-z]:/[^\r\n]+)$", normalized)
-        if embedded_normalized:
-            candidates.append(_platform_path_for_windows_drive(embedded_normalized.group(1)))
-        if normalized.startswith("/volume1/"):
-            volume_relative = normalized[len("/volume1/") :]
-            candidates.append(Path("C:/volume1") / volume_relative)
-            if os.name != "nt":
-                candidates.append(Path("/mnt/c/volume1") / volume_relative)
+        candidates.extend(config.path_candidates(raw))
         direct_hits: list[Path] = []
         seen_direct: set[str] = set()
         for candidate in candidates:
@@ -17881,16 +18402,13 @@ def _recover_evidence_path(root: Path, raw_path: object) -> Path:
             direct_hits.append(resolved)
         if direct_hits:
             return direct_hits[0]
-        return candidates[0] if candidates else root
+        normalized = raw.replace("\\", "/")
         name = Path(normalized).name
         if name:
-            for search_root in (
-                root / ".agent_control" / "runtime_sessions",
-                root / ".agent_control" / "mission_async",
-                root / ".agent_runs",
-                Path("C:/volume1/Saclay/projects/vibe-coding-platform/.agent_control/runtime_sessions"),
-                Path("C:/volume1/Saclay/projects/vibe-coding-platform/.agent_control/mission_async"),
-                Path("C:/volume1/Saclay/projects/vibe-coding-platform/.agent_runs"),
+            for search_root in config.control_search_roots(
+                ".agent_control/runtime_sessions",
+                ".agent_control/mission_async",
+                ".agent_runs",
             ):
                 if search_root.exists():
                     candidates.extend(search_root.rglob(name))
@@ -17939,6 +18457,7 @@ def _build_control_compartment_overview(
     storage_bridge: dict | None = None,
     provider_auth_presence: dict[str, bool] | None = None,
 ) -> list[dict]:
+    config = platform_config(root)
     runtime_statuses = runtime_statuses or []
     setup_health = setup_health or {}
     storage_bridge = storage_bridge or {}
@@ -18054,8 +18573,8 @@ def _build_control_compartment_overview(
             "ports": [22, int(os.environ.get("FLUXIO_WEB_PORT", "47880") or 47880)],
             "paths": [
                 str(root / ".agent_control"),
-                "/volume1/Saclay/projects/vibe-coding-platform",
-                r"C:\volume1\Saclay\projects\vibe-coding-platform",
+                str(config.nas_project_root),
+                str(config.windows_nas_project_root),
             ],
             "actions": [
                 "python scripts/nas_setup.py --help",

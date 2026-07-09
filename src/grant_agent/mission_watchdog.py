@@ -11,6 +11,7 @@ from typing import Any
 import uuid
 
 from .models import Mission, WorkspaceProfile, utc_now_iso
+from .platform_config import platform_config
 
 TERMINAL_STATUSES = {"completed", "failed", "stopped", "archived"}
 SCOPE_SAFE = "safe"
@@ -390,6 +391,31 @@ def _mission_file_scope(mission: Mission) -> set[str]:
     return paths
 
 
+def _scope_path_identity(value: object) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    normalized = text.replace("\\", "/").rstrip("/")
+    return normalized.lower()
+
+
+def _isolated_worktree_identity(mission: Mission) -> str:
+    scope = getattr(mission, "execution_scope", None)
+    if scope is None:
+        return ""
+    execution_target = str(getattr(scope, "execution_target", "") or "").strip().lower()
+    isolated = bool(getattr(scope, "isolated", False))
+    root = (
+        str(getattr(scope, "worktree_path", "") or "").strip()
+        or str(getattr(scope, "execution_root", "") or "").strip()
+    )
+    if not root:
+        return ""
+    if not isolated and execution_target != "worktree":
+        return ""
+    return _scope_path_identity(root)
+
+
 def _scope_path_candidates(
     value: object,
     *,
@@ -400,9 +426,8 @@ def _scope_path_candidates(
     if not text or "://" in text:
         return []
     candidate_texts = [text]
-    normalized = text.replace("\\", "/")
-    if normalized.lower().startswith("/volume1/saclay/"):
-        candidate_texts.append("/volume1/Saclay/" + normalized[len("/volume1/saclay/") :])
+    config = platform_config(root)
+    candidate_texts.extend(str(item) for item in config.path_candidates(text))
     raw = Path(candidate_texts[0]).expanduser()
     if raw.is_absolute():
         candidates = [Path(item).expanduser() for item in candidate_texts]
@@ -616,19 +641,33 @@ def _scope_relation(active: Mission, queued: Mission) -> dict[str, Any]:
     active_files = _mission_file_scope(active)
     queued_files = _mission_file_scope(queued)
     overlap = sorted(active_files & queued_files)
+    active_worktree = _isolated_worktree_identity(active)
+    queued_worktree = _isolated_worktree_identity(queued)
+    isolated_worktrees = bool(
+        active_worktree and queued_worktree and active_worktree != queued_worktree
+    )
     if overlap:
         safety = SCOPE_OVERLAP
+        safety_basis = "file_scope_overlap"
     elif active_files and queued_files:
         safety = SCOPE_SAFE
+        safety_basis = "disjoint_file_scope"
+    elif isolated_worktrees:
+        safety = SCOPE_SAFE
+        safety_basis = "isolated_worktrees"
     else:
         safety = SCOPE_UNKNOWN
+        safety_basis = "insufficient_scope_evidence"
     return {
         "safety": safety,
+        "safetyBasis": safety_basis,
         "activeFileCount": len(active_files),
         "queuedFileCount": len(queued_files),
         "overlapFiles": overlap[:8],
         "activeSamples": sorted(active_files)[:8],
         "queuedSamples": sorted(queued_files)[:8],
+        "activeExecutionRoot": active_worktree,
+        "queuedExecutionRoot": queued_worktree,
     }
 
 
@@ -653,6 +692,14 @@ def _parallel_lane_first_step(
         )
     )
     if safety == SCOPE_SAFE:
+        if scope_relation.get("safetyBasis") == "isolated_worktrees":
+            return (
+                "Both missions already have separate isolated worktree roots, so move the queued mission "
+                "to its dedicated `isolated_worktree` lane and launch it asynchronously: run "
+                f"`python -m grant_agent.cli mission-action --root {root} --mission-id {mission.mission_id} "
+                "--action parallelize-worktree --launch-async`."
+                f" Workspace: {workspace_label}."
+            )
         return (
             "Scope evidence is disjoint, so move the queued mission to a dedicated "
             "`isolated_worktree` lane and launch it asynchronously: run "
@@ -679,8 +726,11 @@ def _parallel_lane_first_step(
             f" Workspace: {workspace_label}."
         )
     return (
-        "Collect file-scope evidence before parallelizing. The watchdog could not prove whether this queued "
-        "mission overlaps the active mission, so keep it queued until changed file or target path evidence exists."
+        "File-scope evidence is not available yet. Move the queued mission to a dedicated "
+        "`isolated_worktree` lane, launch it asynchronously, and require the first runtime pass "
+        "to report changed files or target paths before merge/reconciliation: run "
+        f"`python -m grant_agent.cli mission-action --root {root} --mission-id {mission.mission_id} "
+        "--action parallelize-worktree --launch-async`."
         f" Workspace: {workspace_label}."
     )
 
@@ -1186,17 +1236,21 @@ def build_mission_watchdog_report(
                                 f"queuedMissionsInWorkspace={queued_count}",
                                 f"workspaceExecutionTargetPreference={_execution_target_preference(workspace)}",
                                 f"scopeSafety={relation['safety']}",
+                                f"scopeSafetyBasis={relation.get('safetyBasis', 'unknown')}",
                                 f"activeScopeFiles={relation['activeFileCount']}",
                                 f"queuedScopeFiles={relation['queuedFileCount']}",
                             ],
                             extra={
                                 "scopeSafety": relation["safety"],
                                 "scopeEvidence": {
+                                    "safetyBasis": relation.get("safetyBasis"),
                                     "activeFileCount": relation["activeFileCount"],
                                     "queuedFileCount": relation["queuedFileCount"],
                                     "overlapFiles": relation["overlapFiles"],
                                     "activeSamples": relation["activeSamples"],
                                     "queuedSamples": relation["queuedSamples"],
+                                    "activeExecutionRoot": relation.get("activeExecutionRoot", ""),
+                                    "queuedExecutionRoot": relation.get("queuedExecutionRoot", ""),
                                 },
                             },
                         )

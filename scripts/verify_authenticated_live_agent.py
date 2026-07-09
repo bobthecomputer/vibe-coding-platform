@@ -36,6 +36,7 @@ CORE_CHECK_IDS = (
     "live-agent-thread-first-band-visible",
     "live-agent-thread-is-mission-scoped",
     "live-agent-operations-brief-visible",
+    "live-workbench-proof-band-visible",
     "live-agent-operations-actions-compact-cluster",
     "live-agent-command-band-actions-compact-cluster",
     "runtime-output-visible-in-evidence-not-dialogue",

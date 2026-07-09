@@ -65,6 +65,7 @@ CODEX_PLANNING_MODEL = "gpt-5.5"
 CODEX_EFFICIENT_PLANNING_MODEL = "gpt-5.5"
 FRONTEND_MINIMAX_MODEL = "MiniMax-M3"
 MINIMAX_PROVIDER_IDS = {"minimax", "minimax-cn", "minimax-portal", "minimax-oauth"}
+ROUTE_OVERRIDE_ROLES = {"planner", "backend", "frontend", "executor", "verifier"}
 LEGACY_MINIMAX_MODELS = {
     "minimax-m2.7",
     "minimax-m2.7-highspeed",
@@ -72,6 +73,31 @@ LEGACY_MINIMAX_MODELS = {
     "minimax/minimax-m2.7",
     "minimax/minimax-m2.7-highspeed",
 }
+
+
+def normalize_route_role(value: object) -> str:
+    normalized = str(value or "").strip().lower().replace("_", "-")
+    aliases = {
+        "plan": "planner",
+        "planning": "planner",
+        "back-end": "backend",
+        "back end": "backend",
+        "server": "backend",
+        "server-side": "backend",
+        "api": "backend",
+        "front-end": "frontend",
+        "front end": "frontend",
+        "client": "frontend",
+        "client-side": "frontend",
+        "ui": "frontend",
+        "ux": "frontend",
+        "execute": "executor",
+        "execution": "executor",
+        "verify": "verifier",
+        "verification": "verifier",
+    }
+    normalized = aliases.get(normalized, normalized)
+    return normalized if normalized in ROUTE_OVERRIDE_ROLES else ""
 TASK_AWARE_ROUTE_PROFILES = {
     "frontend_design": {
         "keywords": (
@@ -294,14 +320,14 @@ def normalize_route_overrides(route_overrides: object, *, canonicalize_models: b
     for item in route_overrides:
         if not isinstance(item, dict):
             continue
-        role = str(item.get("role", "")).strip().lower()
+        role = normalize_route_role(item.get("role", ""))
         provider = str(item.get("provider", "")).strip().lower()
         model = (
             canonical_route_model(provider, item.get("model", ""))
             if canonicalize_models
             else str(item.get("model", "")).strip()
         )
-        if role not in {"planner", "executor", "verifier"} or not provider or not model:
+        if not role or not provider or not model:
             continue
         row = {
             "role": role,
@@ -1073,6 +1099,38 @@ def recommended_model_routes(
             outcome_success_rate=route.outcome_success_rate,
             outcome_trend=route.outcome_trend,
         )
+    for role, route_intent, explanation in (
+        (
+            "backend",
+            "backend_execution",
+            "Backend route override from workspace runtime contract.",
+        ),
+        (
+            "frontend",
+            "frontend_execution",
+            "Frontend route override from workspace runtime contract.",
+        ),
+    ):
+        override = override_map.get(role)
+        if not override or any(route.role == role for route in routes):
+            continue
+        routes.append(
+            ModelRouteConfig(
+                role=role,
+                provider=override.get("provider", ""),
+                model=override.get("model", ""),
+                effort=override.get("effort", "high"),
+                budget_class=_budget_class_for_model(
+                    override.get("model", ""),
+                    override.get("budgetClass", ""),
+                ),
+                fallback_policy="same_provider",
+                explanation=explanation,
+                task_type=task_type,
+                route_intent=route_intent,
+                fit_score=fit_score,
+            )
+        )
     return routes
 
 
@@ -1181,13 +1239,14 @@ class FluxioHarness:
             route_outcome_trends=route_outcome_trends,
         )
         execution_policy = normalize_execution_policy(build_execution_policy(profile_name))
+        requested_execution_scope = (
+            requested_scope_for_execution_target(execution_target_preference)
+            or profile_defaults.get("execution_scope", "")
+        )
         execution_scope = prepare_execution_scope(
             workspace_root=repo_path,
             mission_id=resolved_mission_id,
-            requested_scope=(
-                requested_scope_for_execution_target(execution_target_preference)
-                or profile_defaults.get("execution_scope", "")
-            ),
+            requested_scope=requested_execution_scope,
             profile_name=profile_name,
         )
         execution_context = HarnessExecutionContext(
@@ -1233,7 +1292,13 @@ class FluxioHarness:
             loaded_policy = self._load_execution_policy(resumed_state)
             loaded_routes = self._load_route_configs(resumed_state)
             if loaded_scope is not None:
-                execution_scope = loaded_scope
+                explicit_isolated_scope = (
+                    requested_execution_scope == "isolated"
+                    and bool(getattr(execution_scope, "isolated", False))
+                )
+                stale_direct_scope = not bool(getattr(loaded_scope, "isolated", False))
+                if not (explicit_isolated_scope and stale_direct_scope):
+                    execution_scope = loaded_scope
             if loaded_policy is not None:
                 execution_policy = normalize_execution_policy(loaded_policy)
             keep_loaded_routes = bool(
@@ -1431,6 +1496,8 @@ class FluxioHarness:
 
         for role in (
             "planner",
+            "backend",
+            "frontend",
             "executor",
             "verifier",
             "summarizer",
@@ -3141,6 +3208,10 @@ class FluxioHarness:
         normalized = str(phase or "execute").strip().lower()
         if normalized in {"plan", "replan"}:
             role = "planner"
+        elif normalized in {"backend", "api", "server", "server_side", "server-side"}:
+            role = "backend"
+        elif normalized in {"frontend", "ui", "client", "client_side", "client-side"}:
+            role = "frontend"
         elif normalized == "verify":
             role = "verifier"
         return next((item for item in route_configs if item.role == role), None)

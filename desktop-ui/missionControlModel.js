@@ -2503,7 +2503,9 @@ function deriveLiveReviewStudio({
     compareHint:
       builderBoard.activeConversations.length > 0
         ? "Use live review targets to steer the active mission, then jump back through nexuses if the direction changes."
-        : "Use fixture review now, then launch the UI review loop once a real mission is active.",
+        : previewMode === "live"
+          ? "No live review targets are available yet; the panel waits for current NAS mission evidence."
+          : "Use fixture review now, then launch the UI review loop once a real mission is active.",
     events,
     annotationReadiness,
     plannerProof: {

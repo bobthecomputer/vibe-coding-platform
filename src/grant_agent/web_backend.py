@@ -6,6 +6,7 @@ import copy
 import hashlib
 import hmac
 import html
+import ipaddress
 import json
 import os
 import re
@@ -14,7 +15,6 @@ import shlex
 import shutil
 import ssl
 import struct
-import string
 import subprocess
 import sys
 import tempfile
@@ -57,6 +57,8 @@ from .mission_control import (
 )
 from .models import MissionEvent
 from .mission_watchdog import ensure_watchdog_supervisor_loop
+from .opencode_go_models import normalize_opencode_go_model
+from .platform_config import platform_config
 from .port_safety import tcp_port_accepts_connection
 from .real_agent_proof import build_real_agent_proof_status, run_real_agent_proof
 from .runtime_auto_update import (
@@ -267,6 +269,18 @@ def _write_response_body(handler: BaseHTTPRequestHandler, body: bytes, *, chunk_
     for offset in range(0, len(body), chunk_size):
         handler.wfile.write(body[offset : offset + chunk_size])
         handler.wfile.flush()
+
+
+def _is_loopback_host(value: str | None) -> bool:
+    host = str(value or "").strip().strip("[]").lower()
+    if host in {"localhost", "127.0.0.1", "::1"}:
+        return True
+    if not host:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _json_response(handler: BaseHTTPRequestHandler, status: int, payload: object) -> None:
@@ -985,11 +999,7 @@ def _normalize_chat_model(provider: str, model: str) -> str:
         if normalized.startswith("openrouter/"):
             value = value.split("/", 1)[1]
             normalized = value.lower()
-        if normalized in {"z-ai/glm-5.2", "zai/glm-5.2"}:
-            return "glm-5.2"
-        if normalized in {"z-ai/glm-5", "zai/glm-5"}:
-            return "glm-5"
-        return value
+        return normalize_opencode_go_model(value)
     if provider == "openrouter":
         if normalized in {"glm-5.2", "glm5.2", "glm_5.2"}:
             return "z-ai/glm-5.2"
@@ -1806,15 +1816,7 @@ def _write_basic_prompt_png(path: Path, payload: dict[str, Any]) -> None:
 
 
 def _platform_path_for_windows_drive(raw_path: object) -> Path:
-    value = str(raw_path or "").strip()
-    match = re.match(r"^([A-Za-z]):[\\/](.*)$", value)
-    if not match:
-        return Path(value)
-    if os.name == "nt":
-        return Path(value)
-    drive = match.group(1).lower()
-    rest = match.group(2).replace("\\", "/").lstrip("/")
-    return Path(f"/mnt/{drive}/{rest}")
+    return platform_config().windows_drive_to_posix_mount(raw_path)
 
 
 def _parse_openai_codex_callback_port(auth_url: str) -> int:
@@ -3122,6 +3124,17 @@ class FluxioWebBackend:
     def is_authenticated(self, handler: BaseHTTPRequestHandler) -> bool:
         return bool(self.authenticated_session(handler))
 
+    def _create_session_for_user(self, user: dict[str, object], fallback_username: str = "") -> str:
+        username = str(user.get("username") or fallback_username or self.username)
+        token = secrets.token_urlsafe(32)
+        self.sessions[token] = {
+            "username": username,
+            "displayName": str(user.get("displayName") or username),
+            "role": _normalise_role(user.get("role")),
+            "createdAt": _utc_now(),
+        }
+        return token
+
     def login(self, payload: dict[str, Any]) -> str | None:
         username = str(payload.get("username") or "").strip()
         username_key = username.casefold()
@@ -3136,14 +3149,35 @@ class FluxioWebBackend:
                 break
         if not matched_user:
             return None
-        token = secrets.token_urlsafe(32)
-        self.sessions[token] = {
-            "username": str(matched_user.get("username") or username),
-            "displayName": str(matched_user.get("displayName") or username),
-            "role": _normalise_role(matched_user.get("role")),
-            "createdAt": _utc_now(),
-        }
-        return token
+        return self._create_session_for_user(matched_user, username)
+
+    def can_create_local_session(self, handler: BaseHTTPRequestHandler) -> bool:
+        if self.public_url:
+            return False
+        if os.environ.get("FLUXIO_LOCAL_SESSION_BOOTSTRAP", "1").strip().lower() in {"0", "false", "no", "off"}:
+            return False
+        client_host = str((handler.client_address or ("", 0))[0] or "")
+        if not _is_loopback_host(client_host):
+            return False
+        request_host = (handler.headers.get("Host") or "").split(":", 1)[0]
+        if not _is_loopback_host(request_host):
+            return False
+        origin = str(handler.headers.get("Origin") or "").strip()
+        if origin:
+            try:
+                parsed_origin = urlparse(origin)
+            except ValueError:
+                return False
+            if not _is_loopback_host(parsed_origin.hostname):
+                return False
+        return True
+
+    def create_local_session(self, handler: BaseHTTPRequestHandler) -> str | None:
+        if not self.can_create_local_session(handler):
+            return None
+        if not self.admin_users:
+            return None
+        return self._create_session_for_user(self.admin_users[0], self.username)
 
     def logout(self, handler: BaseHTTPRequestHandler) -> None:
         header = handler.headers.get("Cookie") or ""
@@ -3238,9 +3272,9 @@ class FluxioWebBackend:
         ]
         existing_path = os.environ.get("PATH", "")
         path_entries = [
-            str(Path(value))
+            os.path.abspath(os.fspath(value))
             for value in runtime_bin_dirs
-            if Path(value).exists()
+            if os.path.exists(os.fspath(value))
         ]
         if path_entries:
             env["PATH"] = os.pathsep.join([*path_entries, existing_path])
@@ -3269,7 +3303,7 @@ class FluxioWebBackend:
         return env
 
     def _runtime_route_proof_path(self, root: Path | None = None) -> Path:
-        return Path(root or self.root) / ".agent_control" / "runtime_route_proof.json"
+        return (root or self.root) / ".agent_control" / "runtime_route_proof.json"
 
     def _record_runtime_route_proof(
         self,
@@ -4385,42 +4419,143 @@ class FluxioWebBackend:
         annotated["performance"] = performance
         return annotated
 
-    def _workspace_roots(self) -> list[str]:
-        candidates = [self.root, Path.home()]
-        nas_mirror = Path("C:/volume1") if os.name == "nt" else Path("/volume1")
-        if nas_mirror.exists():
-            candidates.append(nas_mirror)
-        if os.name == "nt":
-            for letter in string.ascii_uppercase:
-                drive = Path(f"{letter}:/")
-                if drive.exists():
-                    candidates.append(drive)
-        else:
-            candidates.append(Path("/"))
-        roots: list[str] = []
-        seen: set[str] = set()
-        for candidate in candidates:
+    def _workspace_root_entries(self) -> list[dict[str, Any]]:
+        config = platform_config(self.root)
+
+        def resolve_entry(root_id: str, label: str, candidate: Path) -> dict[str, Any] | None:
             try:
-                resolved = candidate.resolve()
-            except OSError:
+                resolved = candidate.expanduser().resolve()
+            except (OSError, RuntimeError):
+                try:
+                    resolved = candidate.expanduser().absolute()
+                except (OSError, RuntimeError):
+                    return None
+            return {
+                "id": root_id,
+                "label": label,
+                "path": str(resolved),
+                "available": resolved.exists() and resolved.is_dir(),
+            }
+
+        def collect_nas_paths(value: Any, output: list[str]) -> None:
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    normalized_key = str(key).replace("-", "_").lower()
+                    if isinstance(child, str) and "nas" in normalized_key and "path" in normalized_key:
+                        output.append(child)
+                    collect_nas_paths(child, output)
+                return
+            if isinstance(value, list):
+                for child in value:
+                    collect_nas_paths(child, output)
+
+        candidates: list[tuple[str, str, Path]] = [
+            ("local", "Local workspace", self.root),
+        ]
+        for env_name in ("FLUXIO_WORKSPACE_ROOTS", "FLUXIO_FOLDER_ROOTS"):
+            raw_roots = os.environ.get(env_name, "")
+            for raw_path in re.split(r"[;\n]", raw_roots):
+                path_text = str(raw_path or "").strip().strip('"')
+                if path_text:
+                    candidates.append(
+                        (
+                            f"configured-{len(candidates)}",
+                            "Configured folder",
+                            Path(path_text),
+                        )
+                    )
+
+        home = Path.home()
+        for root_id, label, path in (
+            ("home", "Home", home),
+            ("projects", "Projects", home / "Projects"),
+            ("desktop", "Desktop", home / "Desktop"),
+            ("documents", "Documents", home / "Documents"),
+            ("downloads", "Downloads", home / "Downloads"),
+        ):
+            candidates.append((root_id, label, path))
+
+        if os.name == "nt":
+            drive_texts: list[str] = []
+            listdrives = getattr(os, "listdrives", None)
+            if callable(listdrives):
+                try:
+                    drive_texts.extend(str(item) for item in listdrives())
+                except OSError:
+                    drive_texts = []
+            for drive_text in (self.root.drive, home.drive, "C:"):
+                if drive_text:
+                    drive_texts.append(drive_text)
+            for drive_text in sorted({text.rstrip("\\/") for text in drive_texts if text}):
+                normalized_drive = drive_text.replace("\\", "/").rstrip("/")
+                drive_label = normalized_drive.rstrip(":").upper()
+                if not drive_label:
+                    continue
+                candidates.append(
+                    (
+                        f"drive-{drive_label.lower()}",
+                        f"Drive {drive_label}:",
+                        Path(f"{normalized_drive}/"),
+                    )
+                )
+        else:
+            for root_id, label, path in (
+                ("nas-volume", "NAS volume", config.nas_volume_root.parent),
+                ("nas-saclay", "NAS Saclay", config.nas_volume_root),
+                ("nas-projects", "NAS projects", config.nas_projects_root),
+                ("mnt-projects", "Windows projects mount", Path("/mnt/c/Users/paul/Projects")),
+            ):
+                candidates.append((root_id, label, path))
+
+        nas_paths: list[str] = []
+        workspaces_path = self.root / ".agent_control" / "workspaces.json"
+        try:
+            payload = json.loads(workspaces_path.read_text(encoding="utf-8"))
+            collect_nas_paths(payload, nas_paths)
+        except (OSError, json.JSONDecodeError):
+            nas_paths = []
+
+        for raw_path in nas_paths:
+            path_text = str(raw_path or "").strip()
+            if not path_text:
                 continue
-            normalized = str(resolved)
+            candidates.append((f"nas-{len(candidates)}", "Synology NAS", Path(path_text)))
+            for mirror_candidate in config.path_candidates(path_text):
+                candidates.append((f"nas-{len(candidates)}", "Synology NAS mount", mirror_candidate))
+
+        default_nas_mount = config.windows_nas_project_root if os.name == "nt" else config.nas_project_root
+        candidates.append((f"nas-{len(candidates)}", "Synology NAS mount", default_nas_mount))
+
+        entries: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for root_id, label, candidate in candidates:
+            entry = resolve_entry(root_id, label, candidate)
+            if not entry:
+                continue
+            normalized = str(entry["path"])
             if normalized in seen:
                 continue
             seen.add(normalized)
-            roots.append(normalized)
-        return roots
+            entries.append(entry)
+        return entries
+
+    def _workspace_roots(self) -> list[str]:
+        return [entry["path"] for entry in self._workspace_root_entries() if entry.get("available")]
 
     def _project_mission_artifact_roots(self) -> list[Path]:
+        config = platform_config(self.root)
         projects_roots: list[Path] = []
         for candidate in (self.root, *self.root.parents):
             if candidate.name == "projects":
                 projects_roots.append(candidate)
                 break
         mirror_candidates = (
-            [Path("C:/volume1/Saclay/projects")]
+            [config.windows_nas_projects_root]
             if os.name == "nt"
-            else [Path("/volume1/Saclay/projects"), Path("/mnt/c/volume1/Saclay/projects")]
+            else [
+                config.nas_projects_root,
+                Path("/mnt/c") / str(config.nas_projects_root).lstrip("/"),
+            ]
         )
         projects_roots.extend(mirror_candidates)
         roots: list[Path] = []
@@ -4443,6 +4578,7 @@ class FluxioWebBackend:
         return roots
 
     def _artifact_allowed_roots(self) -> list[Path]:
+        config = platform_config(self.root)
         candidates = [
             self.root / ".agent_control" / "image_playground_artifacts",
             self.root / ".agent_control" / "generated_image_artifacts",
@@ -4453,18 +4589,15 @@ class FluxioWebBackend:
             self.root / ".agent_control" / "mission_async",
             self.root / ".agent_runs",
         ]
-        if os.name == "nt":
-            candidates.append(Path("C:/volume1/Saclay/projects/vibe-coding-platform/.agent_control/design_references"))
-            candidates.append(Path("C:/volume1/Saclay/projects/vibe-coding-platform/.agent_control/mission_artifacts"))
-            candidates.append(Path("C:/volume1/Saclay/projects/vibe-coding-platform/.agent_control/runtime_sessions"))
-            candidates.append(Path("C:/volume1/Saclay/projects/vibe-coding-platform/.agent_control/mission_async"))
-            candidates.append(Path("C:/volume1/Saclay/projects/vibe-coding-platform/.agent_runs"))
-        else:
-            candidates.append(Path("/volume1/Saclay/projects/vibe-coding-platform/.agent_control/design_references"))
-            candidates.append(Path("/volume1/Saclay/projects/vibe-coding-platform/.agent_control/mission_artifacts"))
-            candidates.append(Path("/volume1/Saclay/projects/vibe-coding-platform/.agent_control/runtime_sessions"))
-            candidates.append(Path("/volume1/Saclay/projects/vibe-coding-platform/.agent_control/mission_async"))
-            candidates.append(Path("/volume1/Saclay/projects/vibe-coding-platform/.agent_runs"))
+        candidates.extend(
+            config.control_search_roots(
+                ".agent_control/design_references",
+                ".agent_control/mission_artifacts",
+                ".agent_control/runtime_sessions",
+                ".agent_control/mission_async",
+                ".agent_runs",
+            )
+        )
         candidates.extend(self._project_mission_artifact_roots())
         roots: list[Path] = []
         seen: set[str] = set()
@@ -4483,6 +4616,7 @@ class FluxioWebBackend:
         return roots
 
     def _candidate_artifact_paths(self, raw_path: object) -> list[Path]:
+        config = platform_config(self.root)
         raw = str(raw_path or "").strip()
         if raw.startswith("file://"):
             raw = unquote(urlparse(raw).path)
@@ -4492,19 +4626,7 @@ class FluxioWebBackend:
             source = Path(raw).expanduser()
             candidates.append(source if source.is_absolute() else self.root / source)
             normalized = raw.replace("\\", "/")
-            if re.match(r"^[A-Za-z]:[\\/]", raw):
-                candidates.append(_platform_path_for_windows_drive(raw).expanduser())
-            embedded_windows = re.search(r"([A-Za-z]:[\\/][^\r\n]+)$", raw)
-            if embedded_windows:
-                candidates.append(_platform_path_for_windows_drive(embedded_windows.group(1)).expanduser())
-            if normalized.startswith("/volume1/"):
-                volume_relative = normalized[len("/volume1/") :]
-                candidates.append(Path("C:/volume1") / volume_relative)
-                if os.name != "nt":
-                    candidates.append(Path("/mnt/c/volume1") / volume_relative)
-            embedded_normalized = re.search(r"([A-Za-z]:/[^\r\n]+)$", normalized)
-            if embedded_normalized:
-                candidates.append(_platform_path_for_windows_drive(embedded_normalized.group(1)).expanduser())
+            candidates.extend(config.path_candidates(raw))
             direct_hits: list[Path] = []
             seen_direct: set[str] = set()
             for candidate in candidates:
@@ -4526,17 +4648,14 @@ class FluxioWebBackend:
                 for search_root in (
                     self.root / ".agent_control" / "image_playground_artifacts",
                     self.root / ".agent_control" / "generated_image_artifacts",
-                    self.root / ".agent_control" / "design_references",
-                    self.root / ".agent_control" / "mission_artifacts",
                     self.root / ".agent_control" / "runtime_compartments",
-                    self.root / ".agent_control" / "runtime_sessions",
-                    self.root / ".agent_control" / "mission_async",
-                    self.root / ".agent_runs",
-                    Path("C:/volume1/Saclay/projects/vibe-coding-platform/.agent_control/design_references"),
-                    Path("C:/volume1/Saclay/projects/vibe-coding-platform/.agent_control/mission_artifacts"),
-                    Path("C:/volume1/Saclay/projects/vibe-coding-platform/.agent_control/runtime_sessions"),
-                    Path("C:/volume1/Saclay/projects/vibe-coding-platform/.agent_control/mission_async"),
-                    Path("C:/volume1/Saclay/projects/vibe-coding-platform/.agent_runs"),
+                    *config.control_search_roots(
+                        ".agent_control/design_references",
+                        ".agent_control/mission_artifacts",
+                        ".agent_control/runtime_sessions",
+                        ".agent_control/mission_async",
+                        ".agent_runs",
+                    ),
                     *self._project_mission_artifact_roots(),
                 ):
                     if search_root.exists():
@@ -5019,6 +5138,7 @@ class FluxioWebBackend:
             )
 
         artifact_sha = _sha256_file(image_path)
+        config = platform_config(self.root)
         manifest = {
             "requestId": request_id,
             "artifactId": request_id,
@@ -5037,7 +5157,7 @@ class FluxioWebBackend:
             "localPath": str(image_path),
             "nasPathCandidates": [
                 str(image_path),
-                str(image_path).replace(str(self.root), "/volume1/Saclay/projects/vibe-coding-platform"),
+                str(image_path).replace(str(self.root), str(config.nas_project_root)),
             ],
             "prompt": payload.get("prompt") if isinstance(payload.get("prompt"), dict) else {},
             "canvas": payload.get("canvas") if isinstance(payload.get("canvas"), dict) else {},
@@ -5503,29 +5623,84 @@ class FluxioWebBackend:
         path.write_text(json.dumps(compartment, indent=2), encoding="utf-8")
         return compartment
 
-    def _resolve_workspace_directory(self, raw_path: object) -> Path:
+    def _resolve_workspace_directory(self, raw_path: object, raw_root: object = None) -> tuple[Path, dict[str, Any]]:
+        root_entries = [entry for entry in self._workspace_root_entries() if entry.get("available")]
+        if not root_entries:
+            raise RuntimeError("No configured workspace roots are available.")
+
+        def resolved_root_path(entry: dict[str, Any]) -> Path:
+            return Path(str(entry["path"])).resolve()
+
+        def is_inside_root(path: Path, root: Path) -> bool:
+            try:
+                path.relative_to(root)
+                return True
+            except ValueError:
+                return False
+
+        requested_root = str(raw_root or "").strip()
+        selected_root = root_entries[0]
+        if requested_root:
+            selected_root = next(
+                (
+                    entry
+                    for entry in root_entries
+                    if requested_root
+                    in {
+                        str(entry.get("id") or ""),
+                        str(entry.get("label") or ""),
+                        str(entry.get("path") or ""),
+                    }
+                ),
+                None,
+            )
+            if not selected_root:
+                raise RuntimeError(f"Workspace root is not configured or available: {requested_root}")
+
         requested = str(raw_path or "").strip()
         if not requested:
-            target = self.root
+            target = resolved_root_path(selected_root)
         else:
             target = Path(requested).expanduser()
             if not target.is_absolute():
-                target = self.root / target
+                target = resolved_root_path(selected_root) / target
         try:
             resolved = target.resolve()
         except OSError as exc:
             raise RuntimeError(f"Could not resolve directory path: {target}") from exc
+        if requested_root:
+            root_path = resolved_root_path(selected_root)
+            if not is_inside_root(resolved, root_path):
+                raise RuntimeError(f"Directory is outside configured workspace root: {resolved}")
+        else:
+            matching_roots = [
+                entry
+                for entry in sorted(root_entries, key=lambda item: len(str(item.get("path") or "")), reverse=True)
+                if is_inside_root(resolved, resolved_root_path(entry))
+            ]
+            if not matching_roots:
+                raise RuntimeError(f"Directory is outside configured workspace roots: {resolved}")
+            selected_root = matching_roots[0]
         if not resolved.exists():
             raise RuntimeError(f"Directory does not exist: {resolved}")
         if not resolved.is_dir():
             raise RuntimeError(f"Path is not a directory: {resolved}")
-        return resolved
+        return resolved, selected_root
 
-    def _list_workspace_directory(self, raw_path: object) -> dict[str, Any]:
-        current = self._resolve_workspace_directory(raw_path)
-        parent_path = "" if current.parent == current else str(current.parent)
-        directory_entries: list[dict[str, str | bool]] = []
-        file_entries: list[dict[str, str | bool]] = []
+    def _list_workspace_directory(self, raw_path: object, raw_root: object = None) -> dict[str, Any]:
+        current, selected_root = self._resolve_workspace_directory(raw_path, raw_root)
+        root_path = Path(str(selected_root["path"])).resolve()
+        try:
+            parent = current.parent.resolve()
+        except OSError:
+            parent = current.parent
+        parent_path = "" if current == root_path or parent == current else str(parent)
+        try:
+            parent.relative_to(root_path)
+        except ValueError:
+            parent_path = ""
+        directory_entries: list[dict[str, str | bool | int]] = []
+        file_entries: list[dict[str, str | bool | int]] = []
         try:
             children = list(current.iterdir())
         except PermissionError as exc:
@@ -5538,10 +5713,18 @@ class FluxioWebBackend:
                 resolved = child.resolve()
             except OSError:
                 continue
+            is_directory = child.is_dir()
+            try:
+                size = 0 if is_directory else child.stat().st_size
+            except OSError:
+                size = 0
             entry = {
                 "name": child.name,
                 "path": str(resolved),
-                "isDirectory": child.is_dir(),
+                "isDirectory": is_directory,
+                "type": "directory" if is_directory else "file",
+                "size": size,
+                "root": str(selected_root.get("id") or "local"),
             }
             if entry["isDirectory"]:
                 directory_entries.append(entry)
@@ -5554,8 +5737,135 @@ class FluxioWebBackend:
         return {
             "currentPath": str(current),
             "parentPath": parent_path,
+            "root": str(selected_root.get("id") or "local"),
+            "rootPath": str(root_path),
             "roots": self._workspace_roots(),
+            "rootEntries": self._workspace_root_entries(),
             "entries": [*directory_entries, *file_entries],
+        }
+
+    def _search_workspace_directories(
+        self,
+        raw_query: object,
+        raw_path: object = None,
+        raw_root: object = None,
+        raw_limit: object = None,
+        raw_max_depth: object = None,
+    ) -> dict[str, Any]:
+        query = str(raw_query or "").strip().lower()
+        try:
+            limit = max(1, min(100, int(raw_limit or 50)))
+        except (TypeError, ValueError):
+            limit = 50
+        try:
+            max_depth = max(0, min(8, int(raw_max_depth or 4)))
+        except (TypeError, ValueError):
+            max_depth = 4
+        current, selected_root = self._resolve_workspace_directory(raw_path, raw_root)
+        root_path = Path(str(selected_root["path"])).resolve()
+        root_id = str(selected_root.get("id") or "local")
+        root_label = str(selected_root.get("label") or "Workspace root")
+        skip_names = {
+            "$recycle.bin",
+            ".cache",
+            ".git",
+            ".hg",
+            ".idea",
+            ".mypy_cache",
+            ".next",
+            ".pytest_cache",
+            ".svn",
+            ".venv",
+            "__pycache__",
+            "appdata",
+            "build",
+            "coverage",
+            "dist",
+            "node_modules",
+            "program files",
+            "program files (x86)",
+            "programdata",
+            "system volume information",
+            "venv",
+            "windows",
+        }
+        entries: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        deadline = time.monotonic() + 2.0
+        scanned_directories = 0
+        max_scanned_directories = 8000
+
+        def add_match(path: Path, depth: int) -> None:
+            if len(entries) >= limit:
+                return
+            normalized = str(path)
+            if normalized in seen:
+                return
+            seen.add(normalized)
+            try:
+                relative_path = str(path.relative_to(root_path))
+            except ValueError:
+                relative_path = path.name
+            entries.append(
+                {
+                    "name": path.name or normalized,
+                    "path": normalized,
+                    "isDirectory": True,
+                    "type": "directory",
+                    "size": 0,
+                    "root": root_id,
+                    "rootLabel": root_label,
+                    "relativePath": "." if relative_path == "." else relative_path,
+                    "depth": depth,
+                }
+            )
+
+        if query and query in (current.name or str(current)).lower():
+            add_match(current, 0)
+
+        stack: list[tuple[Path, int]] = [(current, 0)]
+        while query and stack and len(entries) < limit:
+            if scanned_directories >= max_scanned_directories or time.monotonic() >= deadline:
+                break
+            directory, depth = stack.pop()
+            scanned_directories += 1
+            try:
+                children = sorted(directory.iterdir(), key=lambda item: item.name.lower(), reverse=True)
+            except PermissionError:
+                continue
+            except OSError:
+                continue
+            for child in children:
+                if len(entries) >= limit:
+                    break
+                if time.monotonic() >= deadline:
+                    break
+                child_name = child.name.lower()
+                if child_name in skip_names or child_name.startswith("$"):
+                    continue
+                try:
+                    if child.is_symlink() or not child.is_dir():
+                        continue
+                except OSError:
+                    continue
+                child_depth = depth + 1
+                if query in child_name:
+                    add_match(child, child_depth)
+                if child_depth < max_depth:
+                    stack.append((child, child_depth))
+
+        return {
+            "query": query,
+            "currentPath": str(current),
+            "root": root_id,
+            "rootPath": str(root_path),
+            "roots": self._workspace_roots(),
+            "rootEntries": self._workspace_root_entries(),
+            "entries": entries,
+            "limit": limit,
+            "maxDepth": max_depth,
+            "scannedDirectories": scanned_directories,
+            "partial": bool(stack and len(entries) < limit),
         }
 
     def _openclaw_provider_for_route(self, provider: object) -> str:
@@ -6230,6 +6540,18 @@ class FluxioWebBackend:
             if output:
                 args.extend(["--output", output])
             return self._run_cli(root, "mission-proof-digest", args, timeout=120)
+        if command == "repair_browser_dependencies_command":
+            root = Path(payload.get("root") or self.root).resolve()
+            timeout_seconds = max(60, int(payload.get("timeoutSeconds") or payload.get("timeout_seconds") or 900))
+            args = ["--repair", "--timeout-seconds", str(timeout_seconds)]
+            if payload.get("dryRun") or payload.get("dry_run"):
+                args.append("--dry-run")
+            return self._run_cli(
+                root,
+                "browser-deps-preflight",
+                args,
+                timeout=timeout_seconds + 45,
+            )
         if command == "record_preview_bridge_proof_command":
             return self._write_preview_bridge_proof(payload)
         if command == "get_nas_storage_pressure_command":
@@ -6440,7 +6762,18 @@ class FluxioWebBackend:
                 raise RuntimeError("Only http(s) URLs can be opened from the web backend.")
             return bool(webbrowser.open(url))
         if command == "list_workspace_directory_command":
-            return self._list_workspace_directory(payload.get("path") or payload.get("directoryPath"))
+            return self._list_workspace_directory(
+                payload.get("path") or payload.get("directoryPath"),
+                payload.get("root") or payload.get("rootId"),
+            )
+        if command == "search_workspace_directories_command":
+            return self._search_workspace_directories(
+                payload.get("query") or payload.get("search"),
+                payload.get("path") or payload.get("directoryPath"),
+                payload.get("root") or payload.get("rootId"),
+                payload.get("limit"),
+                payload.get("maxDepth") or payload.get("max_depth"),
+            )
         if command == "image_playground_operation_command":
             return self._write_image_playground_artifact(payload)
         if command == "save_codex_skill_command":
@@ -6606,6 +6939,9 @@ class FluxioWebBackend:
             )
             if turn_mode != "standard":
                 args.extend(["--turn-mode", turn_mode])
+            route_overrides = payload.get("routeOverrides") or payload.get("route_overrides") or []
+            if route_overrides:
+                args.extend(["--route-overrides-json", json.dumps(route_overrides)])
             for check in payload.get("successChecks") or payload.get("success_checks") or []:
                 args.extend(["--success-check", str(check)])
             if payload.get("foreground"):
@@ -6625,6 +6961,8 @@ class FluxioWebBackend:
                 action,
             ]
             if action == "resume":
+                args.append("--launch-async")
+            if action == "repair-verification":
                 args.append("--launch-async")
             if action == "extend-budget":
                 args.extend([
@@ -6656,6 +6994,16 @@ class FluxioWebBackend:
                     payload.get("launchAsync")
                     or payload.get("launch_async")
                     or payload.get("launch")
+                )
+            ):
+                args.append("--launch-async")
+            if (
+                action == "fail-verification"
+                and (
+                    payload.get("launchAsync")
+                    or payload.get("launch_async")
+                    or payload.get("launch")
+                    or payload.get("repair")
                 )
             ):
                 args.append("--launch-async")
@@ -6954,6 +7302,47 @@ def make_handler(backend: FluxioWebBackend) -> type[BaseHTTPRequestHandler]:
                     _json_response(self, 400, {"ok": False, "error": str(exc)})
                 except RuntimeError as exc:
                     _json_response(self, 410, {"ok": False, "error": str(exc)})
+                except Exception as exc:
+                    _json_response(self, 500, {"ok": False, "error": str(exc)})
+                return
+            if path == "/api/auth/local-session":
+                try:
+                    token = backend.create_local_session(self)
+                    if not token:
+                        _json_response(
+                            self,
+                            403,
+                            {
+                                "ok": False,
+                                "error": "Local session bootstrap is only available from this computer.",
+                                "loginRequired": True,
+                            },
+                        )
+                        return
+                    session = backend.sessions.get(token, {})
+                    self.send_response(200)
+                    backend._set_session_cookie(self, token)
+                    response_payload = {
+                        "ok": True,
+                        "data": {
+                            "authenticated": True,
+                            "localSession": True,
+                            "user": {
+                                "username": session.get("username") or backend.username,
+                                "displayName": session.get("displayName") or backend.admin_config.get("displayName") or "Account",
+                                "role": session.get("role") or backend.role,
+                            },
+                            "loginRequired": True,
+                            "productName": PRODUCT_NAME,
+                        },
+                    }
+                    body = json.dumps(response_payload, indent=2).encode("utf-8")
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    _apply_security_headers(self)
+                    _send_cors_headers(self)
+                    self.end_headers()
+                    _write_response_body(self, body)
                 except Exception as exc:
                     _json_response(self, 500, {"ok": False, "error": str(exc)})
                 return

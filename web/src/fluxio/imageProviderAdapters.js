@@ -12,19 +12,26 @@ export const QUEUE_TIMELINE_STAGES = [
 const BUILT_IN_IMAGE_PROVIDER_ADAPTERS = [
   {
     id: "codex-gpt-image2",
-    name: "OpenAI image command lane",
-    model: "gpt-image-1",
-    statusLabel: "API image lane",
+    name: "OpenAI GPT-Image-2",
+    model: "gpt-image-2",
+    statusLabel: "OpenAI image route",
     description:
-      "Uses the NAS backend image command adapter when OpenAI API billing/key and FLUXIO_GPT_IMAGE2_COMMAND are configured. Falls back cleanly when unavailable.",
+      "Uses the backend OpenAI GPT-Image-2 command route and reports the real backend error when auth or transport is unavailable.",
     capabilities: ["generate", "edit", "composition", "region", "variations"],
     async request({ project, operation, payload, callBackend }) {
       if (typeof callBackend !== "function") {
-        return createLocalDraftResult(
-          project,
-          operation,
-          "Using local composition draft. Connect the OpenAI image command lane when API billing and runtime transport are configured.",
-        );
+        return {
+          kind: "provider-blocked",
+          status: "unavailable",
+          provider: "OpenAI GPT-Image-2",
+          providerId: "codex-gpt-image2",
+          model: "gpt-image-2",
+          route: "codex_subscription",
+          blockedReason: "backend_unavailable",
+          message: "Live backend is required for GPT-Image-2 generation.",
+          details: {},
+          meta: {},
+        };
       }
       try {
         const response = await callBackend("image_playground_operation_command", payload, {
@@ -33,7 +40,7 @@ const BUILT_IN_IMAGE_PROVIDER_ADAPTERS = [
         if (response?.layer) {
           return {
             kind: "provider",
-            provider: response.provider || "OpenAI image command lane",
+            provider: response.providerName || response.receipt?.providerName || "OpenAI GPT-Image-2",
             message: response.message || "Provider returned an editable layer.",
             layer: normalizeGeneratedLayer(response.layer, project),
             meta: {
@@ -45,12 +52,45 @@ const BUILT_IN_IMAGE_PROVIDER_ADAPTERS = [
           };
         }
         if (response?.status === "unavailable") {
-          return createLocalDraftResult(project, operation, response.message || "OpenAI image generation is not available in this runtime yet.");
+          return {
+            kind: "provider-blocked",
+            status: "unavailable",
+            provider: response.providerName || response.provider || "OpenAI GPT-Image-2",
+            providerId: response.providerId || "codex-gpt-image2",
+            model: response.model || "gpt-image-2",
+            route: response.route || "codex_subscription",
+            blockedReason: response.blockedReason || "provider_unavailable",
+            message: response.message || "GPT-Image-2 is not available in this runtime yet.",
+            details: response.details || {},
+            meta: response,
+          };
         }
       } catch (error) {
-        return createLocalDraftResult(project, operation, String(error?.message || error || "Provider request failed."));
+        return {
+          kind: "provider-blocked",
+          status: "failed",
+          provider: "OpenAI GPT-Image-2",
+          providerId: "codex-gpt-image2",
+          model: "gpt-image-2",
+          route: "codex_subscription",
+          blockedReason: "provider_request_failed",
+          message: String(error?.message || error || "Provider request failed."),
+          details: {},
+          meta: { error: String(error?.message || error || "Provider request failed.") },
+        };
       }
-      return createLocalDraftResult(project, operation, "OpenAI image command lane did not return an editable layer.");
+      return {
+        kind: "provider-blocked",
+        status: "failed",
+        provider: "OpenAI GPT-Image-2",
+        providerId: "codex-gpt-image2",
+        model: "gpt-image-2",
+        route: "codex_subscription",
+        blockedReason: "missing_editable_layer",
+        message: "GPT-Image-2 backend did not return an editable layer.",
+        details: {},
+        meta: {},
+      };
     },
   },
   {
@@ -65,7 +105,7 @@ const BUILT_IN_IMAGE_PROVIDER_ADAPTERS = [
       return createLocalDraftResult(
         project,
         operation,
-        "Using local composition draft. Connect the OpenAI image command lane when API billing and runtime transport are configured.",
+        "Using local composition draft. Connect the OpenAI GPT-Image-2 route when auth and runtime transport are configured.",
       );
     },
   },
@@ -173,7 +213,7 @@ export async function requestProviderOperation(project, operation, { callBackend
   const mergedMeta = {
     ...(result?.meta || {}),
     requestId: result?.meta?.requestId || requestId,
-    providerStatus: result?.meta?.providerStatus || (result?.kind === "provider" ? "available" : "fallback"),
+    providerStatus: result?.meta?.providerStatus || (result?.kind === "provider" ? "available" : result?.kind === "provider-blocked" ? "blocked" : "fallback"),
     outputArtifactPath: result?.meta?.outputArtifactPath || "",
     requestTimeline: {
       ...requestTimeline,
@@ -196,7 +236,7 @@ export async function requestProviderOperation(project, operation, { callBackend
   if (mergedMeta.providerStatus !== "available") {
     mergedMeta.receipt = {
       ...mergedMeta.receipt,
-      failureReason: mergedMeta.receipt.failureReason || "OpenAI image route unavailable: set OPENAI_API_KEY or FLUXIO_GPT_IMAGE2_COMMAND",
+      failureReason: mergedMeta.receipt.failureReason || result?.blockedReason || "GPT-Image-2 route unavailable.",
       promptEvidence: project?.prompt?.text || "",
       specEvidence: payload?.compositionIntent || "",
     };
@@ -316,10 +356,10 @@ export function applyProviderResult(project, result, operation) {
     prompt: project.prompt.text,
     provider: result.provider,
     providerId: project.provider.id,
-    status: result.kind === "provider" ? "generated" : "fallback_draft",
+    status: result.kind === "provider" ? "generated" : result.kind === "provider-blocked" ? "provider_blocked" : "fallback_draft",
     note: result.message,
     requestId: result?.meta?.requestId || "",
-    providerStatus: result?.meta?.providerStatus || (result.kind === "provider" ? "available" : "fallback"),
+    providerStatus: result?.meta?.providerStatus || (result.kind === "provider" ? "available" : result.kind === "provider-blocked" ? "blocked" : "fallback"),
     outputArtifactPath: result?.meta?.outputArtifactPath || "",
     requestTimeline: result?.meta?.requestTimeline || {},
     queueTimeline: result?.meta?.queueTimeline || [],

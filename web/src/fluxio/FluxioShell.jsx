@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUp, CheckCircle2, FileText, Folder, FolderOpen, GitBranch, Home, RefreshCw, Star, Terminal, X } from "lucide-react";
+import { ArrowUp, CheckCircle2, FileText, Folder, FolderOpen, GitBranch, Home, RefreshCw, Search, Star, Terminal, X } from "lucide-react";
 
 import { buildFixtureSnapshot, listFixtureOptions } from "../../../desktop-ui/fixtures.js";
 import {
@@ -27,6 +27,7 @@ import {
   WORKSPACE_SURFACE_IDS,
   deriveRuntimeOperations,
 } from "./workspaceModel.js";
+import { providerToneSlug } from "./FluxioBrandMark.jsx";
 
 const FluxioReferenceShell = lazy(() =>
   import("./FluxioReferenceShell.jsx").then(module => ({
@@ -157,6 +158,30 @@ function routeModelDisplayLabel(value, fallback = "Not reported") {
   const raw = String(value || "").trim();
   if (!raw) return fallback;
   const normalized = raw.toLowerCase();
+  const opencodeGoModel = normalized.startsWith("opencode-go/") ? normalized.split("/", 2)[1] : normalized;
+  const opencodeGoLabels = {
+    "deepseek-v4-flash": "DeepSeek V4 Flash",
+    "deepseek-v4-pro": "DeepSeek V4 Pro",
+    "glm-5": "GLM 5",
+    "glm-5.1": "GLM 5.1",
+    "glm-5.2": "GLM 5.2",
+    "hy3-preview": "HY3 Preview",
+    "kimi-k2.5": "Kimi K2.5",
+    "kimi-k2.6": "Kimi K2.6",
+    "kimi-k2.7-code": "Kimi K2.7 Code",
+    "mimo-v2-omni": "MiMo V2 Omni",
+    "mimo-v2-pro": "MiMo V2 Pro",
+    "mimo-v2.5": "MiMo V2.5",
+    "mimo-v2.5-pro": "MiMo V2.5 Pro",
+    "minimax-m2.5": "MiniMax M2.5",
+    "minimax-m2.7": "MiniMax M2.7",
+    "minimax-m3": "MiniMax M3",
+    "qwen3.5-plus": "Qwen3.5 Plus",
+    "qwen3.6-plus": "Qwen3.6 Plus",
+    "qwen3.7-max": "Qwen3.7 Max",
+    "qwen3.7-plus": "Qwen3.7 Plus",
+  };
+  if (opencodeGoLabels[opencodeGoModel]) return opencodeGoLabels[opencodeGoModel];
   if (["glm-5.2", "z-ai/glm-5.2", "openrouter/z-ai/glm-5.2", "opencode-go/glm-5.2"].includes(normalized)) {
     return "GLM 5.2";
   }
@@ -189,12 +214,48 @@ const DEFAULT_WORKSPACE_FORM = {
 const DEFAULT_WORKSPACE_BROWSER_STATE = {
   open: false,
   loading: false,
+  searching: false,
+  root: "",
+  rootPath: "",
   currentPath: "",
   parentPath: "",
   roots: [],
+  rootEntries: [],
   entries: [],
+  searchQuery: "",
+  searchResults: [],
   error: "",
 };
+
+function normalizeWorkspaceBrowserEntry(item, fallbackRoot = "") {
+  return {
+    name: String(item?.name || ""),
+    path: String(item?.path || ""),
+    isDirectory: Boolean(item?.isDirectory),
+    type: String(item?.type || (item?.isDirectory ? "directory" : "file")),
+    size: Number.isFinite(Number(item?.size)) ? Number(item.size) : 0,
+    root: String(item?.root || fallbackRoot || ""),
+    rootLabel: String(item?.rootLabel || ""),
+    relativePath: String(item?.relativePath || ""),
+  };
+}
+
+function normalizeWorkspaceBrowserRootEntry(item) {
+  return {
+    id: String(item?.id || item?.path || ""),
+    label: String(item?.label || item?.id || item?.path || "Workspace root"),
+    path: String(item?.path || ""),
+    available: item?.available !== false,
+  };
+}
+
+function friendlyWorkspaceBrowserError(error, fallback = "Could not browse folders.") {
+  const rawMessage = String(error?.message || error || fallback).replace(/^Error:\s*/i, "").trim();
+  if (/login is required/i.test(rawMessage)) {
+    return "Sign in to Fluxio before browsing local or NAS folders.";
+  }
+  return rawMessage || fallback;
+}
 
 const DEFAULT_MISSION_FORM = {
   workspaceId: "",
@@ -298,6 +359,24 @@ const MISSION_STARTER_TEMPLATES = [
     ].join("\n"),
   },
   {
+    id: "haps-auv-simulator-upgrade",
+    label: "Mission 3: HAPS/AUV simulator upgrade",
+    route: "MiniMax executor + Codex verifier",
+    runtime: "hermes",
+    modelProvider: "minimax",
+    model: "MiniMax-M3",
+    modelEffort: "high",
+    budgetHours: 12,
+    objective:
+      "Make the HAPS/AUV simulator understandable and useful: clarify what each control does, start the mission from the hub immediately, improve the UI state model, and verify it with real browser interaction.",
+    successChecks: [
+      "The simulator first screen explains state through labels, controls, and live feedback without tutorial filler.",
+      "The hub can launch the simulator mission directly and show planner, executor, verifier, and harness lanes.",
+      "Desktop and mobile browser checks prove the simulator is nonblank, readable, and interactive.",
+      "The verifier records what failed before accepting the upgrade.",
+    ].join("\n"),
+  },
+  {
     id: "frontend-polish-pass",
     label: "Frontend polish pass",
     route: "MiniMax M3",
@@ -315,6 +394,46 @@ const MISSION_STARTER_TEMPLATES = [
     ].join("\n"),
   },
 ];
+
+const DEFAULT_HAPS_AUV_SIMULATOR_STATE = {
+  altitudeKm: 18,
+  auvDepthM: 120,
+  linkQuality: 76,
+  seaState: 3,
+};
+
+function hapsAuvSimulatorModel(state) {
+  const altitudeKm = Number(state?.altitudeKm ?? DEFAULT_HAPS_AUV_SIMULATOR_STATE.altitudeKm);
+  const auvDepthM = Number(state?.auvDepthM ?? DEFAULT_HAPS_AUV_SIMULATOR_STATE.auvDepthM);
+  const linkQuality = Number(state?.linkQuality ?? DEFAULT_HAPS_AUV_SIMULATOR_STATE.linkQuality);
+  const seaState = Number(state?.seaState ?? DEFAULT_HAPS_AUV_SIMULATOR_STATE.seaState);
+  const latencyMs = Math.round(34 + altitudeKm * 2.8 + auvDepthM * 0.18 + seaState * 12);
+  const enduranceHours = Math.max(2, Math.round(18 - altitudeKm * 0.18 - seaState * 0.7));
+  const acousticMargin = Math.max(0, Math.round(linkQuality - auvDepthM * 0.16 - seaState * 6));
+  const status =
+    acousticMargin < 28 || latencyMs > 145
+      ? "Risk watch"
+      : acousticMargin < 46 || seaState >= 5
+        ? "Constrained"
+        : "Nominal";
+  const recommendation =
+    status === "Nominal"
+      ? "Keep current altitude and collect wide-area telemetry."
+      : status === "Constrained"
+        ? "Reduce AUV depth or wait for calmer sea before high-bandwidth transfer."
+        : "Prioritize safety ping, surface relay, and verifier evidence before continuing.";
+  return {
+    altitudeKm,
+    auvDepthM,
+    linkQuality,
+    seaState,
+    latencyMs,
+    enduranceHours,
+    acousticMargin,
+    status,
+    recommendation,
+  };
+}
 
 const PREFERRED_HARNESS_OPTIONS = [
   { value: "fluxio_hybrid", label: "Syntelos Hybrid" },
@@ -400,9 +519,26 @@ const ROUTE_MODEL_OPTIONS = [
   "MiniMax-M3-thinking",
   "openrouter/z-ai/glm-5.2",
   "z-ai/glm-5.2",
+  "opencode-go/minimax-m3",
+  "opencode-go/minimax-m2.7",
+  "opencode-go/minimax-m2.5",
+  "opencode-go/kimi-k2.7-code",
+  "opencode-go/kimi-k2.6",
   "opencode-go/kimi-k2.5",
   "opencode-go/glm-5.2",
-  "opencode-go/minimax-m2.5",
+  "opencode-go/glm-5.1",
+  "opencode-go/glm-5",
+  "opencode-go/deepseek-v4-pro",
+  "opencode-go/deepseek-v4-flash",
+  "opencode-go/qwen3.7-max",
+  "opencode-go/qwen3.7-plus",
+  "opencode-go/qwen3.6-plus",
+  "opencode-go/qwen3.5-plus",
+  "opencode-go/mimo-v2.5",
+  "opencode-go/mimo-v2.5-pro",
+  "opencode-go/mimo-v2-pro",
+  "opencode-go/mimo-v2-omni",
+  "opencode-go/hy3-preview",
   "gpt-5.3-codex",
   "gpt-5.3-codex-spark",
   "codex",
@@ -436,6 +572,13 @@ const MODEL_QUICK_PRESETS = [
     label: "MiniMax Frontend",
     provider: "minimax",
     model: "MiniMax-M3",
+    effort: "high",
+  },
+  {
+    id: "opencode_go_m3",
+    label: "Go MiniMax M3",
+    provider: "opencode-go",
+    model: "opencode-go/minimax-m3",
     effort: "high",
   },
   {
@@ -939,7 +1082,7 @@ function buildDefaultReferenceStudio(routeOverrides) {
         id: "workspace-access-policy",
         kind: "rule",
         status: "Active",
-        badge: "Rule Set",
+        badge: "Workflow",
         name: "Workspace Access Policy",
         summary: "Access, approvals, and scope",
         description:
@@ -995,7 +1138,7 @@ function buildDefaultReferenceStudio(routeOverrides) {
         id: "frontend-sandbox",
         kind: "rule",
         status: "Active",
-        badge: "Rule Set",
+        badge: "Workflow",
         name: "Frontend Sandbox",
         summary: "Autonomy for sandbox envs",
         description:
@@ -1030,7 +1173,7 @@ function buildDefaultReferenceStudio(routeOverrides) {
         id: "production-deployments",
         kind: "rule",
         status: "Active",
-        badge: "Rule Set",
+        badge: "Workflow",
         name: "Production Deployments",
         summary: "Deployment guardrails",
         description:
@@ -1065,7 +1208,7 @@ function buildDefaultReferenceStudio(routeOverrides) {
         id: "docs-workspace",
         kind: "rule",
         status: "Active",
-        badge: "Rule Set",
+        badge: "Workflow",
         name: "Docs Workspace",
         summary: "Docs and content permissions",
         description:
@@ -1106,7 +1249,7 @@ function buildDefaultReferenceStudio(routeOverrides) {
         id: "billing-restrictions",
         kind: "rule",
         status: "Active",
-        badge: "Rule Set",
+        badge: "Workflow",
         name: "Billing Restrictions",
         summary: "Billing and secrets restrictions",
         description:
@@ -1279,6 +1422,129 @@ function detectRouteEffort(prompt, fallback = "high") {
     return "medium";
   }
   return fallback;
+}
+
+function normalizeRouteDirectiveRole(value) {
+  const normalized = String(value || "").trim().toLowerCase().replace(/[\s_-]+/g, "-");
+  const aliases = {
+    plan: "planner",
+    planning: "planner",
+    planner: "planner",
+    backend: "backend",
+    "back-end": "backend",
+    server: "backend",
+    api: "backend",
+    frontend: "frontend",
+    "front-end": "frontend",
+    ui: "frontend",
+    client: "frontend",
+    execute: "executor",
+    execution: "executor",
+    executor: "executor",
+    verify: "verifier",
+    verification: "verifier",
+    verifier: "verifier",
+  };
+  return aliases[normalized] || (ROUTE_ROLE_OPTIONS.includes(normalized) ? normalized : "");
+}
+
+function normalizeRouteDirectiveProvider(value, model = "") {
+  const normalized = `${value || ""} ${model || ""}`.toLowerCase();
+  if (/\b(openrouter|deepseek)\b/.test(normalized)) return "openrouter";
+  if (/\b(opencode[-\s]?go|opencodego)\b/.test(normalized)) return "opencode-go";
+  if (/\b(minimax|m3)\b/.test(normalized)) return "minimax";
+  if (/\b(openai[-\s]?codex|codex|gpt|openai)\b/.test(normalized)) return "openai-codex";
+  return "openai-codex";
+}
+
+function normalizeRouteDirectiveModel(value, provider = "") {
+  const raw = String(value || "").trim();
+  const normalized = raw.toLowerCase().replace(/[_\s]+/g, "-");
+  const compact = normalized.replace(/[^a-z0-9.]+/g, "");
+  const direct = ROUTE_MODEL_OPTIONS.find(option => option.toLowerCase() === raw.toLowerCase());
+  if (direct) return direct;
+  const included = ROUTE_MODEL_OPTIONS.find(option => normalized.includes(option.toLowerCase()));
+  if (included) return included;
+  if (/\bdeepseek\b/.test(normalized) || compact.includes("deepseekv4")) {
+    return normalized.includes("flash")
+      ? "openrouter/deepseek/deepseek-v4-flash"
+      : "openrouter/deepseek/deepseek-v4-pro";
+  }
+  if (compact.includes("gpt55") || compact.includes("5.5")) return "gpt-5.5";
+  if (compact.includes("gpt54mini") || compact.includes("5.4mini")) return "gpt-5.4-mini";
+  if (compact.includes("gpt54") || compact.includes("5.4")) return "gpt-5.4";
+  if (compact.includes("minimaxm3") || compact === "m3") return "MiniMax-M3";
+  if (compact.includes("glm52")) {
+    return String(provider || "").toLowerCase() === "opencode-go"
+      ? "opencode-go/glm-5.2"
+      : "openrouter/z-ai/glm-5.2";
+  }
+  return raw;
+}
+
+function parseRouteDirectiveSegment(segment) {
+  const match = String(segment || "").trim().match(
+    /^(planner|plan|planning|backend|back[-\s]?end|server|api|frontend|front[-\s]?end|ui|client|executor|execute|execution|verifier|verify|verification)\b\s*(?::|=|->|\bis\b|\buses?\b|\buse\b|\bto\b)?\s*(.+)$/i,
+  );
+  if (!match) return null;
+  const role = normalizeRouteDirectiveRole(match[1]);
+  const rawRoute = String(match[2] || "").trim();
+  if (!role || !rawRoute) return null;
+  const provider = normalizeRouteDirectiveProvider(rawRoute);
+  const model = normalizeRouteDirectiveModel(rawRoute, provider);
+  if (!model) return null;
+  return {
+    role,
+    provider,
+    model,
+    effort: detectRouteEffort(rawRoute, "high"),
+  };
+}
+
+function parseRouteDirectiveText(text) {
+  const routeLines = String(text || "")
+    .split(/\n+/)
+    .map(line => line.trim())
+    .filter(line =>
+      /^(?:global\s+route|workspace\s+route|route\s+globally|save\s+route\s+globally|route)\s*:/i.test(line) ||
+      /^(planner|plan|backend|back[-\s]?end|server|api|frontend|front[-\s]?end|ui|client|executor|execute|verifier|verify)\b\s*(?::|=|->|\buses?\b|\buse\b|\bto\b)/i.test(line),
+    );
+  if (!routeLines.length) {
+    return { applyGlobally: false, routeOverrides: [] };
+  }
+  const applyGlobally = routeLines.some(line =>
+    /^(?:global\s+route|workspace\s+route|route\s+globally|save\s+route\s+globally)\s*:/i.test(line),
+  );
+  const routeOverrides = [];
+  const seenRoles = new Set();
+  for (const line of routeLines) {
+    const body = line.replace(
+      /^(?:global\s+route|workspace\s+route|route\s+globally|save\s+route\s+globally|route)\s*:\s*/i,
+      "",
+    );
+    const segments = body
+      .split(/;|\n|,\s*(?=(?:planner|plan|backend|back[-\s]?end|server|api|frontend|front[-\s]?end|ui|client|executor|execute|verifier|verify)\b)/i)
+      .map(segment => segment.trim())
+      .filter(Boolean);
+    for (const segment of segments) {
+      const route = parseRouteDirectiveSegment(segment);
+      if (!route || seenRoles.has(route.role)) continue;
+      seenRoles.add(route.role);
+      routeOverrides.push(route);
+    }
+  }
+  return { applyGlobally, routeOverrides };
+}
+
+function routeRoleForPrompt(text, routeOverrides = []) {
+  const explicit = asList(routeOverrides).find(item =>
+    ["backend", "frontend", "executor"].includes(String(item?.role || "")),
+  );
+  if (explicit?.role) return explicit.role;
+  const normalized = String(text || "").toLowerCase();
+  if (/\b(frontend|front-end|ui|css|react|component|screen|layout)\b/.test(normalized)) return "frontend";
+  if (/\b(backend|back-end|api|server|database|db|endpoint)\b/.test(normalized)) return "backend";
+  return "executor";
 }
 
 function launchTaskTypeFromLabel(label) {
@@ -1705,7 +1971,7 @@ function buildStudioAssistantProposal(item, prompt, selectedModel, selectedEffor
       ]);
     }
     return {
-      reply: `Here's a proposed update for ${item.name}. I tightened the rule set and prepared changes you can apply immediately.`,
+      reply: `Here's a proposed update for ${item.name}. I tightened the workflow and prepared changes you can apply immediately.`,
       changes,
       patch,
     };
@@ -1774,7 +2040,7 @@ function buildStudioAssistantRuntimePrompt(item, prompt, selectedModel, selected
   };
   return [
     "You are refining a Syntelos studio definition for an in-app editor.",
-    `Target kind: ${item.kind === "rule" ? "rule set" : "skill"}.`,
+    `Target kind: ${item.kind === "rule" ? "workflow" : "skill"}.`,
     `Requested model label: ${selectedModel}. Requested effort label: ${selectedEffort}.`,
     "Return JSON only.",
     'Use this exact schema: {"reply":"string","changes":["string"],"patch":{}}',
@@ -2582,12 +2848,38 @@ function hexToRgba(hex, alpha = 1) {
 }
 
 const BACKEND_CALL_SUBSCRIBERS = new Set();
+let localBackendSessionPromise = null;
 
 function subscribeBackendCalls(handler) {
   BACKEND_CALL_SUBSCRIBERS.add(handler);
   return () => {
     BACKEND_CALL_SUBSCRIBERS.delete(handler);
   };
+}
+
+async function requestLocalBackendSession() {
+  if (hasTauriBackend()) {
+    return false;
+  }
+  if (!localBackendSessionPromise) {
+    localBackendSessionPromise = (async () => {
+      const base = webBackendBaseUrl();
+      const response = await fetch(`${base}/api/auth/local-session`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || result?.ok === false) {
+        return false;
+      }
+      return Boolean(result?.data?.authenticated);
+    })().finally(() => {
+      localBackendSessionPromise = null;
+    });
+  }
+  return localBackendSessionPromise;
 }
 
 async function callBackend(command, payload = undefined, options = {}) {
@@ -2599,18 +2891,44 @@ async function callBackend(command, payload = undefined, options = {}) {
     } else {
       const base = webBackendBaseUrl();
       const apiUrl = `${base}/api/backend`;
-      const httpResponse = await fetch(apiUrl, {
+      const requestBody = JSON.stringify({ command, payload: payload ?? null });
+      const makeRequest = () => fetch(apiUrl, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         signal: options.signal,
-        body: JSON.stringify({ command, payload: payload ?? null }),
+        body: requestBody,
       });
+      let httpResponse = await makeRequest();
       const result = await httpResponse.json().catch(() => ({}));
       if (!httpResponse.ok || result?.ok === false) {
-        throw new Error(result?.error || `${command} failed with HTTP ${httpResponse.status}`);
+        if (result?.loginRequired && !options.skipLocalSessionRetry) {
+          const localSessionReady = await requestLocalBackendSession();
+          if (localSessionReady) {
+            httpResponse = await makeRequest();
+            const retryResult = await httpResponse.json().catch(() => ({}));
+            if (!httpResponse.ok || retryResult?.ok === false) {
+              const retryError = new Error(retryResult?.error || `${command} failed with HTTP ${httpResponse.status}`);
+              retryError.loginRequired = Boolean(retryResult?.loginRequired);
+              retryError.status = httpResponse.status;
+              throw retryError;
+            }
+            response = retryResult?.data;
+          } else {
+            const error = new Error(result?.error || `${command} failed with HTTP ${httpResponse.status}`);
+            error.loginRequired = Boolean(result?.loginRequired);
+            error.status = httpResponse.status;
+            throw error;
+          }
+        } else {
+          const error = new Error(result?.error || `${command} failed with HTTP ${httpResponse.status}`);
+          error.loginRequired = Boolean(result?.loginRequired);
+          error.status = httpResponse.status;
+          throw error;
+        }
+      } else {
+        response = result?.data;
       }
-      response = result?.data;
     }
     const event = {
       id: `invoke-${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -4575,6 +4893,13 @@ function executableCommentPayload(activeCommentTarget, commentText, route, runti
     sourceZone: String(activeCommentTarget.zone || activeCommentTarget.kind || "selected-message"),
     selectedText: String(activeCommentTarget.title || ""),
     commentText: String(commentText || ""),
+    targetUrl: String(activeCommentTarget.targetUrl || ""),
+    selector: String(activeCommentTarget.selector || ""),
+    textSnippet: String(activeCommentTarget.textSnippet || ""),
+    rectangle: activeCommentTarget.rectangle || null,
+    screenshotCrop: activeCommentTarget.screenshotCrop || null,
+    annotation: activeCommentTarget.annotation || null,
+    annotations: asList(activeCommentTarget.annotations),
     runtime: String(runtime || ""),
     provider: String(route?.provider || ""),
     model: String(route?.model_id || route?.model || ""),
@@ -4804,9 +5129,13 @@ function ComposerAttachmentStrip({
             <div>
               <strong>{item.name || "Attachment"}</strong>
               <p>
-                {item.mime || "image"}
+                {item.relativePath ? `${item.relativePath} · ` : ""}
+                {item.mime || item.kind || "file"}
                 {` · ${Math.max(1, Math.round((item.size || 0) / 1024))}KB`}
               </p>
+              {item.textPreview ? (
+                <pre className="composer-attachment-text-preview">{item.textPreview}</pre>
+              ) : null}
             </div>
             <ActionButton onClick={() => onRemove(item.id)} type="button">
               Remove
@@ -4844,6 +5173,13 @@ function missionActionAvailable(mission, action) {
       ["queued", "blocked", "verification_failed", "needs_approval"].includes(
         mission.state?.status || "",
       )
+    );
+  }
+  if (action === "repair-verification") {
+    return (
+      ["verification_failed", "blocked", "failed"].includes(mission.state?.status || "") ||
+      asList(mission.state?.verification_failures).length > 0 ||
+      asList(mission.proof?.failed_checks).length > 0
     );
   }
   return true;
@@ -4899,6 +5235,21 @@ function pathLeaf(value) {
   }
   const parts = text.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] || text;
+}
+
+function formatBytes(value) {
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 B";
+  }
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let amount = bytes;
+  let unitIndex = 0;
+  while (amount >= 1024 && unitIndex < units.length - 1) {
+    amount /= 1024;
+    unitIndex += 1;
+  }
+  return `${amount >= 10 || unitIndex === 0 ? Math.round(amount) : amount.toFixed(1)} ${units[unitIndex]}`;
 }
 
 function commandSlug(value) {
@@ -4980,6 +5331,36 @@ function updateRouteOverride(routeOverrides, role, patch) {
         }
       : item,
   );
+}
+
+function mergeRouteOverridesByRole(routeOverrides, routePatches) {
+  const patchByRole = new Map(
+    asList(routePatches)
+      .filter(item => ROUTE_ROLE_OPTIONS.includes(String(item?.role || "")))
+      .map(item => [item.role, item]),
+  );
+  if (!patchByRole.size) {
+    return asList(routeOverrides);
+  }
+  const existing = asList(routeOverrides);
+  const roles = uniq([...ROUTE_ROLE_OPTIONS, ...existing.map(item => item.role).filter(Boolean)]);
+  return roles.map(role => {
+    const current = existing.find(item => item.role === role) || {
+      role,
+      provider: "openai-codex",
+      model: "gpt-5.5",
+      effort: "high",
+    };
+    const patch = patchByRole.get(role);
+    return patch
+      ? {
+          ...current,
+          ...patch,
+          role,
+          effort: normalizeRouteEffort(patch.effort || current.effort, "high"),
+        }
+      : current;
+  });
 }
 
 function normalizeRouteEffort(value, fallback = "default") {
@@ -6083,6 +6464,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   const [workspaceBrowser, setWorkspaceBrowser] = useState(DEFAULT_WORKSPACE_BROWSER_STATE);
   const [workspaceForm, setWorkspaceForm] = useState(DEFAULT_WORKSPACE_FORM);
   const [missionForm, setMissionForm] = useState(DEFAULT_MISSION_FORM);
+  const [hapsAuvSimulatorState, setHapsAuvSimulatorState] = useState(DEFAULT_HAPS_AUV_SIMULATOR_STATE);
   const [workspaceProfileForm, setWorkspaceProfileForm] = useState(
     profileFormFromWorkspace(null, "builder"),
   );
@@ -6122,6 +6504,8 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     initialPreviewMode === "live" ? [] : storedUiState.liveControlEvents || [],
   );
   const [operatorAttachments, setOperatorAttachments] = useState([]);
+  const fileAttachmentInputRef = useRef(null);
+  const folderAttachmentInputRef = useRef(null);
   const [activeCommentTarget, setActiveCommentTarget] = useState(null);
   const [agentRouteRole, setAgentRouteRole] = useState("executor");
   const [agentRuntimeFocus, setAgentRuntimeFocus] = useState("all");
@@ -6430,6 +6814,11 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       if (nextSurface) {
         setSurface(nextSurface);
       }
+      if (nextSurface === "builder" || nextSurface === "builder-review") {
+        setUiMode("builder");
+      } else if (nextSurface === "agent") {
+        setUiMode("agent");
+      }
       if (nextSurface === "agent") {
         setAgentScene(nextAgentScene || "run");
       }
@@ -6442,6 +6831,12 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           nextUrl.searchParams.set("mode", "agent");
           nextUrl.searchParams.set("surface", "agent");
           nextUrl.searchParams.set("agentScene", nextAgentScene || "run");
+        } else if (nextSurface === "builder" || nextSurface === "builder-review") {
+          nextUrl.searchParams.set("mode", "builder");
+          nextUrl.searchParams.set("surface", nextSurface);
+          nextUrl.searchParams.delete("agentScene");
+        } else if (nextSurface) {
+          nextUrl.searchParams.set("surface", nextSurface);
         }
         nextUrl.searchParams.set("missionId", normalizedMissionId);
         nextUrl.searchParams.delete("mission");
@@ -6467,7 +6862,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   }, [surface]);
 
   useEffect(() => {
-    if (surface === "builder") {
+    if (surface === "builder" || surface === "builder-review") {
       if (uiMode !== "builder") {
         setUiMode("builder");
       }
@@ -8744,7 +9139,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   }, [agentBlockedState.defaultDrawer, agentBlockedState.isBlocked, uiMode]);
 
   const runMissionAction = useCallback(
-    async (action, successMessage) => {
+    async (action, successMessage, options = {}) => {
       markAction(`mission:${action}`);
       if (!mission) {
         return;
@@ -8758,7 +9153,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       try {
         await callBackend(
           "apply_control_room_mission_action_command",
-          { payload: { missionId: mission.mission_id, action: backendAction, root: null } },
+          { payload: { missionId: mission.mission_id, action: backendAction, root: null, ...options } },
           { throwOnError: true },
         );
         pushToast(successMessage, "info");
@@ -8771,7 +9166,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   );
 
   const runMissionActionFor = useCallback(
-    async (missionId, action, successMessage) => {
+    async (missionId, action, successMessage, options = {}) => {
       const resolvedMissionId = String(missionId || "").trim();
       markAction(`mission:${resolvedMissionId || "none"}:${action}`);
       if (!resolvedMissionId) {
@@ -8787,7 +9182,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       try {
         await callBackend(
           "apply_control_room_mission_action_command",
-          { payload: { missionId: resolvedMissionId, action: backendAction, root: null } },
+          { payload: { missionId: resolvedMissionId, action: backendAction, root: null, ...options } },
           { throwOnError: true },
         );
         pushToast(successMessage || "Lane action requested.", "info");
@@ -9057,7 +9452,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     async (item, control) => {
       const missionId = item?.missionId || "";
       const role = String(item?.role || item?.label || "").trim().toLowerCase();
-      const normalizedRole = ["planner", "executor", "verifier"].includes(role) ? role : "";
+      const normalizedRole = ROUTE_ROLE_OPTIONS.includes(role) ? role : "";
       if (!missionId || !normalizedRole || previewMode !== "live" || !hasCommandBackend()) {
         return null;
       }
@@ -9477,6 +9872,16 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     });
   }, [markAction]);
 
+  const focusAgentComposer = useCallback(() => {
+    if (typeof window === "undefined" || typeof document === "undefined") {
+      return;
+    }
+    const focus = () => document.querySelector("[data-agent-composer-draft='true']")?.focus?.();
+    window.requestAnimationFrame?.(() => {
+      window.requestAnimationFrame?.(focus);
+    });
+  }, []);
+
   const openMissionDialog = useCallback(() => {
     markAction("open:mission-dialog");
     setMissionForm(current => ({
@@ -9749,25 +10154,22 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     return normalizedPath;
   }, []);
 
-  const loadWorkspaceBrowserDirectory = useCallback(async requestedPath => {
+  const loadWorkspaceBrowserDirectory = useCallback(async (requestedPath, requestedRoot) => {
     setWorkspaceBrowser(current => ({
       ...current,
       loading: true,
       error: "",
     }));
     try {
+      const root = String(requestedRoot || workspaceBrowser.root || "").trim();
       const response = await callBackend(
         "list_workspace_directory_command",
-        requestedPath ? { path: requestedPath } : undefined,
+        requestedPath || root ? { path: requestedPath || "", root } : undefined,
         { throwOnError: true },
       );
       const entries = Array.isArray(response?.entries)
         ? response.entries
-            .map(item => ({
-              name: String(item?.name || ""),
-              path: String(item?.path || ""),
-              isDirectory: Boolean(item?.isDirectory),
-            }))
+            .map(item => normalizeWorkspaceBrowserEntry(item, response?.root || root))
             .filter(item => item.name && item.path)
         : [];
       const roots = Array.isArray(response?.roots)
@@ -9775,37 +10177,55 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
             .map(item => String(item || "").trim())
             .filter(Boolean)
         : [];
+      const rootEntries = Array.isArray(response?.rootEntries)
+        ? response.rootEntries
+            .map(normalizeWorkspaceBrowserRootEntry)
+            .filter(item => item.id && item.path)
+        : roots.map((path, index) => ({
+            id: path,
+            label: index === 0 ? "Local workspace" : "Workspace root",
+            path,
+            available: true,
+          }));
       setWorkspaceBrowser(current => ({
         ...current,
         loading: false,
         error: "",
+        root: String(response?.root || root || rootEntries[0]?.id || ""),
+        rootPath: String(response?.rootPath || rootEntries.find(item => item.id === response?.root)?.path || ""),
         currentPath: String(response?.currentPath || requestedPath || ""),
         parentPath: String(response?.parentPath || ""),
         roots,
+        rootEntries,
         entries,
+        searchResults: [],
+        searching: false,
       }));
       return response;
     } catch (error) {
+      const errorMessage = friendlyWorkspaceBrowserError(error, "Could not list folders.");
       setWorkspaceBrowser(current => ({
         ...current,
         loading: false,
-        error: String(error || "Could not list folders."),
+        error: errorMessage,
       }));
       throw error;
     }
-  }, []);
+  }, [callBackend, workspaceBrowser.root]);
 
   const closeWorkspaceBrowser = useCallback(() => {
     setWorkspaceBrowser(current => ({
       ...current,
       open: false,
       loading: false,
+      searching: false,
+      searchResults: [],
       error: "",
     }));
   }, []);
 
   const openWorkspaceBrowser = useCallback(
-    async requestedPath => {
+    async (requestedPath, requestedRoot) => {
       if (previewMode !== "live" || !hasCommandBackend()) {
         pushToast("Preview mode cannot open folder browsing.", "warn");
         return;
@@ -9813,31 +10233,111 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       setWorkspaceBrowser(current => ({
         ...current,
         open: true,
+        searchQuery: current.searchQuery || "",
+        searchResults: [],
         error: "",
       }));
       try {
-        await loadWorkspaceBrowserDirectory(requestedPath);
+        await loadWorkspaceBrowserDirectory(requestedPath, requestedRoot);
       } catch (error) {
-        pushToast(`Folder browsing failed: ${error}`, "error");
+        const errorMessage = friendlyWorkspaceBrowserError(error, "Folder browsing failed.");
+        if (!/sign in to fluxio/i.test(errorMessage)) {
+          pushToast(errorMessage, "error");
+        }
       }
     },
     [loadWorkspaceBrowserDirectory, previewMode, pushToast],
   );
 
   const handleWorkspaceBrowserNavigate = useCallback(
-    async targetPath => {
+    async (targetPath, targetRoot) => {
       const normalizedPath = String(targetPath || "").trim();
       if (!normalizedPath || workspaceBrowser.loading) {
         return;
       }
       try {
-        await loadWorkspaceBrowserDirectory(normalizedPath);
+        await loadWorkspaceBrowserDirectory(normalizedPath, targetRoot || workspaceBrowser.root);
       } catch {
         return;
       }
     },
-    [loadWorkspaceBrowserDirectory, workspaceBrowser.loading],
+    [loadWorkspaceBrowserDirectory, workspaceBrowser.loading, workspaceBrowser.root],
   );
+
+  const handleWorkspaceBrowserSearch = useCallback(async () => {
+    const query = String(workspaceBrowser.searchQuery || "").trim();
+    if (!query) {
+      setWorkspaceBrowser(current => ({
+        ...current,
+        searchResults: [],
+        searching: false,
+        error: "",
+      }));
+      return;
+    }
+    if (previewMode !== "live" || !hasCommandBackend()) {
+      pushToast("Preview mode cannot search folders.", "warn");
+      return;
+    }
+    setWorkspaceBrowser(current => ({
+      ...current,
+      searching: true,
+      error: "",
+    }));
+    try {
+      const response = await callBackend(
+        "search_workspace_directories_command",
+        {
+          query,
+          path: workspaceBrowser.currentPath || "",
+          root: workspaceBrowser.root || "",
+          limit: 80,
+          maxDepth: 5,
+        },
+        { throwOnError: true },
+      );
+      const searchResults = Array.isArray(response?.entries)
+        ? response.entries
+            .map(item => normalizeWorkspaceBrowserEntry(item, response?.root || workspaceBrowser.root))
+            .filter(item => item.name && item.path && item.isDirectory)
+        : [];
+      const roots = Array.isArray(response?.roots)
+        ? response.roots
+            .map(item => String(item || "").trim())
+            .filter(Boolean)
+        : [];
+      const rootEntries = Array.isArray(response?.rootEntries)
+        ? response.rootEntries
+            .map(normalizeWorkspaceBrowserRootEntry)
+            .filter(item => item.id && item.path)
+        : [];
+      setWorkspaceBrowser(current => ({
+        ...current,
+        searching: false,
+        error: "",
+        roots: roots.length ? roots : current.roots,
+        rootEntries: rootEntries.length ? rootEntries : current.rootEntries,
+        searchResults,
+      }));
+    } catch (error) {
+      const errorMessage = friendlyWorkspaceBrowserError(error, "Could not search folders.");
+      setWorkspaceBrowser(current => ({
+        ...current,
+        searching: false,
+        error: errorMessage,
+      }));
+      if (!/sign in to fluxio/i.test(errorMessage)) {
+        pushToast(errorMessage, "error");
+      }
+    }
+  }, [
+    callBackend,
+    previewMode,
+    pushToast,
+    workspaceBrowser.currentPath,
+    workspaceBrowser.root,
+    workspaceBrowser.searchQuery,
+  ]);
 
   const handleWorkspaceBrowserUseCurrent = useCallback(() => {
     if (!workspaceBrowser.currentPath) {
@@ -9999,20 +10499,31 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           workspaceProfileForm,
           data.providerSecretPresence || {},
         );
+        const routeDirective = parseRouteDirectiveText(missionForm.objective);
+        const routeDirectiveOverrides = saveableRouteOverrides(routeDirective.routeOverrides);
+        const routeProfile = routeDirective.applyGlobally && routeDirectiveOverrides.length
+          ? {
+              ...nextProfile,
+              routeOverrides: mergeRouteOverridesByRole(nextProfile.routeOverrides, routeDirectiveOverrides),
+            }
+          : nextProfile;
         const baselineRouteOverrides = missionTargetsSelectedWorkspace
-          ? saveableRouteOverrides(nextProfile.routeOverrides)
+          ? saveableRouteOverrides(routeProfile.routeOverrides)
           : [];
         const selectedRouteModel = String(missionForm.model || "").trim();
-        const missionRouteOverrides = selectedRouteModel
+        const selectedModelRouteOverrides = selectedRouteModel
           ? buildMissionRouteOverrides(
               missionForm.modelProvider || "openai-codex",
               selectedRouteModel,
               missionForm.modelEffort,
             )
           : baselineRouteOverrides;
+        const missionRouteOverrides = routeDirectiveOverrides.length
+          ? saveableRouteOverrides(mergeRouteOverridesByRole(selectedModelRouteOverrides, routeDirectiveOverrides))
+          : selectedModelRouteOverrides;
         let workspacePolicySaved = true;
         if (workspace && missionTargetsSelectedWorkspace) {
-          workspacePolicySaved = await saveWorkspacePolicy(nextProfile, {
+          workspacePolicySaved = await saveWorkspacePolicy(routeProfile, {
             retryAttempts: 3,
           });
           if (!workspacePolicySaved) {
@@ -10129,25 +10640,49 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       }
       return;
     }
-    const targetWorkspace = quickstartForm.workspaceId
+    let targetWorkspace = quickstartForm.workspaceId
       ? workspaces.find(item => item?.workspace_id === quickstartForm.workspaceId) || null
       : workspace || workspaces.find(item => !workspaceUsesNasStorage(item)) || null;
+    let launchWorkspaceId =
+      quickstartForm.workspaceId ||
+      targetWorkspace?.workspace_id ||
+      null;
     const storageBlockReason = missionLaunchStorageBlockReason(liveSystemAuditDigest, targetWorkspace);
     if (storageBlockReason) {
-      pushToast(storageBlockReason, "error");
-      return;
+      const localFallbackWorkspace = workspaces.find(item => !workspaceUsesNasStorage(item)) || null;
+      if (!localFallbackWorkspace) {
+        pushToast(storageBlockReason, "error");
+        return;
+      }
+      targetWorkspace = localFallbackWorkspace;
+      launchWorkspaceId = localFallbackWorkspace.workspace_id;
+      setSelectedWorkspaceId(localFallbackWorkspace.workspace_id);
+      pushToast("NAS workspace is blocked by storage pressure, so this mission will launch on the local workspace.", "warn");
     }
     try {
+      const routeDirective = parseRouteDirectiveText(objective);
+      const routeDirectiveOverrides = saveableRouteOverrides(routeDirective.routeOverrides);
+      let quickstartRouteOverrides = [];
+      if (routeDirectiveOverrides.length) {
+        quickstartRouteOverrides = routeDirectiveOverrides;
+        if (routeDirective.applyGlobally && workspace && targetWorkspace?.workspace_id === workspace.workspace_id) {
+          const nextProfile = authModesForRouteProfile(
+            {
+              ...workspaceProfileForm,
+              routeOverrides: mergeRouteOverridesByRole(workspaceProfileForm.routeOverrides, routeDirectiveOverrides),
+            },
+            data.providerSecretPresence || {},
+          );
+          await saveWorkspacePolicy(nextProfile, { retryAttempts: 3 });
+        }
+      }
       const quickstartResult = await callBackendWithRetry(
         "quickstart_control_room_mission_command",
         {
           payload: {
             root: null,
             objective,
-            workspaceId:
-              quickstartForm.workspaceId ||
-              targetWorkspace?.workspace_id ||
-              null,
+            workspaceId: launchWorkspaceId,
             runtime: "auto",
             mode: quickstartForm.mode || "Autopilot",
             turnMode: agentTurnMode,
@@ -10156,6 +10691,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
               .split("\n")
               .map(line => line.trim())
               .filter(Boolean),
+            routeOverrides: quickstartRouteOverrides,
           },
         },
         { attempts: 3 },
@@ -10189,15 +10725,18 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     }
   }, [
     agentTurnMode,
+    data.providerSecretPresence,
     liveSystemAuditDigest,
     markAction,
     missionForm,
     previewMode,
     pushToast,
     refreshAll,
+    saveWorkspacePolicy,
     selectLiveMission,
     showMissionDialog,
     workspace,
+    workspaceProfileForm,
     workspaces,
   ]);
 
@@ -10220,6 +10759,342 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       pushToast(`${template.label || "Starter mission"} loaded into the launcher.`, "info");
     },
     [markAction, pushToast, selectedWorkspaceId, workspace?.user_profile, workspace?.workspace_id],
+  );
+
+  const handleMissionTemplateLaunch = useCallback(
+    async template => {
+      markAction(`mission-template-launch:${template?.id || "starter"}`);
+      const workspaceId =
+        missionForm.workspaceId ||
+        selectedWorkspaceId ||
+        workspace?.workspace_id ||
+        workspaces[0]?.workspace_id ||
+        "";
+      const templateForm = {
+        ...DEFAULT_MISSION_FORM,
+        ...missionForm,
+        workspaceId,
+        runtime: template?.runtime || missionForm.runtime || "hermes",
+        modelProvider: template?.modelProvider || missionForm.modelProvider || "openai-codex",
+        model: template?.model || missionForm.model || "gpt-5.5",
+        modelEffort: template?.modelEffort || missionForm.modelEffort || "high",
+        budgetHours: template?.budgetHours || missionForm.budgetHours || 8,
+        mode: missionForm.mode || "Autopilot",
+        profile: missionForm.profile || workspace?.user_profile || "builder",
+        runUntil: template?.runUntil || missionForm.runUntil,
+        selectedSkill: template?.selectedSkill || missionForm.selectedSkill,
+        messageChannel: template?.messageChannel || missionForm.messageChannel,
+        objective: template?.objective || missionForm.objective || "",
+        successChecks: template?.successChecks || missionForm.successChecks || "",
+      };
+      setMissionForm(templateForm);
+
+      if (!templateForm.workspaceId || !String(templateForm.objective || "").trim()) {
+        pushToast("Choose a workspace and mission template first.", "warn");
+        setShowMissionDialog(true);
+        return;
+      }
+      if (previewMode !== "live" || !hasCommandBackend()) {
+        pushToast("Preview mode cannot launch missions.", "warn");
+        setShowMissionDialog(true);
+        return;
+      }
+
+      const targetWorkspace = workspaces.find(item => item?.workspace_id === templateForm.workspaceId) || null;
+      const storageBlockReason = missionLaunchStorageBlockReason(liveSystemAuditDigest, targetWorkspace);
+      if (storageBlockReason) {
+        pushToast(storageBlockReason, "error");
+        setShowMissionDialog(true);
+        return;
+      }
+
+      try {
+        const relativeStopMinutes = Math.max(
+          0,
+          Number.parseInt(String(templateForm.relativeStopMinutes || "").trim(), 10) || 0,
+        );
+        const missionTargetsSelectedWorkspace =
+          Boolean(workspace?.workspace_id) &&
+          workspace.workspace_id === templateForm.workspaceId;
+        const nextProfile = authModesForRouteProfile(
+          workspaceProfileForm,
+          data.providerSecretPresence || {},
+        );
+        const templateRouteOverrides = buildMissionRouteOverrides(
+          templateForm.modelProvider || "openai-codex",
+          templateForm.model || "gpt-5.5",
+          templateForm.modelEffort,
+        );
+        let workspacePolicySaved = true;
+        if (workspace && missionTargetsSelectedWorkspace) {
+          workspacePolicySaved = await saveWorkspacePolicy(nextProfile, {
+            retryAttempts: 3,
+          });
+          if (!workspacePolicySaved) {
+            pushToast(
+              "Workspace policy save failed; mission launch will continue using the in-memory route overrides.",
+              "warn",
+            );
+          }
+        }
+        const launchResult = await callBackendWithRetry(
+          "start_control_room_mission_command",
+          {
+            payload: {
+              root: null,
+              workspaceId: templateForm.workspaceId,
+              runtime: templateForm.runtime,
+              objective: String(templateForm.objective || "").trim(),
+              successChecks: String(templateForm.successChecks || "")
+                .split("\n")
+                .map(line => line.trim())
+                .filter(Boolean),
+              mode: templateForm.mode,
+              budgetHours: Number(templateForm.budgetHours || 12),
+              relativeStopMinutes: relativeStopMinutes > 0 ? relativeStopMinutes : undefined,
+              runUntil: templateForm.runUntil,
+              routeOverrides: templateRouteOverrides,
+              selectedSkill: templateForm.selectedSkill,
+              messageChannel: templateForm.messageChannel,
+              missionProvenance: {
+                originRuntime: templateForm.runtime,
+                originProvider: templateForm.modelProvider,
+                originModel: templateForm.model,
+                producer: "mission_template",
+                templateId: template?.id || "",
+                transportProvider: templateForm.messageChannel,
+                selectedSkill: templateForm.selectedSkill,
+              },
+              profile: templateForm.profile,
+              escalationDestination: telegramChatId.trim() || null,
+              codeExecution: codeExecutionEnabled,
+              codeExecutionMemory: codeExecutionMemory,
+              codeExecutionRequired: false,
+            },
+          },
+          { attempts: 3 },
+        );
+        pushToast(
+          workspacePolicySaved
+            ? `${template?.label || "Starter mission"} launched.`
+            : `${template?.label || "Starter mission"} launched with route overrides while workspace-policy save is pending.`,
+          "info",
+        );
+        const launchedMissionId = String(
+          launchResult?.mission_id ||
+            launchResult?.missionId ||
+            launchResult?.mission?.mission_id ||
+            launchResult?.mission?.missionId ||
+            "",
+        ).trim();
+        setUiMode("agent");
+        setActiveChatSessionId("");
+        if (launchedMissionId) {
+          selectLiveMission(launchedMissionId, {
+            nextSurface: "agent",
+            nextAgentScene: "run",
+            openBuilderDetail: false,
+            actionLabel: "mission-template-launch",
+          });
+        } else {
+          setSurface("agent");
+          setAgentScene("run");
+        }
+        setShowMissionDialog(false);
+        setMissionForm(DEFAULT_MISSION_FORM);
+        await refreshAll("mission-template-launch");
+      } catch (error) {
+        pushToast(`Template mission launch failed: ${error}`, "error");
+      }
+    },
+    [
+      codeExecutionEnabled,
+      codeExecutionMemory,
+      data.providerSecretPresence,
+      liveSystemAuditDigest,
+      markAction,
+      missionForm,
+      previewMode,
+      pushToast,
+      refreshAll,
+      saveWorkspacePolicy,
+      selectLiveMission,
+      selectedWorkspaceId,
+      telegramChatId,
+      workspace,
+      workspaceProfileForm,
+      workspaces,
+    ],
+  );
+
+  const hapsAuvSimulator = useMemo(
+    () => hapsAuvSimulatorModel(hapsAuvSimulatorState),
+    [hapsAuvSimulatorState],
+  );
+  const updateHapsAuvSimulator = useCallback((key, value) => {
+    setHapsAuvSimulatorState(current => ({
+      ...current,
+      [key]: Number(value),
+    }));
+  }, []);
+  const handleHapsAuvSimulatorKeyDown = useCallback(
+    (key, event) => {
+      const input = event.currentTarget;
+      const min = Number(input.min || 0);
+      const max = Number(input.max || 100);
+      const step = Number(input.step || 1) || 1;
+      const value = Number(input.value || 0);
+      let nextValue = null;
+
+      if (event.key === "ArrowRight" || event.key === "ArrowUp") {
+        nextValue = value + step;
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
+        nextValue = value - step;
+      } else if (event.key === "PageUp") {
+        nextValue = value + step * 5;
+      } else if (event.key === "PageDown") {
+        nextValue = value - step * 5;
+      } else if (event.key === "Home") {
+        nextValue = min;
+      } else if (event.key === "End") {
+        nextValue = max;
+      }
+
+      if (nextValue === null) {
+        return;
+      }
+      event.preventDefault();
+      updateHapsAuvSimulator(key, Math.min(max, Math.max(min, nextValue)));
+    },
+    [updateHapsAuvSimulator],
+  );
+  const resetHapsAuvSimulator = useCallback(() => {
+    setHapsAuvSimulatorState(DEFAULT_HAPS_AUV_SIMULATOR_STATE);
+  }, []);
+  const renderMissionStarterTemplate = useCallback(
+    template => {
+      if (template.id !== "haps-auv-simulator-upgrade") {
+        return (
+          <button
+            className={providerToneSlug(template.modelProvider)}
+            data-mission-template-id={template.id}
+            key={template.id}
+            onClick={() => handleMissionTemplateApply(template)}
+            type="button"
+          >
+            <strong>{template.label}</strong>
+            <small>{template.route} &middot; {titleizeToken(template.runtime)}</small>
+            <p>{template.objective}</p>
+          </button>
+        );
+      }
+      return (
+        <article
+          className={`mission-template-simulator ${providerToneSlug(template.modelProvider)}`.trim()}
+          data-haps-auv-simulator="true"
+          data-mission-template-id={template.id}
+          data-mission-template-provider={template.modelProvider || "unknown"}
+          key={template.id}
+        >
+          <div className="mission-template-simulator-head">
+            <div>
+              <strong>{template.label}</strong>
+              <small>{template.route} &middot; {titleizeToken(template.runtime)}</small>
+            </div>
+            <button
+              aria-label={`Launch ${template.label}`}
+              data-mission-template-action="launch"
+              onClick={() => handleMissionTemplateLaunch(template)}
+              type="button"
+            >
+              Launch
+            </button>
+          </div>
+          <p>{template.objective}</p>
+          <div className="haps-auv-simulator-controls">
+            <label>
+              <span>HAPS altitude</span>
+              <input
+                aria-label="HAPS altitude kilometers"
+                max="24"
+                min="12"
+                onChange={event => updateHapsAuvSimulator("altitudeKm", event.target.value)}
+                onInput={event => updateHapsAuvSimulator("altitudeKm", event.target.value)}
+                onKeyDown={event => handleHapsAuvSimulatorKeyDown("altitudeKm", event)}
+                type="range"
+                value={hapsAuvSimulator.altitudeKm}
+              />
+              <em>{hapsAuvSimulator.altitudeKm} km</em>
+            </label>
+            <label>
+              <span>AUV depth</span>
+              <input
+                aria-label="AUV depth meters"
+                max="260"
+                min="20"
+                onChange={event => updateHapsAuvSimulator("auvDepthM", event.target.value)}
+                onInput={event => updateHapsAuvSimulator("auvDepthM", event.target.value)}
+                onKeyDown={event => handleHapsAuvSimulatorKeyDown("auvDepthM", event)}
+                step="10"
+                type="range"
+                value={hapsAuvSimulator.auvDepthM}
+              />
+              <em>{hapsAuvSimulator.auvDepthM} m</em>
+            </label>
+            <label>
+              <span>Link quality</span>
+              <input
+                aria-label="Simulator link quality"
+                max="100"
+                min="20"
+                onChange={event => updateHapsAuvSimulator("linkQuality", event.target.value)}
+                onInput={event => updateHapsAuvSimulator("linkQuality", event.target.value)}
+                onKeyDown={event => handleHapsAuvSimulatorKeyDown("linkQuality", event)}
+                type="range"
+                value={hapsAuvSimulator.linkQuality}
+              />
+              <em>{hapsAuvSimulator.linkQuality}%</em>
+            </label>
+            <label>
+              <span>Sea state</span>
+              <input
+                aria-label="Simulator sea state"
+                max="7"
+                min="0"
+                onChange={event => updateHapsAuvSimulator("seaState", event.target.value)}
+                onInput={event => updateHapsAuvSimulator("seaState", event.target.value)}
+                onKeyDown={event => handleHapsAuvSimulatorKeyDown("seaState", event)}
+                type="range"
+                value={hapsAuvSimulator.seaState}
+              />
+              <em>{hapsAuvSimulator.seaState}</em>
+            </label>
+          </div>
+          <div className="haps-auv-simulator-readout" data-haps-auv-simulator-readout="true">
+            <span>{hapsAuvSimulator.status}</span>
+            <strong>{hapsAuvSimulator.latencyMs} ms relay &middot; {hapsAuvSimulator.acousticMargin}% acoustic margin</strong>
+            <p>{hapsAuvSimulator.recommendation}</p>
+            <small>{hapsAuvSimulator.enduranceHours} h endurance estimate</small>
+          </div>
+          <button
+            className="haps-auv-simulator-reset"
+            data-haps-auv-simulator-reset="true"
+            onClick={resetHapsAuvSimulator}
+            type="button"
+          >
+            Reset scenario
+          </button>
+        </article>
+      );
+    },
+    [
+      handleHapsAuvSimulatorKeyDown,
+      handleMissionTemplateApply,
+      handleMissionTemplateLaunch,
+      hapsAuvSimulator,
+      resetHapsAuvSimulator,
+      updateHapsAuvSimulator,
+    ],
   );
 
   const handleRouteTrustSampleLaunch = useCallback(
@@ -10518,6 +11393,80 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   const removeOperatorAttachment = useCallback(attachmentId => {
     setOperatorAttachments(current => current.filter(item => item.id !== attachmentId));
   }, []);
+
+  const handleComposerFileSelection = useCallback(
+    async (event, mode = "file") => {
+      const files = Array.from(event.target?.files || []);
+      if (event.target) {
+        event.target.value = "";
+      }
+      if (!files.length) {
+        return;
+      }
+      const slotsLeft = Math.max(0, MAX_INLINE_ATTACHMENTS - operatorAttachments.length);
+      if (slotsLeft <= 0) {
+        pushToast(`Only ${MAX_INLINE_ATTACHMENTS} inline attachments are allowed.`, "warn");
+        return;
+      }
+      const selectedFiles = files.slice(0, slotsLeft);
+      const nextAttachments = [];
+      for (const [index, file] of selectedFiles.entries()) {
+        if (file.size > MAX_ATTACHMENT_BYTES) {
+          pushToast(
+            `Attachment ${file.name || index + 1} exceeds ${Math.round(
+              MAX_ATTACHMENT_BYTES / (1024 * 1024),
+            )}MB.`,
+            "warn",
+          );
+          continue;
+        }
+        const relativePath = String(file.webkitRelativePath || file.name || "").trim();
+        const attachment = {
+          id: `attachment-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          name: file.name || relativePath || `${mode}-attachment-${index + 1}`,
+          relativePath,
+          mime: file.type || "application/octet-stream",
+          kind: mode === "folder" ? "folder-file" : "file",
+          size: file.size,
+          previewUrl: "",
+          textPreview: "",
+          createdAt: new Date().toISOString(),
+        };
+        if (file.type.startsWith("image/")) {
+          attachment.previewUrl = await new Promise(resolve => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+            reader.onerror = () => resolve("");
+            reader.readAsDataURL(file);
+          });
+        } else if (
+          file.size <= 64 * 1024 &&
+          (
+            file.type.startsWith("text/") ||
+            /\.(?:c|conf|css|csv|env|html|ini|js|jsx|json|jsonl|log|md|mjs|py|rs|sh|toml|ts|tsx|txt|xml|yaml|yml)$/i.test(file.name)
+          )
+        ) {
+          try {
+            attachment.textPreview = (await file.text()).slice(0, 4000);
+          } catch {
+            attachment.textPreview = "";
+          }
+        }
+        nextAttachments.push(attachment);
+      }
+      if (!nextAttachments.length) {
+        return;
+      }
+      setOperatorAttachments(current => [...nextAttachments, ...current].slice(0, MAX_INLINE_ATTACHMENTS));
+      pushToast(
+        mode === "folder"
+          ? "Folder files attached to the active composer where this browser supports directory upload."
+          : "Files attached to the active composer.",
+        "info",
+      );
+    },
+    [operatorAttachments.length, pushToast],
+  );
 
   const handleComposerPaste = useCallback(
     event => {
@@ -10871,7 +11820,39 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
 
     markAction("composer:send-mission-chat");
     const missionSessionId = missionChatSessionIdFor(mission.mission_id);
-    const missionChatRouteRole = "executor";
+    const routeDirective = parseRouteDirectiveText(followUp);
+    const routeDirectiveOverrides = saveableRouteOverrides(routeDirective.routeOverrides);
+    if (routeDirectiveOverrides.length) {
+      if (routeDirective.applyGlobally && workspace) {
+        const nextProfile = authModesForRouteProfile(
+          {
+            ...workspaceProfileForm,
+            routeOverrides: mergeRouteOverridesByRole(workspaceProfileForm.routeOverrides, routeDirectiveOverrides),
+          },
+          data.providerSecretPresence || {},
+        );
+        await saveWorkspacePolicy(nextProfile, { retryAttempts: 3 });
+      }
+      for (const routeOverride of routeDirectiveOverrides) {
+        // eslint-disable-next-line no-await-in-loop
+        await callBackendWithRetry(
+          "apply_control_room_mission_route_command",
+          {
+            payload: {
+              root: null,
+              missionId: mission.mission_id,
+              role: routeOverride.role,
+              provider: routeOverride.provider,
+              model: routeOverride.model,
+              effort: routeOverride.effort || "high",
+              reason: "Operator route directive in mission chat.",
+            },
+          },
+          { attempts: 2 },
+        );
+      }
+    }
+    const missionChatRouteRole = routeRoleForPrompt(followUp, routeDirectiveOverrides);
     const requestedRoute =
       requestedAgentRouteOverride?.role === missionChatRouteRole
         ? requestedAgentRouteOverride
@@ -10887,7 +11868,8 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       (missionActiveRoute?.role === missionChatRouteRole ? missionActiveRoute : {}) ||
       {};
     const routeCandidate =
-      String(requestedRoute.model || requestedRoute.provider || "").trim()
+      routeDirectiveOverrides.find(item => item.role === missionChatRouteRole) ||
+      (String(requestedRoute.model || requestedRoute.provider || "").trim()
         ? requestedRoute
         : String(missionRoute.model || "").trim()
         ? missionRoute
@@ -10898,7 +11880,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
               provider: missionRoute.provider || selectedRoute.provider || "openai",
               model: missionRoute.model || selectedRoute.model || "",
               effort: missionRoute.effort || selectedRoute.effort || "medium",
-            };
+            });
     const route = preferredCodexHighRoute({
       role: missionChatRouteRole,
       provider: routeCandidate.provider || "openai",
@@ -10967,7 +11949,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       codeExecutionEnabled && ["openai", "openai-codex"].includes(String(route.provider || "").toLowerCase())
         ? `If useful, ground code work with tool execution using about ${codeExecutionMemory} memory.`
         : "",
-      activeRuleSet?.name ? `Active rule set: ${activeRuleSet.name}.` : "",
+      activeRuleSet?.name ? `Active workflow: ${activeRuleSet.name}.` : "",
       activeRuleSet?.description ? `Rule intent: ${activeRuleSet.description}` : "",
       asList(activeRuleSet?.requiresApproval).length
         ? `Approval-sensitive actions: ${asList(activeRuleSet.requiresApproval).slice(0, 4).join(", ")}.`
@@ -11126,8 +12108,10 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   }, [
     activeCommentTarget,
     appendChatSessionTurn,
+    callBackendWithRetry,
     codeExecutionEnabled,
     codeExecutionMemory,
+    data.providerSecretPresence,
     agentRouteRole,
     agentRuntimeFocus,
     chatSessionTranscripts,
@@ -11147,6 +12131,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     refreshAll,
     referenceStudio,
     requestedAgentRouteOverride,
+    saveWorkspacePolicy,
     selectedWorkspaceId,
     setChatRequestsInFlight,
     updateChatSessionTurn,
@@ -13162,8 +14147,8 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     const systemContextLines = [
       workspace?.name ? `Workspace: ${workspace.name}.` : "",
       workspacePath ? `Workspace path: ${workspacePath}.` : "",
-      activeRuleSet?.name ? `Active rule set: ${activeRuleSet.name}.` : "",
-      activeRuleSet?.description ? `Rule set intent: ${activeRuleSet.description}` : "",
+      activeRuleSet?.name ? `Active workflow: ${activeRuleSet.name}.` : "",
+      activeRuleSet?.description ? `Workflow intent: ${activeRuleSet.description}` : "",
       asList(activeRuleSet?.requiresApproval).length
         ? `Approval-sensitive actions: ${asList(activeRuleSet.requiresApproval).slice(0, 4).join(", ")}.`
         : "",
@@ -14909,6 +15894,21 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         const completed = status === "completed";
         const running = status === "running" || item.planner_loop_status === "running" || item.plannerLoopStatus === "running" || delegatedCount > 0;
         const liveProgressValue = clampPercent(item?.liveProgress?.value);
+        const executionScope = asRecord(item.executionScope || item.execution_scope || item?.state?.execution_scope);
+        const delegatedRuntime = asRecord(item.delegatedRuntime || item.delegated_runtime || item?.state?.delegatedRuntime);
+        const delegatedSessions = asList(
+          item.delegated_runtime_sessions ||
+            item.delegatedRuntimeSessions ||
+            item?.state?.delegated_runtime_sessions,
+        );
+        const latestDelegatedSession = asRecord(delegatedSessions[delegatedSessions.length - 1]);
+        const latestRuntimeEvents = asList(
+          delegatedRuntime.latestEvents ||
+            delegatedRuntime.latest_events ||
+            latestDelegatedSession.latestEvents ||
+            latestDelegatedSession.latest_events,
+        ).slice(-3);
+        const latestRuntimeEvent = asRecord(latestRuntimeEvents[latestRuntimeEvents.length - 1]);
         const successRate = completed ? 100 : verificationCount > 0 ? 0 : null;
         const turningPoint = verificationCount
           ? `${verificationCount} blocker${verificationCount === 1 ? "" : "s"}`
@@ -14965,6 +15965,40 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           contextRoots: item.contextRoots || {},
           providerCapabilities: item.providerCapabilities || item.provider_capabilities || {},
           providerTruth: item.providerTruth || item.provider_truth || {},
+          executionScope,
+          delegatedRuntime,
+          latestRuntimeEvents,
+          executionRoot:
+            executionScope.executionRoot ||
+            executionScope.execution_root ||
+            delegatedRuntime.executionRoot ||
+            delegatedRuntime.execution_root ||
+            latestDelegatedSession.execution_root ||
+            "",
+          worktreePath:
+            executionScope.worktreePath ||
+            executionScope.worktree_path ||
+            delegatedRuntime.worktreePath ||
+            delegatedRuntime.worktree_path ||
+            "",
+          machineLabel:
+            executionScope.hostLocality ||
+            executionScope.host_locality ||
+            delegatedRuntime.hostLocality ||
+            delegatedRuntime.host_locality ||
+            "host unknown",
+          delegateId: delegatedRuntime.delegatedId || delegatedRuntime.delegated_id || latestDelegatedSession.delegated_id || "",
+          delegateStatus: delegatedRuntime.status || latestDelegatedSession.status || "",
+          delegateDetail: delegatedRuntime.detail || latestDelegatedSession.detail || "",
+          delegatePid: delegatedRuntime.pid || latestDelegatedSession.pid || 0,
+          delegateSupervisorPid: delegatedRuntime.supervisorPid || delegatedRuntime.supervisor_pid || latestDelegatedSession.supervisor_pid || 0,
+          lastRuntimeEvent:
+            item.last_runtime_event ||
+            delegatedRuntime.lastEvent ||
+            delegatedRuntime.last_event ||
+            latestRuntimeEvent.message ||
+            latestRuntimeEvent.detail ||
+            "",
           runtimeId: item.runtime_id || item.runtimeId || "",
           harnessId: item.harness_id || item.harnessId || "",
           artifactStatus: item.plannedScopeArtifacts?.status || "",
@@ -15393,7 +16427,12 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       const normalizedSurface = nextSurface === "home" ? "agent" : nextSurface;
       markAction(`reference:surface:${normalizedSurface}`);
       setSurface(normalizedSurface);
-      if (normalizedSurface !== "builder") {
+      if (normalizedSurface === "builder" || normalizedSurface === "builder-review") {
+        setUiMode("builder");
+      } else {
+        setUiMode("agent");
+      }
+      if (normalizedSurface !== "builder" && normalizedSurface !== "builder-review") {
         setBuilderDetailOpen(false);
       }
       if (normalizedSurface === "agent") {
@@ -15403,7 +16442,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         }
         return;
       }
-      if (normalizedSurface === "builder") {
+      if (normalizedSurface === "builder" || normalizedSurface === "builder-review") {
         setActiveDrawer(null);
         return;
       }
@@ -15468,9 +16507,14 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     setSurface("settings");
   }, [markAction, mission, surface]);
 
-  const handleReferenceAttach = useCallback(() => {
+  const handleReferenceAttach = useCallback((mode = "file") => {
     markAction("reference:attach");
-    pushToast("Paste or drag attachments into the composer.", "info");
+    const targetInput = mode === "folder" ? folderAttachmentInputRef.current : fileAttachmentInputRef.current;
+    if (targetInput?.click) {
+      targetInput.click();
+      return;
+    }
+    pushToast("File picker is not available in this browser; paste or drag attachments into the composer.", "warn");
   }, [markAction, pushToast]);
 
   const handleReferenceProjectSelect = useCallback(
@@ -15612,6 +16656,42 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         return;
       }
 
+      if (normalizedAction === "launch:mission") {
+        const requestedWorkspaceId = String(
+          payload?.workspaceId ||
+            payload?.workspace_id ||
+            payload?.targetWorkspaceId ||
+            selectedWorkspaceId ||
+            workspace?.workspace_id ||
+            "",
+        ).trim();
+        const requestedFolder = String(payload?.folderPath || payload?.folderLabel || "").trim();
+        if (requestedWorkspaceId) {
+          setSelectedWorkspaceId(requestedWorkspaceId);
+        }
+        setSurface("agent");
+        setAgentScene("run");
+        setBuilderDetailOpen(false);
+        setActiveDrawer(null);
+        setMissionForm(current => ({
+          ...current,
+          workspaceId: requestedWorkspaceId || current.workspaceId,
+          runtime: workspace?.default_runtime || current.runtime,
+          profile: workspace?.user_profile || profileId || current.profile,
+          objective:
+            payload?.objective ||
+            (!mission && operatorDraft.trim() && !current.objective.trim()
+              ? operatorDraft.trim()
+              : current.objective),
+          successChecks:
+            requestedFolder && !current.successChecks.trim()
+              ? `Use folder context: ${requestedFolder}`
+              : current.successChecks,
+        }));
+        setShowMissionDialog(true);
+        return;
+      }
+
       if (normalizedAction === "flow:add-project" || normalizedAction === "builder:new-project") {
         const openInBuilder = normalizedAction === "builder:new-project";
         if (openInBuilder) {
@@ -15738,6 +16818,43 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         setActiveDrawer("runtime");
         setShowThinkingTrace(true);
         pushToast("Live details opened with route, trace, receipts, and proof.", "info");
+        return;
+      }
+
+      if (normalizedAction === "composer:plus:subagent") {
+        setSurface("agent");
+        setAgentScene("run");
+        setActiveDrawer("runtime");
+        setShowThinkingTrace(true);
+        pushToast(
+          "No sub-agent runtime is launched until the backend reports lane support; inspect live runtime lanes first.",
+          "warn",
+        );
+        return;
+      }
+
+      if (normalizedAction === "composer:plus:start-from-files") {
+        const fileNames = operatorAttachments.map(item => item.relativePath || item.name).filter(Boolean);
+        const objective = fileNames.length
+          ? `Start a mission from attached files: ${fileNames.join(", ")}`
+          : "Start a mission from attached files once files are selected.";
+        setMissionForm(current => ({
+          ...current,
+          objective: current.objective || objective,
+          successChecks: current.successChecks || "Attached files are summarized and used as real mission context.\nRuntime output and proof artifacts are recorded.",
+        }));
+        setSurface("agent");
+        setAgentScene("run");
+        setShowMissionDialog(true);
+        pushToast(fileNames.length ? "Mission launcher seeded from attached files." : "Attach files first, then launch from this dialog.", "info");
+        return;
+      }
+
+      if (normalizedAction === "composer:plus:recent-context") {
+        setSurface("agent");
+        setAgentScene("run");
+        setActiveDrawer("context");
+        pushToast("Recent mission and conversation context opened.", "info");
         return;
       }
 
@@ -15896,6 +17013,36 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         setActiveDrawer("proof");
         setSurface("agent");
         setAgentScene("run");
+        return;
+      }
+
+      if (normalizedAction === "mission:repair-verification") {
+        const repairMissionId = String(
+          payload?.missionId ||
+          mission?.mission_id ||
+          selectedMissionRow?.mission_id ||
+          selectedMissionRow?.id ||
+          selectedMissionId ||
+          "",
+        ).trim();
+        if (!repairMissionId) {
+          pushToast("No mission is selected for proof repair.", "warn");
+          return;
+        }
+        if (repairMissionId === mission?.mission_id) {
+          await runMissionAction(
+            "repair-verification",
+            "Verification repair mission launched.",
+            { launchAsync: true },
+          );
+        } else {
+          await runMissionActionFor(
+            repairMissionId,
+            "repair-verification",
+            "Verification repair mission launched.",
+            { launchAsync: true },
+          );
+        }
         return;
       }
 
@@ -16315,13 +17462,13 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         setReferenceStudio(current => {
           const base = asList(current.ruleSets)[0] || buildDefaultReferenceStudio(workspaceProfileForm.routeOverrides).ruleSets[0];
           const nextId = `rule-${Date.now()}`;
-          const nextName = `Custom Rule Set ${asList(current.ruleSets).length + 1}`;
+          const nextName = `Custom Workflow ${asList(current.ruleSets).length + 1}`;
           const nextRule = {
             ...base,
             id: nextId,
             status: "Draft",
             name: nextName,
-            summary: "New workspace rule set draft.",
+            summary: "New workspace workflow draft.",
             description: "",
             assistant: {
               ...(base.assistant || {}),
@@ -16337,7 +17484,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
             ruleSets: [nextRule, ...asList(current.ruleSets)],
           };
         });
-        pushToast("Created a new draft rule set.", "info");
+        pushToast("Created a new draft workflow.", "info");
         return;
       }
 
@@ -16505,10 +17652,38 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       }
 
       if (normalizedAction === "browser:browse-folder") {
-        setSurface("browser");
+        setSurface("agent");
+        setAgentScene("run");
         setBuilderDetailOpen(false);
         setActiveDrawer(null);
-        await openWorkspaceBrowser(workspaceForm.path);
+        await openWorkspaceBrowser(payload?.folderPath || payload?.path || workspaceForm.path);
+        return;
+      }
+
+      if (normalizedAction === "workspace:select-folder") {
+        const workspaceId = String(payload?.workspaceId || "").trim();
+        const folderPath = String(payload?.folderPath || payload?.path || "").trim();
+        const folderLabel = String(payload?.folderLabel || payload?.label || pathLeaf(folderPath) || "folder").trim();
+        if (workspaceId) {
+          setSelectedWorkspaceId(workspaceId);
+          setMissionForm(current => ({
+            ...current,
+            workspaceId,
+          }));
+        }
+        if (folderPath) {
+          setWorkspaceForm(current => ({
+            ...current,
+            path: folderPath,
+            name: current.name || folderLabel || pathLeaf(folderPath),
+            localProjectPath: current.localProjectPath || folderPath,
+            nasProjectPath: current.nasProjectPath || defaultNasProjectPath(folderPath),
+          }));
+        }
+        setSurface("agent");
+        setAgentScene("run");
+        setActiveDrawer(null);
+        pushToast(`Mission folder set to ${folderLabel}.`, "info");
         return;
       }
 
@@ -16580,8 +17755,14 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       if (normalizedAction === "browser:send-annotation-to-agent") {
         const targetUrl = String(payload?.targetUrl || "Browser target").trim();
         const selector = String(payload?.selector || "browser selected region").trim();
+        const textSnippet = String(payload?.textSnippet || payload?.comment || "").trim();
+        const annotationNote = String(payload?.comment || payload?.note || "").trim();
         const rectangle = payload?.rectangle && typeof payload.rectangle === "object" ? payload.rectangle : {};
         const viewport = payload?.viewport && typeof payload.viewport === "object" ? payload.viewport : {};
+        const screenshotCrop = payload?.screenshotCrop && typeof payload.screenshotCrop === "object"
+          ? payload.screenshotCrop
+          : null;
+        const annotations = asList(payload?.annotations).filter(item => item && typeof item === "object");
         const latestProbeEvent = payload?.latestProbeEvent && typeof payload.latestProbeEvent === "object"
           ? payload.latestProbeEvent
           : {};
@@ -16605,16 +17786,33 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           zone: "browser-preview",
           selector,
           targetUrl,
+          textSnippet,
           rectangle,
           viewport,
+          screenshotCrop,
           latestProbeEvent,
+          annotations,
+          annotation: {
+            note: annotationNote,
+            selector,
+            targetUrl,
+            textSnippet,
+            rectangle,
+            viewport,
+            screenshotCrop,
+            annotations,
+          },
         });
         setOperatorDraft([
           "Act on this selected browser UI region:",
           `Target: ${targetUrl}`,
           `Selector: ${selector}`,
+          textSnippet ? `Text: ${textSnippet}` : "",
+          annotationNote ? `Comment: ${annotationNote}` : "",
+          annotations.length ? `Pinned comments: ${annotations.length}` : "",
           regionLine ? `Region: ${regionLine}` : "",
           viewportLine ? `Viewport: ${viewportLine}` : "",
+          screenshotCrop ? `Crop: ${screenshotCrop.width || 0} x ${screenshotCrop.height || 0}` : "",
           probeLine ? `Latest interaction: ${probeLine}` : "",
           "",
           "Requested change:",
@@ -16687,33 +17885,89 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
 
       if (normalizedAction === "launch:mission") {
         const sourceSurface = String(payload?.sourceSurface || surface || "").toLowerCase();
-        const launchedFromAgent = sourceSurface === "agent";
+        const launchedFromAgent = sourceSurface === "agent" || sourceSurface === "sidebar";
+        const newMissionFromSidebar = sourceSurface === "sidebar";
+        const explicitWorkspaceId = String(payload?.workspaceId || "").trim();
+        const explicitFolderPath = String(payload?.folderPath || payload?.path || "").trim();
+        const explicitFolderLabel = String(payload?.folderLabel || payload?.label || pathLeaf(explicitFolderPath) || "").trim();
         const launchRow =
           builderSchedulingQueue.find(item => item.safeToLaunch !== false) ||
           builderSchedulingQueue[0] ||
           null;
-        if (launchRow?.workspaceId) {
+        if (explicitWorkspaceId) {
+          setSelectedWorkspaceId(explicitWorkspaceId);
+        } else if (launchRow?.workspaceId && !launchedFromAgent) {
           setSelectedWorkspaceId(launchRow.workspaceId);
         }
-        const candidateObjective =
-          missionForm.objective.trim() ||
-          launchRow?.targetMissionTitle ||
-          launchRow?.latestMissionTitle ||
-          launchRow?.recommendedAction ||
-          operatorDraft.trim() ||
-          selectedMissionRow?.objective ||
-          selectedMissionRow?.title ||
-          mission?.objective ||
-          mission?.title ||
-          "";
+        if (explicitFolderPath) {
+          setWorkspaceForm(current => ({
+            ...current,
+            path: explicitFolderPath,
+            name: current.name || explicitFolderLabel || pathLeaf(explicitFolderPath),
+            localProjectPath: current.localProjectPath || explicitFolderPath,
+            nasProjectPath: current.nasProjectPath || defaultNasProjectPath(explicitFolderPath),
+          }));
+        }
+        const explicitTargetMissionId = String(
+          payload?.targetMissionId ||
+          payload?.missionId ||
+          "",
+        ).trim();
+        const requestedTargetMissionId = String(
+          explicitTargetMissionId ||
+          launchRow?.targetMissionId ||
+          launchRow?.missionId ||
+          "",
+        ).trim();
+        const queueLaunchRequested =
+          !launchedFromAgent && (Boolean(explicitTargetMissionId) || sourceSurface === "builder");
+        if (queueLaunchRequested && requestedTargetMissionId && launchRow?.safeToLaunch !== false) {
+          await runMissionActionFor(
+            requestedTargetMissionId,
+            "resume",
+            "Top queued mission launch requested.",
+          );
+          return;
+        }
+        if (queueLaunchRequested && launchRow && launchRow.safeToLaunch === false) {
+          setSurface("builder");
+          setBuilderDetailOpen(false);
+          setActiveDrawer("queue");
+          pushToast("Top queued mission is still held by the scheduler.", "warn");
+          return;
+        }
+        const inlineObjective = missionForm.objective.trim() || operatorDraft.trim();
+        const candidateObjective = launchedFromAgent
+          ? inlineObjective
+          : missionForm.objective.trim() ||
+            launchRow?.targetMissionTitle ||
+            launchRow?.latestMissionTitle ||
+            launchRow?.recommendedAction ||
+            operatorDraft.trim() ||
+            selectedMissionRow?.objective ||
+            selectedMissionRow?.title ||
+            mission?.objective ||
+            mission?.title ||
+            "";
         const objective = String(
           launchedFromAgent && String(candidateObjective || "").includes("from Builder")
             ? ""
             : candidateObjective,
         ).trim();
+        const localLaunchWorkspace = workspaces.find(item => !workspaceUsesNasStorage(item)) || null;
+        const selectedFormWorkspace = missionForm.workspaceId
+          ? workspaces.find(item => item?.workspace_id === missionForm.workspaceId) || null
+          : null;
+        const preferredInlineWorkspaceId =
+          explicitWorkspaceId ||
+          (selectedFormWorkspace && !workspaceUsesNasStorage(selectedFormWorkspace)
+            ? missionForm.workspaceId
+            : localLaunchWorkspace?.workspace_id || workspace?.workspace_id || missionForm.workspaceId || "");
         const nextMissionForm = {
           ...missionForm,
-          workspaceId: launchRow?.workspaceId || workspace?.workspace_id || missionForm.workspaceId || "",
+          workspaceId: launchedFromAgent
+            ? preferredInlineWorkspaceId
+            : launchRow?.workspaceId || workspace?.workspace_id || missionForm.workspaceId || "",
           runtime: workspace?.default_runtime || missionForm.runtime || "hermes",
           profile: workspace?.user_profile || profileId || missionForm.profile,
           objective,
@@ -16725,17 +17979,19 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         }
         setBuilderDetailOpen(false);
         if (launchedFromAgent) {
+          if (newMissionFromSidebar) {
+            setSelectedMissionId(null);
+            setActiveChatSessionId("");
+          }
           if (!objective) {
-            pushToast("Write a mission objective first, then launch from Agent.", "warn");
+            pushToast("New mission is ready. Write the goal in Agent Live, then press send to launch locally.", "info");
             setActiveDrawer(null);
-            if (typeof window !== "undefined" && typeof document !== "undefined") {
-              window.requestAnimationFrame?.(() => {
-                document.querySelector("[data-agent-composer-draft='true']")?.focus?.();
-              });
-            }
+            setShowMissionDialog(false);
+            focusAgentComposer();
             return;
           }
           setActiveDrawer(null);
+          setShowMissionDialog(false);
           void handleMissionQuickstart(objective, nextMissionForm);
           return;
         }
@@ -16803,7 +18059,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           collectionTab: "rule",
           selectedRuleId: ruleSetId || current.selectedRuleId || current.activeRuleSetId,
         }));
-        setOperatorDraft(current => current || "Rule set edit request:\n");
+        setOperatorDraft(current => current || "Workflow edit request:\n");
         return;
       }
 
@@ -16827,15 +18083,15 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
               {
                 ...sourceRule,
                 id: nextId,
-                name: `${sourceRule.name || "Rule Set"} Copy`,
+                name: `${sourceRule.name || "Workflow"} Copy`,
                 status: "Draft",
-                summary: sourceRule.summary || "Duplicated rule set draft.",
+                summary: sourceRule.summary || "Duplicated workflow draft.",
               },
               ...asList(current.ruleSets),
             ],
           };
         });
-        pushToast("Rule set duplicated as a draft.", "info");
+        pushToast("Workflow duplicated as a draft.", "info");
         return;
       }
 
@@ -16851,7 +18107,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
             activeRuleSetId: nextRuleId,
           };
         });
-        pushToast("Rule set applied to the current run view.", "info");
+        pushToast("Workflow applied to the current run view.", "info");
         return;
       }
 
@@ -16865,6 +18121,37 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         setSurface("builder");
         setBuilderDetailOpen(true);
         setActiveDrawer("proof");
+        return;
+      }
+
+      if (normalizedAction === "browser-deps:repair") {
+        setSurface("builder");
+        setBuilderDetailOpen(false);
+        setActiveDrawer("builder");
+        if (previewMode !== "live" || !hasCommandBackend()) {
+          const command = String(payload?.command || "python -m grant_agent.cli browser-deps-preflight --repair").trim();
+          setOperatorDraft(current => current || `Repair browser proof dependencies:\n${command}\n`);
+          pushToast("Browser dependency repair command was added to the Agent draft because no live backend command surface is available.", "warn");
+          return;
+        }
+        try {
+          const result = await callBackend(
+            "repair_browser_dependencies_command",
+            {
+              payload: {
+                root: null,
+                dryRun: Boolean(payload?.dryRun),
+                timeoutSeconds: Number(payload?.timeoutSeconds || 900),
+              },
+            },
+            { throwOnError: true },
+          );
+          const status = String(result?.status || result?.after?.status || "recorded");
+          pushToast(`Browser dependency repair ${status}.`, status === "passed" ? "success" : "info");
+          await refreshAll("browser-deps-repair");
+        } catch (error) {
+          pushToast(`Browser dependency repair failed: ${error}`, "warn");
+        }
         return;
       }
 
@@ -17227,6 +18514,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       handleAgentIdleChat,
       handleAgentIdleSubmit,
       handleAgentIdlePrimaryAction,
+      focusAgentComposer,
       focusAgentRouteControl,
       handleMissionQuickstart,
       handleReferenceMissionSelect,
@@ -17234,6 +18522,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       builderSchedulingQueue,
       markAction,
       mission,
+      missionForm,
       operatorDraft,
       prefillAgentInstruction,
       previewMode,
@@ -17244,6 +18533,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       referenceFeedbackItems,
       referenceTimelineMoments,
       runMissionAction,
+      runMissionActionFor,
       runWorkspaceActionSpec,
       selectLiveMission,
       selectedMissionId,
@@ -17387,7 +18677,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         await saveWorkspacePolicy(nextProfile);
       }
       if (announce) {
-        pushToast(`${ruleSet.name} is now the active rule set.`, "info");
+        pushToast(`${ruleSet.name} is now the active workflow.`, "info");
       }
     },
     [pushToast, saveWorkspacePolicy, workspaceProfileForm],
@@ -18173,7 +19463,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       findStudioItem(referenceStudio, "rule", referenceStudio.activeRuleSetId) ||
       findStudioItem(referenceStudio, "rule", referenceStudio.selectedRuleId);
     if (!activeRule) {
-      pushToast("Select a rule set first.", "warn");
+      pushToast("Select a workflow first.", "warn");
       return;
     }
     await applyRuleSetToWorkspaceProfile(activeRule);
@@ -21245,6 +22535,14 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           conversationStorageLabel={conversationStorageLabel}
           agentTurnModeLabel={agentTurnModeLabel}
           currentProjectLabel={currentProjectLabel}
+          workspaceTargetLabel={pathLeaf(workspace?.root_path || workspaceForm.path) || currentProjectLabel || "Choose folder"}
+          workspaceTargetPath={workspace?.root_path || workspaceForm.path || ""}
+          selectedWorkspaceId={selectedWorkspaceId || workspace?.workspace_id || ""}
+          workspaceFolders={workspaces.map(item => ({
+            workspaceId: item.workspace_id,
+            label: pathLeaf(item.root_path || item.path) || item.name || item.workspace_id,
+            path: item.root_path || item.path || "",
+          }))}
           draft={operatorDraft}
           activeCommentTarget={activeCommentTarget}
           favoriteFlows={referenceFavoriteFlows}
@@ -21271,8 +22569,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           onOpenBuilderDetail={missionId =>
             handleReferenceMissionSelect({
               missionId,
-              nextSurface: "agent",
-              nextAgentScene: "run",
+              nextSurface: "builder-review",
               openBuilderDetail: false,
             })
           }
@@ -21559,7 +22856,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           </Field>
           {!hasTauriBackend() ? (
             <p className="project-dialog-note">
-              Web mode: browse server folders or paste a project path manually.
+              Web mode: search trusted folders on this computer or the NAS backend, or paste a path manually.
             </p>
           ) : null}
           {previewMode !== "live" ? (
@@ -21597,7 +22894,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           {previewMode === "live" && hasCommandBackend() ? (
             <div className="inline-actions">
               <ActionButton onClick={() => void handleReferencePickWorkspaceFolder()} type="button">
-                {hasTauriBackend() ? "Browse for folder" : "Browse server folders"}
+                {hasTauriBackend() ? "Choose local folder" : "Browse available folders"}
               </ActionButton>
             </div>
           ) : null}
@@ -21609,7 +22906,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           <>
             <ActionButton
               disabled={!workspaceBrowser.parentPath || workspaceBrowser.loading}
-              onClick={() => void handleWorkspaceBrowserNavigate(workspaceBrowser.parentPath)}
+              onClick={() => void handleWorkspaceBrowserNavigate(workspaceBrowser.parentPath, workspaceBrowser.root)}
               type="button"
             >
               <ArrowUp aria-hidden="true" size={15} strokeWidth={2} />
@@ -21631,8 +22928,8 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         closeTitle="Close folder browser"
         onClose={closeWorkspaceBrowser}
         open={workspaceBrowser.open}
-        summary="Browse directories available to the web backend and choose a project folder."
-        title="Browse server folders"
+        summary="Browse or search folders available on this computer or the NAS backend and choose a project folder."
+        title="Choose project folder"
       >
         <div className="dialog-form workspace-browser-dialog" data-workspace-browser-dialog="true">
           <div className="workspace-browser-path-shell">
@@ -21654,28 +22951,87 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
             </Field>
             <ActionButton
               disabled={!workspaceBrowser.currentPath || workspaceBrowser.loading}
-              onClick={() => void handleWorkspaceBrowserNavigate(workspaceBrowser.currentPath)}
+              onClick={() => void handleWorkspaceBrowserNavigate(workspaceBrowser.currentPath, workspaceBrowser.root)}
               type="button"
             >
               Open path
             </ActionButton>
           </div>
-          {workspaceBrowser.roots.length ? (
+          <div className="workspace-browser-search-shell" data-workspace-browser-search="true">
+            <Field label="Search folders">
+              <input
+                data-workspace-browser-search-input="true"
+                onChange={event =>
+                  setWorkspaceBrowser(current => ({
+                    ...current,
+                    searchQuery: event.target.value,
+                  }))
+                }
+                onKeyDown={event => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void handleWorkspaceBrowserSearch();
+                  }
+                }}
+                placeholder="Search within the current root"
+                spellCheck="false"
+                value={workspaceBrowser.searchQuery}
+              />
+            </Field>
+            <span data-workspace-browser-search-action="true">
+              <ActionButton
+                disabled={!workspaceBrowser.searchQuery.trim() || workspaceBrowser.loading || workspaceBrowser.searching}
+                onClick={() => void handleWorkspaceBrowserSearch()}
+                type="button"
+              >
+                <Search aria-hidden="true" size={15} strokeWidth={2} />
+                <span>{workspaceBrowser.searching ? "Searching" : "Search"}</span>
+              </ActionButton>
+            </span>
+          </div>
+          {workspaceBrowser.searchResults.length ? (
+            <div className="workspace-browser-search-results" data-workspace-browser-search-results="true" role="list">
+              {workspaceBrowser.searchResults.map(item => (
+                <button
+                  className="workspace-browser-search-result"
+                  data-workspace-browser-search-result="true"
+                  key={`${item.root}-${item.path}`}
+                  onClick={() => void handleWorkspaceBrowserNavigate(item.path, item.root || workspaceBrowser.root)}
+                  type="button"
+                >
+                  <span>
+                    <FolderOpen aria-hidden="true" size={16} strokeWidth={1.9} />
+                    <strong>{item.name}</strong>
+                  </span>
+                  <small>{item.relativePath || item.path}</small>
+                </button>
+              ))}
+            </div>
+          ) : workspaceBrowser.searchQuery && !workspaceBrowser.searching ? (
+            <p className="workspace-browser-empty" data-workspace-browser-search-results="true">
+              No matching folders in this search scope.
+            </p>
+          ) : null}
+          {workspaceBrowser.rootEntries.length ? (
             <div className="workspace-browser-roots" aria-label="Available root folders" data-workspace-browser-roots="true">
-              {workspaceBrowser.roots.map((rootPath, rootIndex) => {
+              {workspaceBrowser.rootEntries.map((rootEntry, rootIndex) => {
                 const RootIcon = rootIndex === 0 ? Home : rootIndex === 1 ? Star : Folder;
+                const rootPath = rootEntry.path;
+                const rootActive = workspaceBrowser.root === rootEntry.id;
 
                 return (
                   <button
-                    className="workspace-browser-root-button"
+                    className={`workspace-browser-root-button ${rootActive ? "active" : ""}`.trim()}
                     data-workspace-browser-root-action="true"
-                    disabled={workspaceBrowser.loading}
-                    key={rootPath}
-                    onClick={() => void handleWorkspaceBrowserNavigate(rootPath)}
+                    data-workspace-browser-root-id={rootEntry.id}
+                    disabled={workspaceBrowser.loading || !rootEntry.available}
+                    key={`${rootEntry.id}-${rootPath}`}
+                    onClick={() => void handleWorkspaceBrowserNavigate(rootPath, rootEntry.id)}
                     type="button"
                   >
                     <RootIcon aria-hidden="true" size={15} strokeWidth={1.9} />
-                    <span>{rootPath}</span>
+                    <span>{rootEntry.label}</span>
+                    <small>{rootEntry.available ? rootPath : "Not mounted"}</small>
                   </button>
                 );
               })}
@@ -21700,7 +23056,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                     data-workspace-browser-entry="true"
                     disabled={!item.isDirectory || workspaceBrowser.loading}
                     key={item.path}
-                    onClick={() => void handleWorkspaceBrowserNavigate(item.path)}
+                    onClick={() => void handleWorkspaceBrowserNavigate(item.path, item.root || workspaceBrowser.root)}
                     type="button"
                   >
                     <span className="workspace-browser-entry-name">
@@ -21714,7 +23070,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                       {item.name}
                     </span>
                     <span className="workspace-browser-entry-kind">
-                      {item.isDirectory ? "Folder" : "File"}
+                      {item.isDirectory ? "Folder" : `${formatBytes(item.size)} file`}
                     </span>
                   </button>
                 );
@@ -21981,18 +23337,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
             </div>
             <div className="mission-starter-templates" data-mission-starter-templates="true">
               <span>Skill starters</span>
-              {MISSION_STARTER_TEMPLATES.map(template => (
-                <button
-                  data-mission-template-id={template.id}
-                  key={template.id}
-                  onClick={() => handleMissionTemplateApply(template)}
-                  type="button"
-                >
-                  <strong>{template.label}</strong>
-                  <small>{template.route} · {titleizeToken(template.runtime)}</small>
-                  <p>{template.objective}</p>
-                </button>
-              ))}
+              {MISSION_STARTER_TEMPLATES.map(renderMissionStarterTemplate)}
             </div>
             {launchMissionBlockedByStorage ? (
               <div className="mission-launch-blocked-note" data-launch-storage-block-note="true">
@@ -22344,6 +23689,22 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           webPushState={webPushState}
         />
       ) : null}
+      <input
+        ref={fileAttachmentInputRef}
+        type="file"
+        className="agent-file-input-hidden"
+        data-agent-file-attachment-input="file"
+        onChange={event => void handleComposerFileSelection(event, "file")}
+        multiple
+      />
+      <input
+        ref={folderAttachmentInputRef}
+        type="file"
+        className="agent-file-input-hidden"
+        data-agent-file-attachment-input="folder"
+        onChange={event => void handleComposerFileSelection(event, "folder")}
+        webkitdirectory=""
+      />
       <ToastHost items={toasts} />
     </>
   );
@@ -23333,16 +24694,42 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                         return;
                       }
                       selectLiveMission(builderPrimaryConversation.missionId, {
-                        nextSurface: "agent",
-                        nextAgentScene: "run",
+                        nextSurface: "builder-review",
                         actionLabel: "builder-queue-first",
                       });
                     }}
                     type="button"
                   >
-                    Open live Agent
+                    Open review
                   </button>
-                  <button className="action-btn" onClick={openMissionDialog} type="button">
+                  <button
+                    className="action-btn"
+                    onClick={() => {
+                      const targetMissionId = String(
+                        builderTopQueueItem?.targetMissionId ||
+                        builderTopQueueItem?.missionId ||
+                        "",
+                      ).trim();
+                      if (builderTopQueueItem?.workspaceId) {
+                        setSelectedWorkspaceId(builderTopQueueItem.workspaceId);
+                      }
+                      if (builderTopQueueItem?.safeToLaunch && targetMissionId) {
+                        void runMissionActionFor(
+                          targetMissionId,
+                          "resume",
+                          "Top queued mission launch requested.",
+                        );
+                        return;
+                      }
+                      if (builderTopQueueItem && !builderTopQueueItem.safeToLaunch) {
+                        setActiveDrawer("queue");
+                        pushToast("Top queued mission is still held by the scheduler.", "warn");
+                        return;
+                      }
+                      openMissionDialog();
+                    }}
+                    type="button"
+                  >
                     Launch next mission
                   </button>
                 </div>
@@ -23439,14 +24826,13 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                         <ActionButton
                           onClick={() => {
                             selectLiveMission(builderPrimaryConversation.missionId, {
-                              nextSurface: "agent",
-                              nextAgentScene: "run",
+                              nextSurface: "builder-review",
                               actionLabel: "builder-primary",
                             });
                           }}
                           variant="primary"
                         >
-                          Open in Agent
+                          Open review
                         </ActionButton>
                       ) : null}
                       <ActionButton onClick={() => setActiveDrawer("builder")} variant="primary">
@@ -23634,8 +25020,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                             key={item.missionId}
                             onClick={() => {
                               selectLiveMission(item.missionId, {
-                                nextSurface: "agent",
-                                nextAgentScene: "run",
+                                nextSurface: "builder-review",
                                 actionLabel: "builder-secondary",
                               });
                             }}
@@ -23673,7 +25058,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                             </div>
                             <div className="builder-conversation-foot">
                               <span>Next: {item.next}</span>
-                              <span>{item.updatedAt ? timestampLabel(item.updatedAt) : item.selected ? "Selected" : "Open in Agent"}</span>
+                              <span>{item.updatedAt ? timestampLabel(item.updatedAt) : item.selected ? "Selected" : "Open review"}</span>
                             </div>
                           </button>
                         ))}
@@ -24362,10 +25747,10 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                               ) : null}
                               {liveReviewStudio.plannerProof?.nextIdea ? <p>Next idea: {liveReviewStudio.plannerProof.nextIdea}</p> : null}
                               {Array.isArray(liveReviewStudio.plannerProof?.decisionInfluence) && liveReviewStudio.plannerProof.decisionInfluence.length > 0 ? (
-                                <div className="builder-live-proof-impact-grid" aria-label="Skill/ruleset impact">
+                                <div className="builder-live-proof-impact-grid" aria-label="Skill/workflow impact">
                                   {liveReviewStudio.plannerProof.decisionInfluence.map(item => (
                                     <article className="builder-live-proof-impact-card" key={item.id || item.appliedTo}>
-                                      <span>Skill/ruleset impact</span>
+                                      <span>Skill/workflow impact</span>
                                       <strong>{item.source}</strong>
                                       <p>Applied to: {item.appliedTo}</p>
                                       <small>Evidence: {item.evidence}</small>
@@ -24797,8 +26182,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                               key={`next-${item.missionId}`}
                               onClick={() => {
                                 selectLiveMission(item.missionId, {
-                                  nextSurface: "agent",
-                                  nextAgentScene: "run",
+                                  nextSurface: "builder-review",
                                   actionLabel: "builder-next-up",
                                 });
                               }}
@@ -24815,7 +26199,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                               {item.detail ? <p className="builder-digest-detail">{item.detail}</p> : null}
                               <div className="builder-digest-meta">
                                 <span>{item.statusLabel}</span>
-                                <span>{item.selected ? "Current thread" : "Open in Agent"}</span>
+                                <span>{item.selected ? "Current thread" : "Open review"}</span>
                               </div>
                             </button>
                           ))}
@@ -25851,8 +27235,21 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                   <div className="agent-run-topbar-actions">
                     <ActionButton
                       data-agent-proof-repair-action={selectedMissionProofOverride ? "true" : "false"}
-                      disabled={!missionActionAvailable(mission, "resume")}
-                      onClick={() => void runMissionAction("resume", "Mission resume requested.")}
+                      disabled={
+                        !missionActionAvailable(
+                          mission,
+                          selectedMissionProofOverride ? "repair-verification" : "resume",
+                        )
+                      }
+                      onClick={() =>
+                        void runMissionAction(
+                          selectedMissionProofOverride ? "repair-verification" : "resume",
+                          selectedMissionProofOverride
+                            ? "Verification repair mission launched."
+                            : "Mission resume requested.",
+                          selectedMissionProofOverride ? { launchAsync: true } : {},
+                        )
+                      }
                       type="button"
                       variant="primary"
                     >
@@ -26565,7 +27962,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           </Field>
           {!hasTauriBackend() ? (
             <p className="project-dialog-note">
-              Web mode: browse server folders or paste a project path manually.
+              Web mode: search trusted folders on this computer or the NAS backend, or paste a path manually.
             </p>
           ) : null}
           {previewMode !== "live" ? (
@@ -26603,7 +28000,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           {previewMode === "live" && hasCommandBackend() ? (
             <div className="inline-actions">
               <ActionButton onClick={() => void handleReferencePickWorkspaceFolder()} type="button">
-                {hasTauriBackend() ? "Browse for folder" : "Browse server folders"}
+                {hasTauriBackend() ? "Choose local folder" : "Browse available folders"}
               </ActionButton>
             </div>
           ) : null}
@@ -26764,18 +28161,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
             </div>
             <div className="mission-starter-templates" data-mission-starter-templates="true">
               <span>Skill starters</span>
-              {MISSION_STARTER_TEMPLATES.map(template => (
-                <button
-                  data-mission-template-id={template.id}
-                  key={template.id}
-                  onClick={() => handleMissionTemplateApply(template)}
-                  type="button"
-                >
-                  <strong>{template.label}</strong>
-                  <small>{template.route} · {titleizeToken(template.runtime)}</small>
-                  <p>{template.objective}</p>
-                </button>
-              ))}
+              {MISSION_STARTER_TEMPLATES.map(renderMissionStarterTemplate)}
             </div>
             {launchMissionBlockedByStorage ? (
               <div className="mission-launch-blocked-note" data-launch-storage-block-note="true">

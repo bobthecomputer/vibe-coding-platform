@@ -1,0 +1,60 @@
+{
+  "contract": "fluxio.live_data_contract.v1",
+  "checkedAt": "2026-07-08T09:16:37.493044+00:00",
+  "root": "C:\\Users\\paul\\Projects\\vibe-coding-platform",
+  "passed": true,
+  "checks": [
+    {
+      "checkId": "live_mode_does_not_boot_from_cached_snapshot",
+      "passed": true,
+      "detail": "Live mode reads the authenticated backend summary path and does not rehydrate cached mission fixtures.",
+      "missing": []
+    },
+    {
+      "checkId": "fixtures_are_dev_preview_only",
+      "passed": true,
+      "detail": "Fixture rows are only available outside live backend mode.",
+      "missing": []
+    },
+    {
+      "checkId": "fast_bootstrap_summary_is_backend_supported",
+      "passed": true,
+      "detail": "The frontend supports a fast bootstrap summary before the enriched live snapshot arrives.",
+      "missing": []
+    },
+    {
+      "checkId": "reference_shell_hides_fixture_rows_in_live_mode",
+      "passed": true,
+      "detail": "Builder shows an explicit live-data waiting state instead of fixture rows when NAS evidence is missing.",
+      "missing": []
+    },
+    {
+      "checkId": "built_dist_contains_live_only_copy",
+      "passed": true,
+      "detail": "The built Vite assets contain the same live-only copy used by the source UI.",
+      "missing": [],
+      "distFileCount": 8,
+      "sampleDistFiles": [
+        "web\\dist\\index.html",
+        "web\\dist\\assets\\FluxioReferenceShell-C3fL2OXh.js",
+        "web\\dist\\assets\\ImagePlayground-CvcDpqZ7.js",
+        "web\\dist\\assets\\index-B4GGKtZ9.js",
+        "web\\dist\\assets\\index-oBTOq8x-.css",
+        "web\\dist\\assets\\vendor-icons-BSIU-yLZ.js",
+        "web\\dist\\assets\\vendor-react-gcHzaSmV.js",
+        "web\\dist\\assets\\vendor-tauri-BQZ5yVA6.js"
+      ]
+    }
+  ],
+  "summary": {
+    "summaryMode": "bootstrap",
+    "bootstrap": true,
+    "liveOnlyCheckIds": [
+      "live_mode_does_not_boot_from_cached_snapshot",
+      "fixtures_are_dev_preview_only",
+      "fast_bootstrap_summary_is_backend_supported",
+      "reference_shell_hides_fixture_rows_in_live_mode",
+      "built_dist_contains_live_only_copy"
+    ]
+  }
+}

@@ -1868,6 +1868,156 @@
   cursor: not-allowed;
 }
 
+.fluxos-builder-live-board {
+  display: grid;
+  gap: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  background: rgba(8, 10, 12, 0.72);
+  padding: 10px;
+}
+
+.fluxos-builder-live-board-head {
+  display: grid;
+  grid-template-columns: minmax(0, 0.42fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: end;
+}
+
+.fluxos-builder-live-board-head > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.fluxos-builder-live-board-head span,
+.fluxos-builder-live-board-meta em {
+  color: var(--fluxos-muted);
+  font-size: 10px;
+  font-weight: 780;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.fluxos-builder-live-board-head strong {
+  color: var(--fluxos-text);
+  font-size: 18px;
+  line-height: 1.1;
+}
+
+.fluxos-builder-live-board-head p {
+  margin: 0;
+  color: var(--fluxos-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.fluxos-builder-live-board-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 8px;
+}
+
+.fluxos-builder-live-board-grid > button,
+.fluxos-builder-live-board-grid > article {
+  display: grid;
+  min-width: 0;
+  min-height: 190px;
+  gap: 7px;
+  align-content: start;
+  border: 1px solid rgba(255, 255, 255, 0.095);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--fluxos-text);
+  padding: 10px;
+  text-align: left;
+}
+
+.fluxos-builder-live-board-grid > button:hover {
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.fluxos-builder-live-board-grid > button.tone-good {
+  border-left: 3px solid rgba(74, 222, 128, 0.62);
+}
+
+.fluxos-builder-live-board-grid > button.tone-warn {
+  border-left: 3px solid rgba(245, 158, 11, 0.66);
+}
+
+.fluxos-builder-live-board-grid > button.tone-bad {
+  border-left: 3px solid rgba(248, 113, 113, 0.7);
+}
+
+.fluxos-builder-live-board-grid span {
+  color: var(--fluxos-muted);
+  font-size: 10px;
+  font-weight: 780;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.fluxos-builder-live-board-grid strong {
+  color: var(--fluxos-text);
+  font-size: 14px;
+  line-height: 1.18;
+  overflow-wrap: anywhere;
+}
+
+.fluxos-builder-live-board-grid p,
+.fluxos-builder-live-board-grid small,
+.fluxos-builder-live-board-next {
+  margin: 0;
+  color: var(--fluxos-muted);
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.fluxos-builder-live-board-grid small {
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.fluxos-builder-live-board-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.fluxos-builder-live-board-meta em {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.035);
+  padding: 3px 6px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.fluxos-builder-live-board-notification {
+  color: rgba(255, 255, 255, 0.82) !important;
+}
+
+.fluxos-builder-live-board-grid button > i {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.fluxos-builder-live-board-grid button > i::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--progress, 0%);
+  border-radius: inherit;
+  background: linear-gradient(90deg, rgba(74, 222, 128, 0.9), rgba(91, 140, 255, 0.82));
+}
+
 .fluxos-queue-first-copy {
   display: grid;
   gap: 6px;
@@ -6643,8 +6793,6 @@ button.fluxos-context-root:hover {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 .fluxos-settings-route-summary article,
@@ -6669,7 +6817,6 @@ button.fluxos-context-root:hover {
 
 .fluxos-settings-list article,
 .fluxos-settings-list button {
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
   padding-left: 0;
   padding-right: 0;
 }
@@ -17617,7 +17764,8 @@ button.builder-review-target:hover {
 }
 
 .field select option,
-.reference-shell select option {
+.reference-shell select option,
+.fluxos-shell select option {
   background: #222328;
   color: #f7f3ea;
 }
@@ -22157,7 +22305,6 @@ body::-webkit-scrollbar-thumb {
   gap: 0;
   margin-top: 2px;
   border: 0;
-  border-top: 1px solid rgba(148, 163, 184, 0.16);
   border-radius: 0;
   background: transparent;
   padding: 7px 2px 0;
@@ -22421,6 +22568,78 @@ body::-webkit-scrollbar-thumb {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.fluxos-composer-folder-picker {
+  position: relative;
+  min-width: 0;
+}
+
+.fluxos-composer-folder-trigger {
+  max-width: min(210px, 30vw);
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+}
+
+.fluxos-composer-folder-trigger span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fluxos-composer-folder-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 42;
+  display: grid;
+  width: min(320px, calc(100vw - 32px));
+  gap: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  background: rgba(12, 12, 14, 0.99);
+  padding: 6px;
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.48);
+}
+
+.fluxos-composer-folder-menu button {
+  display: grid;
+  gap: 2px;
+  min-height: 42px;
+  width: 100%;
+  justify-items: start;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  padding: 8px 10px;
+  color: #fff;
+  text-align: left;
+}
+
+.fluxos-composer-folder-menu button:hover,
+.fluxos-composer-folder-menu button:focus-visible {
+  background: rgba(255, 255, 255, 0.075);
+}
+
+.fluxos-composer-folder-menu strong,
+.fluxos-composer-folder-menu span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fluxos-composer-folder-menu strong {
+  font-size: 12px;
+}
+
+.fluxos-composer-folder-menu span {
+  color: rgba(212, 212, 216, 0.64);
+  font-size: 11px;
 }
 
 .fluxos-composer-plus-menu {
@@ -27248,6 +27467,10 @@ body::-webkit-scrollbar-thumb {
   display: none;
 }
 
+.agent-file-input-hidden {
+  display: none;
+}
+
 .image-workflow-next {
   margin-top: 10px;
   display: flex;
@@ -29388,7 +29611,6 @@ body::-webkit-scrollbar-thumb {
 
 .fluxos-agent-grid[data-agent-clarity-mode="focus"] .fluxos-thread .fluxos-thread-head {
   align-items: center;
-  border-bottom: 1px solid rgba(216, 230, 255, 0.09);
   padding-bottom: 10px;
 }
 
@@ -33629,7 +33851,6 @@ body::-webkit-scrollbar-thumb {
   order: 0;
   min-height: 32px;
   margin: 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   padding-bottom: 10px;
   align-items: center;
 }
@@ -34210,6 +34431,17 @@ body::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.095);
 }
 
+.fluxos-agent-start-actions button[data-agent-start-action="target-folder"] {
+  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.fluxos-agent-start-actions button[data-agent-start-action="target-folder"]:hover:not(:disabled),
+.fluxos-agent-start-actions button[data-agent-start-action="target-folder"]:focus-visible {
+  border-color: rgba(255, 255, 255, 0.42);
+  background: rgba(255, 255, 255, 0.13);
+}
+
 .fluxos-agent-start-actions button:disabled {
   color: rgba(247, 247, 247, 0.38);
   cursor: not-allowed;
@@ -34339,14 +34571,56 @@ body::-webkit-scrollbar-thumb {
   align-items: center;
 }
 
+.fluxos-agent-start-surface .fluxos-composer-bar {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.fluxos-agent-start-surface .fluxos-composer-actions {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  overflow: visible;
+  overflow-y: visible;
+}
+
+.fluxos-agent-start-surface .fluxos-composer-left-actions,
+.fluxos-agent-start-surface .fluxos-composer-right-actions {
+  flex-wrap: nowrap;
+  align-items: center;
+  min-width: 0;
+}
+
 .fluxos-agent-start-surface .fluxos-composer-left-actions button,
 .fluxos-agent-start-surface .fluxos-composer-right-actions button {
-  width: 38px;
-  min-width: 38px;
-  height: 38px;
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
   border-radius: 999px;
   padding: 0;
   justify-content: center;
+}
+
+.fluxos-agent-start-surface .fluxos-composer-left-actions .fluxos-composer-folder-trigger {
+  width: auto;
+  min-width: 148px;
+  max-width: min(226px, 31vw);
+  padding: 0 10px;
+  justify-content: flex-start;
+}
+
+.fluxos-agent-start-surface .fluxos-composer-left-actions .fluxos-composer-folder-menu button {
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  min-height: 42px;
+  border-radius: 8px;
+  padding: 8px 10px;
+  justify-content: start;
 }
 
 .fluxos-agent-start-surface .fluxos-composer-right-actions .primary span {
@@ -34354,21 +34628,33 @@ body::-webkit-scrollbar-thumb {
 }
 
 .fluxos-agent-start-surface .fluxos-composer-right-actions {
+  flex: 1 1 auto;
   gap: 6px;
+  justify-content: flex-end;
+  overflow: visible;
 }
 
 .fluxos-agent-start-surface .fluxos-composer-inline-route-control,
 .fluxos-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-inline-route-control {
   width: auto !important;
-  min-width: 82px !important;
-  height: 38px !important;
-  min-height: 38px !important;
+  min-width: 0 !important;
+  max-width: 176px !important;
+  height: 36px !important;
+  min-height: 36px !important;
   display: inline-flex !important;
   align-items: center !important;
   gap: 6px !important;
   border-radius: 999px !important;
-  padding: 0 12px !important;
+  padding: 0 9px !important;
   justify-content: center !important;
+}
+
+.fluxos-agent-start-surface .fluxos-composer-inline-route-control span,
+.fluxos-agent-start-surface .fluxos-composer-inline-route-control strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .fluxos-agent-start-surface .fluxos-composer-inline-route-control span {
@@ -34384,8 +34670,9 @@ body::-webkit-scrollbar-thumb {
 }
 
 .fluxos-agent-start-surface .fluxos-composer-plus-menu {
-  left: -296px;
-  width: 296px;
+  left: 0;
+  width: min(336px, calc(100vw - 32px));
+  max-height: min(360px, calc(100dvh - 180px));
 }
 
 @media (max-width: 760px) {
@@ -34562,7 +34849,8 @@ body::-webkit-scrollbar-thumb {
   text-transform: uppercase !important;
 }
 
-[data-agent-live-start="true"] .mission-starter-templates button {
+[data-agent-live-start="true"] .mission-starter-templates > button,
+[data-agent-live-start="true"] .mission-template-simulator {
   min-height: 72px !important;
   border: 0 !important;
   border-left: 1px solid rgba(255, 255, 255, 0.1) !important;
@@ -34571,8 +34859,9 @@ body::-webkit-scrollbar-thumb {
   padding: 12px 12px !important;
 }
 
-[data-agent-live-start="true"] .mission-starter-templates button:hover,
-[data-agent-live-start="true"] .mission-starter-templates button:focus-visible {
+[data-agent-live-start="true"] .mission-starter-templates > button:hover,
+[data-agent-live-start="true"] .mission-starter-templates > button:focus-visible,
+[data-agent-live-start="true"] .mission-template-simulator:focus-within {
   background: rgba(255, 255, 255, 0.055) !important;
 }
 
@@ -34666,7 +34955,6 @@ body::-webkit-scrollbar-thumb {
   display: grid !important;
   grid-template-columns: minmax(260px, 0.32fr) minmax(0, 1fr) !important;
   gap: clamp(24px, 4vw, 54px) !important;
-  border-top: 1px solid rgba(255, 255, 255, 0.14) !important;
   padding-top: 24px !important;
 }
 
@@ -34864,7 +35152,8 @@ body::-webkit-scrollbar-thumb {
     grid-template-columns: minmax(0, 1fr) !important;
   }
 
-  [data-agent-live-start="true"] .mission-starter-templates button {
+  [data-agent-live-start="true"] .mission-starter-templates > button,
+  [data-agent-live-start="true"] .mission-template-simulator {
     border-left: 0 !important;
     border-top: 1px solid rgba(255, 255, 255, 0.11) !important;
   }
@@ -35103,7 +35392,6 @@ body::-webkit-scrollbar-thumb {
   grid-template-columns: minmax(0, 1fr) minmax(280px, 0.62fr) auto;
   align-items: center;
   border: 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 0;
   background: transparent;
   padding: 0 0 12px;
@@ -35957,7 +36245,6 @@ body::-webkit-scrollbar-thumb {
   gap: 14px;
   align-items: stretch;
   min-height: clamp(320px, 46dvh, 560px);
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
   padding-top: 18px;
 }
 
@@ -36004,7 +36291,6 @@ body::-webkit-scrollbar-thumb {
   gap: 12px;
   align-items: center;
   min-width: 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
   padding: 14px 0;
 }
 
@@ -36574,7 +36860,6 @@ body::-webkit-scrollbar-thumb {
   .fluxos-agent-live-thread-proof-copy
 ) {
   border: 0 !important;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.105) !important;
   border-radius: 0 !important;
   background: transparent !important;
 }
@@ -36718,7 +37003,6 @@ body::-webkit-scrollbar-thumb {
   .fluxos-turn-receipt-strip,
   .fluxos-modified-files-strip,
   .fluxos-agent-selected-report-body,
-  .fluxos-composer-plus-menu,
   .fluxos-settings-list article,
   .fluxos-settings-list button
 ) {
@@ -36729,20 +37013,10 @@ body::-webkit-scrollbar-thumb {
 }
 
 .fluxos-shell:not(.surface-home) :where(
-  .fluxos-message,
-  .fluxos-agent-message,
-  .fluxos-settings-list article,
-  .fluxos-settings-list button
-) {
-  border-top: 1px solid rgba(255, 255, 255, 0.095) !important;
-}
-
-.fluxos-shell:not(.surface-home) :where(
   .fluxos-turn-receipt-strip,
   .fluxos-modified-files-strip,
   .fluxos-agent-selected-report-body
 ) {
-  border-top: 1px solid rgba(255, 255, 255, 0.105) !important;
   padding-inline: 0 !important;
 }
 
@@ -37217,27 +37491,6 @@ body::-webkit-scrollbar-thumb {
 }
 
 .fluxos-shell.surface-images :where(
-  .fluxos-image-prompt,
-  .fluxos-variant-grid article,
-  .fluxos-image-inspector
-),
-.fluxos-shell.surface-skills :where(
-  .fluxos-skill-command-band,
-  .fluxos-skill-command-metrics article,
-  .fluxos-skill-route-proof,
-  .fluxos-hermes-skill-source,
-  .fluxos-code-mod-skill-lane,
-  .fluxos-code-mod-skill-grid article,
-  .fluxos-live-skill-summary,
-  .fluxos-loss-routing,
-  .fluxos-loss-events article,
-  .fluxos-red-team-trend,
-  .fluxos-code-window
-) {
-  border-top: 1px solid rgba(255, 255, 255, 0.095) !important;
-}
-
-.fluxos-shell.surface-images :where(
   .fluxos-image-prompt textarea,
   .fluxos-image-inspector button,
   .fluxos-review-actions button,
@@ -37289,7 +37542,6 @@ body::-webkit-scrollbar-thumb {
   gap: 16px;
   min-height: 56px;
   align-items: center;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .fluxos-shell.surface-skills .fluxos-skills-list > .fluxos-section-head > span {
@@ -37480,7 +37732,6 @@ body::-webkit-scrollbar-thumb {
   align-items: baseline;
   column-gap: 12px;
   min-width: 0;
-  border-block: 1px solid rgba(255, 255, 255, 0.12);
   padding: 10px 0;
   color: rgba(214, 225, 238, 0.72);
   font-size: 12px;
@@ -37738,10 +37989,10 @@ body::-webkit-scrollbar-thumb {
 .fluxos-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-left-actions > .fluxos-composer-plus-trigger,
 .reference-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-right-actions > button:not(.fluxos-composer-inline-route-control),
 .fluxos-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-right-actions > button:not(.fluxos-composer-inline-route-control) {
-  width: 38px !important;
-  min-width: 38px !important;
-  height: 38px !important;
-  min-height: 38px !important;
+  width: 36px !important;
+  min-width: 36px !important;
+  height: 36px !important;
+  min-height: 36px !important;
   border-radius: 999px !important;
   padding: 0 !important;
   justify-content: center !important;
@@ -38028,6 +38279,110 @@ body::-webkit-scrollbar-thumb {
   background: rgba(94, 234, 212, 0.1);
 }
 
+.workspace-browser-search-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+  padding: 0 2px;
+}
+
+.workspace-browser-search-shell .field {
+  min-width: 0;
+  gap: 6px;
+}
+
+.workspace-browser-search-shell .field span {
+  color: rgba(214, 225, 238, 0.66);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: uppercase;
+}
+
+.workspace-browser-search-shell input {
+  height: 38px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035);
+  color: #fff;
+  font-size: 13px;
+  padding: 0 12px;
+}
+
+.workspace-browser-search-shell input:focus {
+  outline: 0;
+  border-color: rgba(94, 234, 212, 0.64);
+  box-shadow: 0 0 0 2px rgba(94, 234, 212, 0.12);
+}
+
+.workspace-browser-search-shell .action-btn {
+  height: 38px;
+  min-width: 96px;
+  border-color: rgba(255, 255, 255, 0.16);
+  border-radius: 10px !important;
+  background: rgba(255, 255, 255, 0.04);
+  color: #fff;
+  font-weight: 700;
+}
+
+.workspace-browser-search-results {
+  display: grid;
+  gap: 6px;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid rgba(94, 234, 212, 0.16);
+  border-radius: 12px;
+  background: rgba(20, 184, 166, 0.045);
+  padding: 8px;
+}
+
+.workspace-browser-search-result {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  border: 0 !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  color: #fff;
+  cursor: pointer;
+  padding: 7px 8px;
+  text-align: left;
+}
+
+.workspace-browser-search-result:hover {
+  background: rgba(94, 234, 212, 0.09) !important;
+}
+
+.workspace-browser-search-result span {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.workspace-browser-search-result strong,
+.workspace-browser-search-result small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-browser-search-result strong {
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.workspace-browser-search-result small {
+  color: rgba(214, 225, 238, 0.62);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+
 .workspace-browser-roots {
   display: flex;
   flex-wrap: wrap;
@@ -38192,6 +38547,15 @@ body::-webkit-scrollbar-thumb {
 
   .workspace-browser-path-shell .action-btn {
     grid-column: 1 / -1;
+    width: 100%;
+  }
+
+  .workspace-browser-search-shell,
+  .workspace-browser-search-result {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workspace-browser-search-shell .action-btn {
     width: 100%;
   }
 
@@ -38852,21 +39216,27 @@ body::-webkit-scrollbar-thumb {
 
 .modal-panel:has([data-agent-live-start="true"]) {
   max-height: calc(100dvh - 24px) !important;
-  overflow-y: auto !important;
+  overflow: hidden !important;
   overscroll-behavior: contain !important;
   display: flex !important;
   flex-direction: column !important;
 }
 
-.modal-panel:has([data-agent-live-start="true"]) .modal-body,
+.modal-panel:has([data-agent-live-start="true"]) .modal-body {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain !important;
+  padding-right: 4px !important;
+}
+
 .modal-panel:has([data-agent-live-start="true"]) .dialog-form {
   min-height: 0 !important;
 }
 
 .modal-panel:has([data-agent-live-start="true"]) .modal-actions {
-  position: sticky !important;
-  bottom: 0 !important;
-  z-index: 2 !important;
+  position: static !important;
+  flex: 0 0 auto !important;
   border-top: 1px solid rgba(255, 255, 255, 0.12) !important;
   background:
     linear-gradient(180deg, rgba(24, 25, 28, 0), rgba(24, 25, 28, 0.98) 28%),
@@ -38885,7 +39255,8 @@ body::-webkit-scrollbar-thumb {
 .mission-launch-route-decision > div,
 .mission-launch-route-decision article,
 .mission-launch-readiness article,
-.mission-starter-templates button {
+.mission-starter-templates > button,
+.mission-starter-templates > .mission-template-simulator {
   min-height: 58px;
   padding: 10px 10px 10px 0 !important;
 }
@@ -38894,7 +39265,7 @@ body::-webkit-scrollbar-thumb {
   border-top-color: rgba(255, 255, 255, 0.12) !important;
 }
 
-.mission-starter-templates button {
+.mission-starter-templates > button {
   border: 0 !important;
   border-top: 1px solid rgba(255, 255, 255, 0.105) !important;
   border-radius: 0 !important;
@@ -38902,10 +39273,163 @@ body::-webkit-scrollbar-thumb {
   transition: background 160ms ease, color 160ms ease;
 }
 
-.mission-starter-templates button:hover,
-.mission-starter-templates button:focus-visible {
+.mission-starter-templates > button:hover,
+.mission-starter-templates > button:focus-visible {
   background: rgba(255, 255, 255, 0.045) !important;
   transform: none !important;
+}
+
+.mission-starter-templates > .mission-template-simulator {
+  display: grid;
+  grid-column: span 2;
+  gap: 9px;
+  min-width: 0;
+  border: 1px solid rgba(0, 229, 192, 0.24);
+  border-radius: 8px;
+  background:
+    linear-gradient(135deg, rgba(0, 229, 192, 0.06), rgba(255, 176, 32, 0.03)),
+    rgba(8, 12, 16, 0.42);
+  padding: 10px !important;
+  position: relative;
+  overflow: hidden;
+}
+
+.mission-starter-templates > .mission-template-simulator.provider-minimax {
+  border-color: rgba(255, 107, 53, 0.3);
+  background:
+    linear-gradient(135deg, rgba(255, 107, 53, 0.08), rgba(0, 229, 192, 0.03)),
+    rgba(8, 12, 16, 0.42);
+}
+
+.mission-starter-templates > .mission-template-simulator::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: #ff6b35;
+  opacity: 0.74;
+}
+
+.mission-template-simulator-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+}
+
+.mission-template-simulator-head div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.mission-template-simulator-head button,
+.haps-auv-simulator-reset {
+  width: fit-content;
+  min-height: 30px;
+  border: 1px solid rgba(125, 211, 252, 0.28) !important;
+  border-radius: 7px !important;
+  background: rgba(14, 165, 233, 0.12) !important;
+  color: #dff8ff !important;
+  padding: 5px 9px !important;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  text-align: center;
+  cursor: pointer;
+}
+
+.mission-template-simulator-head button:hover,
+.mission-template-simulator-head button:focus-visible,
+.haps-auv-simulator-reset:hover,
+.haps-auv-simulator-reset:focus-visible {
+  border-color: rgba(125, 211, 252, 0.52) !important;
+  background: rgba(14, 165, 233, 0.2) !important;
+  transform: none !important;
+}
+
+.mission-template-simulator p {
+  display: block;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.haps-auv-simulator-controls {
+  display: grid;
+  gap: 7px;
+}
+
+.haps-auv-simulator-controls label {
+  display: grid;
+  grid-template-columns: minmax(78px, 0.9fr) minmax(92px, 1.3fr) minmax(42px, auto);
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.haps-auv-simulator-controls span,
+.haps-auv-simulator-readout span {
+  color: rgba(226, 232, 240, 0.72);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.haps-auv-simulator-controls input[type="range"] {
+  width: 100%;
+  min-width: 0;
+  accent-color: #38bdf8;
+}
+
+.haps-auv-simulator-controls em {
+  color: #f8fafc;
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 800;
+  text-align: right;
+}
+
+.haps-auv-simulator-readout {
+  display: grid;
+  gap: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  padding: 8px;
+}
+
+.haps-auv-simulator-readout strong {
+  color: #f8fafc;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.haps-auv-simulator-readout small {
+  color: rgba(186, 230, 253, 0.82);
+  font-size: 10px;
+}
+
+[data-agent-live-start="true"] .mission-starter-templates > .mission-template-simulator {
+  grid-column: span 2;
+  padding-left: 14px !important;
+}
+
+@media (max-width: 760px) {
+  .mission-starter-templates > .mission-template-simulator,
+  [data-agent-live-start="true"] .mission-starter-templates > .mission-template-simulator {
+    grid-column: 1 / -1;
+  }
+
+  .haps-auv-simulator-controls label {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .haps-auv-simulator-controls em {
+    text-align: left;
+  }
 }
 
 .mission-quickstart-actions {
@@ -40437,6 +40961,38 @@ body::-webkit-scrollbar-thumb {
   z-index: 4;
 }
 
+.reference-shell.surface-agent .fluxos-agent-grid[data-agent-start-surface="true"] .fluxos-agent-start-surface,
+.fluxos-shell.surface-agent .fluxos-agent-grid[data-agent-start-surface="true"] .fluxos-agent-start-surface {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  min-height: min(820px, calc(100dvh - 112px));
+}
+
+.reference-shell.surface-agent .fluxos-agent-grid[data-agent-start-surface="true"] .fluxos-agent-start-title,
+.fluxos-shell.surface-agent .fluxos-agent-grid[data-agent-start-surface="true"] .fluxos-agent-start-title {
+  order: 1;
+  margin-top: auto;
+}
+
+.reference-shell.surface-agent .fluxos-agent-grid[data-agent-start-surface="true"] .fluxos-agent-start-actions,
+.fluxos-shell.surface-agent .fluxos-agent-grid[data-agent-start-surface="true"] .fluxos-agent-start-actions {
+  order: 2;
+}
+
+.reference-shell.surface-agent .fluxos-agent-grid[data-agent-start-surface="true"] .fluxos-agent-start-preview-action,
+.fluxos-shell.surface-agent .fluxos-agent-grid[data-agent-start-surface="true"] .fluxos-agent-start-preview-action {
+  order: 3;
+}
+
+.reference-shell.surface-agent .fluxos-agent-grid[data-agent-start-surface="true"] .fluxos-agent-start-surface .fluxos-composer,
+.fluxos-shell.surface-agent .fluxos-agent-grid[data-agent-start-surface="true"] .fluxos-agent-start-surface .fluxos-composer {
+  order: 4 !important;
+  margin-top: clamp(18px, 4dvh, 56px) !important;
+  margin-bottom: clamp(10px, 2dvh, 24px) !important;
+  bottom: clamp(10px, 2dvh, 24px);
+}
+
 .reference-shell.surface-agent .fluxos-agent-grid[data-agent-clarity-mode="focus"] .fluxos-agent-mission-portal .fluxos-agent-portal-copy p,
 .fluxos-shell.surface-agent .fluxos-agent-grid[data-agent-clarity-mode="focus"] .fluxos-agent-mission-portal .fluxos-agent-portal-copy p,
 .reference-shell.surface-agent .fluxos-agent-grid[data-agent-clarity-mode="focus"] .fluxos-agent-mission-portal .fluxos-agent-portal-beam,
@@ -40510,5 +41066,1051 @@ body::-webkit-scrollbar-thumb {
 @media (max-width: 720px) {
   .fluxos-route-quick-controls {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---- Codex-style composer pass: one rounded pill, ghost chips, quiet chrome ---- */
+.fluxos-shell:not(.surface-home) .fluxos-composer,
+.reference-shell:not(.surface-home) .fluxos-composer {
+  border: 1px solid rgba(255, 255, 255, 0.13) !important;
+  border-radius: 26px !important;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.028)) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 20px 54px rgba(0, 0, 0, 0.3) !important;
+  padding: 14px 16px 10px !important;
+  gap: 6px;
+}
+
+.fluxos-shell:not(.surface-home) .fluxos-composer textarea,
+.reference-shell:not(.surface-home) .fluxos-composer textarea {
+  min-height: 52px;
+  padding: 4px 4px 8px;
+  background: transparent;
+  font-size: 15px;
+  line-height: 1.45;
+  resize: none;
+}
+
+.fluxos-shell:not(.surface-home) .fluxos-composer-bar,
+.reference-shell:not(.surface-home) .fluxos-composer-bar {
+  align-items: center;
+}
+
+.fluxos-shell:not(.surface-home) .fluxos-composer-actions,
+.reference-shell:not(.surface-home) .fluxos-composer-actions {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fluxos-shell:not(.surface-home) .fluxos-composer-right-actions,
+.reference-shell:not(.surface-home) .fluxos-composer-right-actions {
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+/* Route/mode/storage chips read as quiet text, like the Codex model picker */
+.fluxos-shell:not(.surface-home) .fluxos-composer-inline-route-control,
+.reference-shell:not(.surface-home) .fluxos-composer-inline-route-control {
+  min-height: 34px !important;
+  border: 0 !important;
+  border-radius: 999px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0 10px !important;
+}
+
+.fluxos-shell:not(.surface-home) .fluxos-composer-inline-route-control:hover,
+.reference-shell:not(.surface-home) .fluxos-composer-inline-route-control:hover {
+  background: rgba(255, 255, 255, 0.07) !important;
+}
+
+.fluxos-shell:not(.surface-home) .fluxos-composer-inline-route-control span,
+.reference-shell:not(.surface-home) .fluxos-composer-inline-route-control span {
+  color: rgba(244, 244, 245, 0.45);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.fluxos-shell:not(.surface-home) .fluxos-composer-inline-route-control strong,
+.reference-shell:not(.surface-home) .fluxos-composer-inline-route-control strong {
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+/* Send: white circle with dark arrow, icon only */
+.fluxos-shell:not(.surface-home) .fluxos-composer-right-actions > button.primary,
+.reference-shell:not(.surface-home) .fluxos-composer-right-actions > button.primary {
+  flex: 0 0 auto;
+  border: 0 !important;
+  background: #fff !important;
+  color: #0b0b0d !important;
+}
+
+.fluxos-shell:not(.surface-home) .fluxos-composer-right-actions > button.primary:hover,
+.reference-shell:not(.surface-home) .fluxos-composer-right-actions > button.primary:hover {
+  background: rgba(255, 255, 255, 0.86) !important;
+}
+
+.fluxos-shell:not(.surface-home) .fluxos-composer-right-actions > button.primary span,
+.reference-shell:not(.surface-home) .fluxos-composer-right-actions > button.primary span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Status line under the pill: no rule above it */
+.fluxos-shell:not(.surface-home) .fluxos-composer-status,
+.reference-shell:not(.surface-home) .fluxos-composer-status {
+  border-top: 0;
+  padding-top: 2px;
+}
+
+/* Thread header quiets down: no boxed band */
+.fluxos-shell:not(.surface-home) .fluxos-thread-head {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  padding-inline: 0;
+}
+
+/* The + menu is a real popover again (the no-square pass used to flatten it) */
+.fluxos-shell:not(.surface-home) .fluxos-composer-plus-menu,
+.reference-shell:not(.surface-home) .fluxos-composer-plus-menu {
+  z-index: 40;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  border-radius: 16px !important;
+  background: rgba(16, 16, 19, 0.99) !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55) !important;
+  padding: 6px;
+}
+
+/* Route controls collapse into one quiet chip inside the composer;
+   opening it drops an upward popover with the full route selects. */
+.fluxos-route-quick-collapse {
+  position: relative;
+  width: auto;
+  max-width: min(194px, 24vw);
+  min-width: 62px;
+  flex: 0 1 auto;
+}
+
+.fluxos-route-quick-collapse > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  max-width: 100%;
+  min-width: 0;
+  list-style: none;
+  cursor: pointer;
+  border-radius: 999px;
+  padding: 4px 10px;
+  color: rgba(244, 244, 245, 0.6);
+  font-size: 12px;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.fluxos-route-quick-collapse > summary::-webkit-details-marker {
+  display: none;
+}
+
+.fluxos-route-quick-collapse > summary:hover,
+.fluxos-route-quick-collapse[open] > summary {
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+}
+
+.fluxos-route-quick-collapse > summary span {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: rgba(244, 244, 245, 0.45);
+}
+
+.fluxos-route-quick-collapse > summary strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.fluxos-route-quick-collapse > .fluxos-route-quick-controls {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 45;
+  width: min(400px, calc(100vw - 48px));
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  background: rgba(16, 16, 19, 0.99);
+  padding: 12px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+
+/* ---- Projects & conversations sidebar (Codex-style, next to the icon rail) ---- */
+.fluxos-shell:not(.surface-home) {
+  grid-template-columns: 76px 248px minmax(0, 1fr);
+}
+
+.fluxos-context-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 100dvh;
+  max-height: 100dvh;
+  border-right: 1px solid rgba(255, 255, 255, 0.07);
+  background: #070708;
+  padding: 14px 12px;
+  overflow: hidden;
+}
+
+.fluxos-context-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 38px;
+  gap: 8px;
+  align-items: center;
+}
+
+.fluxos-context-new,
+.fluxos-context-add-folder {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  padding: 0 12px;
+  color: rgba(250, 250, 246, 0.92);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.fluxos-context-add-folder {
+  justify-content: center;
+  padding: 0;
+}
+
+.fluxos-context-new:hover,
+.fluxos-context-add-folder:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.085);
+  color: #fff;
+}
+
+.fluxos-context-groups {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+  padding-right: 2px;
+}
+
+.fluxos-context-groups section {
+  display: grid;
+  gap: 2px;
+}
+
+.fluxos-context-groups header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 26px;
+  padding: 0 8px;
+  color: rgba(244, 244, 245, 0.55);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  overflow: hidden;
+}
+
+.fluxos-context-groups header span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fluxos-context-groups header svg {
+  flex: 0 0 auto;
+  opacity: 0.7;
+}
+
+.fluxos-context-folder-head {
+  position: relative;
+}
+
+.fluxos-context-folder-head button {
+  margin-left: auto;
+  width: 22px;
+  height: 22px;
+  min-height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(244, 244, 245, 0.82);
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease, background 140ms ease, border-color 140ms ease;
+}
+
+.fluxos-context-folder-head:hover button,
+.fluxos-context-folder-head:focus-within button {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.fluxos-context-folder-head button:hover,
+.fluxos-context-folder-head button:focus-visible {
+  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.fluxos-context-groups section > button {
+  display: grid;
+  gap: 1px;
+  width: 100%;
+  min-height: 40px;
+  justify-items: start;
+  align-content: center;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  padding: 5px 8px 5px 29px;
+  text-align: left;
+  color: rgba(244, 244, 245, 0.86);
+  font-size: 13px;
+}
+
+.fluxos-context-groups section > button:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+}
+
+.fluxos-context-groups section > button.active,
+.fluxos-context-groups section > button[aria-current="true"] {
+  background: rgba(255, 255, 255, 0.09);
+  color: #fff;
+}
+
+.fluxos-context-groups section > button span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fluxos-context-groups section > button small {
+  color: rgba(212, 212, 216, 0.55);
+  font-size: 11px;
+}
+
+.fluxos-context-empty {
+  margin: 0;
+  padding: 4px 8px;
+  color: rgba(212, 212, 216, 0.6);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.fluxos-context-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 8px 8px 0;
+  color: rgba(212, 212, 216, 0.66);
+  font-size: 11px;
+}
+
+.fluxos-context-footer strong {
+  color: rgba(244, 244, 245, 0.85);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.fluxos-context-footer small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fluxos-context-footer .fluxos-status-dot {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 1120px) {
+  .fluxos-shell:not(.surface-home) {
+    grid-template-columns: 76px minmax(0, 1fr);
+  }
+
+  .fluxos-context-sidebar {
+    display: none;
+  }
+}
+
+/* ---- Agent replay: scroll-driven timeline of what the agent did ---- */
+.fluxos-agent-replay > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 34px;
+  list-style: none;
+  cursor: pointer;
+  color: rgba(244, 244, 245, 0.66);
+  font-size: 12px;
+}
+
+.fluxos-agent-replay > summary::-webkit-details-marker {
+  display: none;
+}
+
+.fluxos-agent-replay > summary span {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: rgba(244, 244, 245, 0.5);
+}
+
+.fluxos-agent-replay > summary strong {
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.fluxos-agent-replay-head {
+  display: grid;
+  gap: 8px;
+  padding: 6px 0 10px;
+}
+
+.fluxos-agent-replay-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fluxos-agent-replay-chips span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.055);
+  padding: 0 10px;
+  color: rgba(244, 244, 245, 0.78);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.fluxos-agent-replay-scrubber-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.fluxos-agent-replay-scrubber {
+  position: relative;
+  flex: 1 1 auto;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+
+.fluxos-agent-replay-scrubber i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.82);
+  transition: width 180ms ease;
+}
+
+.fluxos-agent-replay-scrubber-row > span {
+  flex: 0 0 auto;
+  color: rgba(212, 212, 216, 0.72);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.fluxos-agent-replay-track {
+  display: grid;
+  gap: 4px;
+  max-height: min(46dvh, 480px);
+  overflow-y: auto;
+  padding: 2px 6px 12px 2px;
+}
+
+.fluxos-agent-replay-track article {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 10px;
+  border-radius: 12px;
+  padding: 9px 10px;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.fluxos-agent-replay-track article:hover {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.fluxos-agent-replay-track article.active {
+  background: rgba(255, 255, 255, 0.075);
+}
+
+.fluxos-agent-replay-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(244, 244, 245, 0.82);
+}
+
+.fluxos-agent-replay-icon.kind-message {
+  background: rgba(103, 215, 128, 0.14);
+  color: #8fe8a5;
+}
+
+.fluxos-agent-replay-icon.kind-command {
+  background: rgba(125, 211, 252, 0.13);
+  color: #9cdcfb;
+}
+
+.fluxos-agent-replay-icon.kind-files {
+  background: rgba(234, 183, 92, 0.14);
+  color: #eec984;
+}
+
+.fluxos-agent-replay-track article > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.fluxos-agent-replay-track header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.fluxos-agent-replay-track header strong {
+  min-width: 0;
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.fluxos-agent-replay-track header em {
+  flex: 0 0 auto;
+  color: rgba(212, 212, 216, 0.55);
+  font-size: 11px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.fluxos-agent-replay-track p {
+  margin: 0;
+  color: rgba(212, 212, 216, 0.72);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.fluxos-agent-replay-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.fluxos-agent-replay-files code {
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 2px 7px;
+  color: rgba(244, 244, 245, 0.82);
+  font-size: 11px;
+}
+
+.fluxos-agent-replay-track img {
+  max-width: min(100%, 420px);
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+/* Robot mark on runtime-authored thread messages */
+.fluxos-message-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fluxos-message-runtime-mark {
+  flex: 0 0 auto;
+  color: rgba(143, 232, 165, 0.9);
+}
+
+.fluxos-message > strong[data-agent-runtime-author] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* The replay drawer stays visible in focus (Live) clarity mode — it is the
+   "what the agent did while you were away" surface. */
+.reference-shell.surface-agent .fluxos-agent-grid[data-agent-clarity-mode="focus"] .fluxos-agent-advanced-drawer[data-agent-replay="true"],
+.fluxos-shell.surface-agent .fluxos-agent-grid[data-agent-clarity-mode="focus"] .fluxos-agent-advanced-drawer[data-agent-replay="true"] {
+  display: block !important;
+  order: 3;
+}
+
+.fluxos-builder-review-surface {
+  min-height: 100vh;
+  padding: 28px;
+  display: grid;
+  align-content: start;
+  gap: 18px;
+  background: #050506;
+  color: #f4f4f5;
+}
+
+.fluxos-builder-review-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 18px;
+}
+
+.fluxos-builder-review-back,
+.fluxos-builder-review-actions button,
+.fluxos-builder-review-empty button {
+  min-height: 38px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 750;
+}
+
+.fluxos-builder-review-head h1 {
+  margin: 4px 0;
+  color: #fff;
+  font-size: clamp(28px, 4vw, 56px);
+  letter-spacing: 0;
+}
+
+.fluxos-builder-review-head span,
+.fluxos-builder-review-head p {
+  margin: 0;
+  color: rgba(244, 244, 245, 0.64);
+}
+
+.fluxos-builder-review-state {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.fluxos-builder-review-state article,
+.fluxos-builder-review-chart,
+.fluxos-builder-review-empty,
+.fluxos-builder-review-timeline article {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.fluxos-builder-review-state article {
+  padding: 12px;
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.fluxos-builder-review-state span,
+.fluxos-builder-review-chart span,
+.fluxos-builder-review-timeline small {
+  color: rgba(212, 212, 216, 0.62);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0;
+}
+
+.fluxos-builder-review-state strong,
+.fluxos-builder-review-chart strong {
+  min-width: 0;
+  color: #fff;
+  overflow-wrap: anywhere;
+}
+
+.fluxos-builder-review-chart {
+  padding: 14px;
+  display: grid;
+  grid-template-columns: minmax(220px, 0.8fr) minmax(0, 1.2fr);
+  gap: 14px;
+}
+
+.fluxos-builder-review-progress,
+.fluxos-builder-review-bars article {
+  display: grid;
+  gap: 8px;
+}
+
+.fluxos-builder-review-progress > div,
+.fluxos-builder-review-bars article > div {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.fluxos-builder-review-progress i,
+.fluxos-builder-review-bars i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #8fe8a5;
+}
+
+.fluxos-builder-review-bars {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.fluxos-builder-review-timeline {
+  display: grid;
+  gap: 10px;
+}
+
+.fluxos-builder-review-timeline article {
+  padding: 12px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: start;
+}
+
+.fluxos-builder-review-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: rgba(143, 232, 165, 0.12);
+  color: #8fe8a5;
+  display: grid;
+  place-items: center;
+}
+
+.fluxos-builder-review-timeline strong {
+  color: #fff;
+}
+
+.fluxos-builder-review-timeline p,
+.fluxos-builder-review-timeline li,
+.fluxos-builder-review-empty p {
+  margin: 4px 0 0;
+  color: rgba(212, 212, 216, 0.72);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.fluxos-builder-review-timeline ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+.fluxos-builder-review-timeline img {
+  margin-top: 8px;
+  max-width: min(100%, 420px);
+  border-radius: 8px;
+}
+
+.fluxos-builder-review-empty {
+  padding: 16px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+}
+
+.workspace-browser-root-button.active {
+  border-color: rgba(143, 232, 165, 0.44);
+  background: rgba(143, 232, 165, 0.12);
+}
+
+.workspace-browser-root-button small {
+  display: block;
+  max-width: 100%;
+  color: rgba(63, 63, 70, 0.72);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fluxos-browser-pin {
+  position: absolute;
+  z-index: 4;
+  width: 30px;
+  height: 30px;
+  transform: translate(-50%, -50%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: #111;
+  color: #fff;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+}
+
+.fluxos-browser-comment-field {
+  min-width: min(100%, 260px);
+  display: grid;
+  gap: 4px;
+}
+
+.fluxos-browser-comment-field span {
+  color: rgba(244, 244, 245, 0.62);
+  font-size: 11px;
+}
+
+.fluxos-browser-comment-field input {
+  min-height: 36px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  padding: 0 10px;
+}
+
+.fluxos-browser-pin-list {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 6px;
+}
+
+.fluxos-browser-pin-list button {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+  padding: 8px 10px;
+  display: grid;
+  gap: 2px;
+  text-align: left;
+}
+
+.fluxos-browser-pin-list span {
+  color: rgba(212, 212, 216, 0.68);
+  font-size: 12px;
+}
+
+.fluxos-runtime-tool-truth {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+}
+
+.fluxos-runtime-tool-truth > span {
+  grid-column: 1 / -1;
+  color: rgba(244, 244, 245, 0.58);
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.fluxos-runtime-tool-truth article {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  padding: 9px;
+  display: grid;
+  gap: 4px;
+}
+
+.fluxos-runtime-tool-truth article.unavailable {
+  border-color: rgba(250, 204, 21, 0.24);
+}
+
+.fluxos-runtime-tool-truth strong,
+.fluxos-runtime-tool-truth em {
+  color: #fff;
+  font-style: normal;
+}
+
+.fluxos-runtime-tool-truth small {
+  color: rgba(212, 212, 216, 0.66);
+  line-height: 1.35;
+}
+
+.image-provider-diagnostics {
+  margin: 8px 0 0;
+  display: grid;
+  gap: 5px;
+}
+
+.image-provider-diagnostics div {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.image-provider-diagnostics dt,
+.image-provider-diagnostics dd {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.image-provider-diagnostics dt {
+  color: rgba(255, 255, 255, 0.54);
+}
+
+.image-library-card button {
+  min-height: 30px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font-size: 12px;
+}
+
+.reference-shell.surface-agent .fluxos-agent-grid[data-agent-clarity-mode="focus"] .fluxos-composer-left-actions .fluxos-composer-folder-trigger,
+.fluxos-shell.surface-agent .fluxos-agent-grid[data-agent-clarity-mode="focus"] .fluxos-composer-left-actions .fluxos-composer-folder-trigger,
+.reference-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-left-actions .fluxos-composer-folder-trigger,
+.fluxos-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-left-actions .fluxos-composer-folder-trigger {
+  width: clamp(148px, 19vw, 226px) !important;
+  min-width: 148px !important;
+  height: 36px !important;
+  min-height: 36px !important;
+  padding: 0 10px !important;
+  justify-content: flex-start !important;
+}
+
+.reference-shell.surface-agent .fluxos-agent-grid[data-agent-clarity-mode="focus"] .fluxos-composer-left-actions .fluxos-composer-folder-menu button,
+.fluxos-shell.surface-agent .fluxos-agent-grid[data-agent-clarity-mode="focus"] .fluxos-composer-left-actions .fluxos-composer-folder-menu button,
+.reference-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-left-actions .fluxos-composer-folder-menu button,
+.fluxos-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-left-actions .fluxos-composer-folder-menu button {
+  width: 100% !important;
+  min-width: 0 !important;
+  height: auto !important;
+  min-height: 42px !important;
+  border-radius: 8px !important;
+  padding: 8px 10px !important;
+  justify-content: start !important;
+}
+
+.reference-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-bar,
+.fluxos-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-bar {
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 6px !important;
+}
+
+.reference-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-actions,
+.fluxos-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-actions {
+  width: 100% !important;
+  min-width: 0 !important;
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 6px !important;
+  overflow: visible !important;
+  overflow-y: visible !important;
+}
+
+.reference-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-left-actions,
+.fluxos-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-left-actions,
+.reference-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-right-actions,
+.fluxos-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-right-actions {
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  min-width: 0 !important;
+}
+
+.reference-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-right-actions,
+.fluxos-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-right-actions {
+  flex: 1 1 auto !important;
+  justify-content: flex-end !important;
+  overflow: visible !important;
+}
+
+.reference-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-inline-route-control,
+.fluxos-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-inline-route-control {
+  min-width: 0 !important;
+  max-width: 176px !important;
+  height: 36px !important;
+  min-height: 36px !important;
+  padding: 0 9px !important;
+}
+
+.reference-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-inline-route-control span,
+.fluxos-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-inline-route-control span,
+.reference-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-inline-route-control strong,
+.fluxos-shell.surface-agent .fluxos-agent-start-surface .fluxos-composer-inline-route-control strong {
+  min-width: 0 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+
+@media (max-width: 1080px) {
+  .reference-shell.surface-agent .fluxos-agent-start-surface .fluxos-route-quick-collapse,
+  .fluxos-shell.surface-agent .fluxos-agent-start-surface .fluxos-route-quick-collapse {
+    max-width: 76px !important;
+  }
+
+  .reference-shell.surface-agent .fluxos-agent-start-surface .fluxos-route-quick-collapse > summary strong,
+  .fluxos-shell.surface-agent .fluxos-agent-start-surface .fluxos-route-quick-collapse > summary strong {
+    display: none !important;
+  }
+}
+
+@media (max-width: 860px) {
+  .fluxos-builder-review-surface {
+    padding: 18px;
+  }
+
+  .fluxos-builder-review-head,
+  .fluxos-builder-review-chart,
+  .fluxos-builder-review-empty {
+    grid-template-columns: 1fr;
+  }
+
+  .fluxos-builder-review-bars {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

@@ -85,6 +85,23 @@ EXECUTION_TARGET_SCOPE_OVERRIDES = {
     "workspace_root": "direct",
     "isolated_worktree": "isolated",
 }
+ISOLATED_COPY_EXCLUDE_NAMES = {
+    ".agent_control",
+    ".git",
+    ".hg",
+    ".svn",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+    ".venv",
+    "__pycache__",
+    "build",
+    "dist",
+    "node_modules",
+    "target",
+    "venv",
+}
 DELEGATED_PLAN_HINTS = (
     "plan",
     "replan",
@@ -153,6 +170,69 @@ def _model_route_config_from_payload(item: object) -> ModelRouteConfig | None:
     if not filtered.get("role") or not filtered.get("provider") or not filtered.get("model"):
         return None
     return ModelRouteConfig(**filtered)
+
+
+def _isolated_copy_ignore(directory: str, names: list[str]) -> set[str]:
+    ignored = {
+        name
+        for name in names
+        if name in ISOLATED_COPY_EXCLUDE_NAMES
+        or name.endswith(".pyc")
+        or name.endswith(".pyo")
+    }
+    if Path(directory).name in {"web", "frontend"}:
+        ignored.update({"dist", "node_modules"} & set(names))
+    return ignored
+
+
+def _filesystem_copy_execution_scope(
+    *,
+    workspace_root: Path,
+    worktree_path: Path,
+    requested: str,
+    branch_name: str,
+    reason: str,
+) -> tuple[ExecutionScope | None, str]:
+    if worktree_path.exists():
+        return _with_execution_truth(
+            ExecutionScope(
+                requested=requested,
+                strategy="filesystem_copy",
+                execution_root=str(worktree_path),
+                workspace_root=str(workspace_root),
+                branch_name=branch_name,
+                worktree_path=str(worktree_path),
+                isolated=True,
+                status="ready",
+                detail="Mission is isolated in a dedicated filesystem copy.",
+            )
+        ), ""
+    try:
+        shutil.copytree(
+            workspace_root,
+            worktree_path,
+            symlinks=True,
+            ignore=_isolated_copy_ignore,
+        )
+    except OSError as exc:
+        shutil.rmtree(worktree_path, ignore_errors=True)
+        return None, str(exc)
+    return _with_execution_truth(
+        ExecutionScope(
+            requested=requested,
+            strategy="filesystem_copy",
+            execution_root=str(worktree_path),
+            workspace_root=str(workspace_root),
+            branch_name=branch_name,
+            worktree_path=str(worktree_path),
+            isolated=True,
+            status="ready",
+            detail=(
+                "Git worktree isolation was unavailable, so Fluxio created a "
+                f"dedicated filesystem copy. {reason}"
+            ).strip(),
+        )
+    ), ""
 
 
 class ExecutionAdapter(ABC):
@@ -257,14 +337,26 @@ class HybridExecutionAdapter(ExecutionAdapter):
             detail="Mission is executing in the primary workspace.",
             )
         )
-        if requested == "direct" or not _is_git_workspace(workspace_root):
-            if requested != "direct" and not _is_git_workspace(workspace_root):
-                direct_scope.status = "fallback"
-                direct_scope.detail = "Git isolation is unavailable, so Fluxio is using the primary workspace."
-            return direct_scope
-
         branch_name = f"fluxio/{mission_id}"
         worktree_path = workspace_root.parent / f".fluxio-worktrees-{workspace_root.name}" / mission_id
+        if requested == "direct":
+            return direct_scope
+        if not _is_git_workspace(workspace_root):
+            copy_scope, copy_error = _filesystem_copy_execution_scope(
+                workspace_root=workspace_root,
+                worktree_path=worktree_path,
+                requested=requested,
+                branch_name=branch_name,
+                reason="Source workspace is not a git checkout.",
+            )
+            if copy_scope is not None:
+                return copy_scope
+            direct_scope.status = "fallback"
+            direct_scope.detail = (
+                "Git isolation is unavailable and filesystem isolation failed, "
+                f"so Fluxio is using the primary workspace. {copy_error}".strip()
+            )
+            return direct_scope
         if worktree_path.exists():
             return _with_execution_truth(ExecutionScope(
                 requested=requested,
@@ -310,13 +402,22 @@ class HybridExecutionAdapter(ExecutionAdapter):
                     isolated=True,
                     status="ready",
                     detail="Mission is isolated in a dedicated git worktree.",
-                ))
+            ))
             last_error = (completed.stderr or completed.stdout).strip()
 
+        copy_scope, copy_error = _filesystem_copy_execution_scope(
+            workspace_root=workspace_root,
+            worktree_path=worktree_path,
+            requested=requested,
+            branch_name=branch_name,
+            reason=last_error,
+        )
+        if copy_scope is not None:
+            return copy_scope
         direct_scope.status = "fallback"
         direct_scope.detail = (
-            "Git worktree setup failed, so Fluxio fell back to the primary workspace. "
-            f"{last_error}".strip()
+            "Git worktree setup failed and filesystem isolation failed, so Fluxio "
+            f"fell back to the primary workspace. {last_error} {copy_error}".strip()
         )
         return direct_scope
 
@@ -1102,7 +1203,7 @@ def execute_action(
 def cleanup_execution_scope(execution_scope: ExecutionScope | None) -> dict[str, object]:
     if execution_scope is None:
         return {"cleaned": False, "reason": "missing_scope"}
-    if not execution_scope.isolated or execution_scope.strategy != "git_worktree":
+    if not execution_scope.isolated or execution_scope.strategy not in {"git_worktree", "filesystem_copy"}:
         return {"cleaned": False, "reason": "not_isolated"}
 
     workspace_root = Path(execution_scope.workspace_root).resolve() if execution_scope.workspace_root else None
@@ -1111,7 +1212,7 @@ def cleanup_execution_scope(execution_scope: ExecutionScope | None) -> dict[str,
         return {"cleaned": False, "reason": "missing_worktree", "path": str(worktree_path)}
 
     details: list[str] = []
-    if workspace_root and workspace_root.exists():
+    if execution_scope.strategy == "git_worktree" and workspace_root and workspace_root.exists():
         try:
             completed = subprocess.run(  # noqa: S603
                 ["git", "worktree", "remove", "--force", str(worktree_path)],

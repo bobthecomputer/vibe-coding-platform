@@ -11,6 +11,7 @@
     "nas:setup": "python scripts/nas_setup.py",
     "verify:browser": "node scripts/control_route_smoke.mjs",
     "verify:control": "python scripts/verify_control_workspace.py",
+    "verify:live-data": "python scripts/verify_live_data_contract.py",
     "verify:authenticated-live-agent": "python scripts/verify_authenticated_live_agent.py",
     "verify:real-agent-conversation": "python scripts/verify_real_agent_conversation_proof.py",
     "verify:real-agent-conversation:opencode": "python scripts/verify_real_agent_conversation_proof.py --runtime opencode --fresh-runtime",
@@ -28,6 +29,7 @@
   },
   "files": [
     "scripts/verify_authenticated_live_agent.py",
+    "scripts/verify_live_data_contract.py",
     "scripts/verify_real_agent_conversation_proof.py",
     "scripts/import_real_agent_proof_bundle.py",
     "scripts/verify_solantir_preview.py",
@@ -52,6 +54,7 @@
     "@tailwindcss/vite": "^4.0.0",
     "@tauri-apps/cli": "^2.10.0",
     "@vitejs/plugin-react": "^5.1.0",
+    "playwright": "^1.61.1",
     "tailwindcss": "^4.0.0",
     "vite": "^7.1.3"
   }

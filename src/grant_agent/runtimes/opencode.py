@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from ..models import Mission, RuntimeCapability, RuntimeInstallStatus, WorkspaceProfile
+from ..opencode_go_models import normalize_opencode_go_model
 from ..runtime_updates import compare_version_tokens, latest_opencode_release
 from ..subprocess_utils import hidden_windows_subprocess_kwargs
 from .base import (
@@ -28,7 +29,6 @@ OPENCODE_PROVIDER_MAP = {
     "minimax-coding-plan": "minimax-coding-plan",
     "minimax": "minimax-coding-plan",
 }
-
 
 class OpenCodeRuntimeAdapter(AgentRuntimeAdapter):
     runtime_id = "opencode"
@@ -53,6 +53,24 @@ class OpenCodeRuntimeAdapter(AgentRuntimeAdapter):
                 label="Agent Live messages",
                 available=True,
                 detail="Assistant text is emitted as runtime.model_message with real runtime provenance.",
+            ),
+            RuntimeCapability(
+                key="file_edit",
+                label="File edits",
+                available=True,
+                detail="OpenCode can apply workspace file edits through the native CLI run.",
+            ),
+            RuntimeCapability(
+                key="shell_commands",
+                label="Shell commands",
+                available=True,
+                detail="OpenCode can execute command-backed coding tasks through the native CLI when permitted.",
+            ),
+            RuntimeCapability(
+                key="browser_inspection",
+                label="Browser inspection",
+                available=False,
+                detail="Native OpenCode does not expose browser control directly; Fluxio Browser proof must be attached through the surrounding verifier route.",
             ),
         ]
 
@@ -242,22 +260,9 @@ class OpenCodeRuntimeAdapter(AgentRuntimeAdapter):
         value = str(model or "").strip()
         if not value:
             return ""
-        if value.lower().startswith(("opencode-go/", "opencodego/", "opencode/")):
-            value = value.split("/", 1)[1]
-        opencode_go_aliases = {
-            "glm-5.2": "openrouter/z-ai/glm-5.2",
-            "glm5.2": "openrouter/z-ai/glm-5.2",
-            "glm_5.2": "openrouter/z-ai/glm-5.2",
-            "glm-5": "openrouter/z-ai/glm-5",
-            "glm5": "openrouter/z-ai/glm-5",
-            "glm_5": "openrouter/z-ai/glm-5",
-            "kimi-k2.5": "openrouter/moonshotai/kimi-k2.5",
-            "kimi-k2": "openrouter/moonshotai/kimi-k2",
-            "minimax-m2.5": "minimax-coding-plan/MiniMax-M2.5",
-        }
-        aliased = opencode_go_aliases.get(value.lower())
-        if provider in {"opencode-go", "opencodego", "opencode", ""} and aliased:
-            return aliased
+        if provider in {"opencode-go", "opencodego"}:
+            go_model = normalize_opencode_go_model(value)
+            return f"opencode-go/{go_model}" if go_model else ""
         if "/" in value:
             return value
         if provider == "openrouter" and value.startswith("deepseek-"):

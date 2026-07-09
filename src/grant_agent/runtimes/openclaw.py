@@ -9,6 +9,7 @@ import shutil
 from pathlib import Path
 
 from ..models import Mission, RuntimeCapability, RuntimeInstallStatus, WorkspaceProfile
+from ..opencode_go_models import normalize_opencode_go_model
 from ..subprocess_utils import hidden_windows_subprocess_kwargs
 from ..runtime_updates import (
     compare_version_tokens,
@@ -28,8 +29,8 @@ from .base import (
 )
 
 OPENCLAW_PROVIDER_MAP = {
-    "openai": "openai-codex",
-    "openai-codex": "openai-codex",
+    "openai": "openai",
+    "openai-codex": "openai",
     "openrouter": "openrouter",
     "opencon": "openrouter",
     "opencon-pro": "openrouter",
@@ -59,7 +60,6 @@ OPENROUTER_NESTED_MODEL_PREFIXES = (
     "meta-llama/",
     "moonshotai/",
 )
-
 
 def _runtime_which(command_name: str, workspace_root: Path) -> str | None:
     candidates = runtime_bin_candidates(workspace_root)
@@ -109,6 +109,24 @@ class OpenClawRuntimeAdapter(AgentRuntimeAdapter):
                 label="Managed skills",
                 available=True,
                 detail="Bundled, managed, and workspace skills are supported.",
+            ),
+            RuntimeCapability(
+                key="file_edit",
+                label="File edits",
+                available=True,
+                detail="OpenClaw can apply workspace edits through managed skill runs when launched by Fluxio.",
+            ),
+            RuntimeCapability(
+                key="shell_commands",
+                label="Shell commands",
+                available=True,
+                detail="OpenClaw launches command-backed runtime jobs through its CLI and Fluxio control plane.",
+            ),
+            RuntimeCapability(
+                key="browser_inspection",
+                label="Browser inspection",
+                available=True,
+                detail="OpenClaw can receive Browser/Preview annotations and attach screenshot proof through Fluxio verifier routes.",
             ),
             RuntimeCapability(
                 key="provider_usage_quota",
@@ -353,6 +371,10 @@ class OpenClawRuntimeAdapter(AgentRuntimeAdapter):
     def _normalize_model(self, provider: str, model: object) -> str:
         value = str(model or "").strip()
         normalized = value.lower()
+        if provider == "opencode-go":
+            return normalize_opencode_go_model(value)
+        if provider == "openai" and normalized.startswith("openai-codex/"):
+            return value.split("/", 1)[1]
         if provider == "openrouter":
             if normalized in {"glm-5.2", "glm5.2", "glm_5.2"}:
                 return "z-ai/glm-5.2"
@@ -366,6 +388,8 @@ class OpenClawRuntimeAdapter(AgentRuntimeAdapter):
         value = str(model or "").strip()
         if not value:
             return ""
+        if provider == "openai" and value.lower().startswith("openai-codex/"):
+            return f"openai/{value.split('/', 1)[1]}"
         if provider and value.startswith(f"{provider}/"):
             return value
         if provider == "openrouter" and value.startswith(OPENROUTER_NESTED_MODEL_PREFIXES):

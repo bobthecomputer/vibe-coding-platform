@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from ..models import Mission, RuntimeCapability, RuntimeInstallStatus, WorkspaceProfile
+from ..opencode_go_models import normalize_opencode_go_model
 from ..subprocess_utils import hidden_windows_subprocess_kwargs
 from ..runtime_updates import compare_version_tokens, latest_hermes_release, normalize_hermes_version
 from .base import (
@@ -48,7 +49,6 @@ HERMES_PROVIDER_MAP = {
     "arcee": "arcee",
 }
 
-
 def _runtime_which(command_name: str, workspace_root: Path) -> str | None:
     candidates = runtime_bin_candidates(workspace_root)
     direct = _direct_runtime_command(command_name, candidates)
@@ -82,6 +82,24 @@ class HermesRuntimeAdapter(AgentRuntimeAdapter):
                 label="Code-mod skills",
                 available=True,
                 detail="Hermes can route coding work through bundled SKILL.md procedures such as simplify-code, test-driven-development, codex, and opencode when present.",
+            ),
+            RuntimeCapability(
+                key="file_edit",
+                label="File edits",
+                available=True,
+                detail="Hermes can apply supervised workspace file changes through code-mod skills and mission execution lanes.",
+            ),
+            RuntimeCapability(
+                key="shell_commands",
+                label="Shell commands",
+                available=True,
+                detail="Hermes can run command/check steps through the workspace runtime harness when mission permissions allow it.",
+            ),
+            RuntimeCapability(
+                key="browser_inspection",
+                label="Browser inspection",
+                available=True,
+                detail="Hermes can use Fluxio Browser/Preview evidence and verifier proofs attached to the run.",
             ),
             RuntimeCapability(
                 key="delegation",
@@ -355,21 +373,8 @@ class HermesRuntimeAdapter(AgentRuntimeAdapter):
 
     def _normalize_model(self, provider: str, model: object) -> str:
         value = str(model or "").strip()
-        if provider == "opencode-go" and value.lower().startswith(("opencode-go/", "opencodego/", "opencode/")):
-            value = value.split("/", 1)[1]
         if provider == "opencode-go":
-            opencode_go_aliases = {
-                "glm-5.2": "openrouter/z-ai/glm-5.2",
-                "glm5.2": "openrouter/z-ai/glm-5.2",
-                "glm_5.2": "openrouter/z-ai/glm-5.2",
-                "glm-5": "openrouter/z-ai/glm-5",
-                "glm5": "openrouter/z-ai/glm-5",
-                "glm_5": "openrouter/z-ai/glm-5",
-                "kimi-k2.5": "openrouter/moonshotai/kimi-k2.5",
-                "kimi-k2": "openrouter/moonshotai/kimi-k2",
-                "minimax-m2.5": "minimax-coding-plan/MiniMax-M2.5",
-            }
-            return opencode_go_aliases.get(value.lower(), value)
+            return normalize_opencode_go_model(value)
         if provider == "openrouter":
             normalized = value.lower()
             if normalized in {"glm-5.2", "glm5.2", "glm_5.2", "openrouter/z-ai/glm-5.2"}:

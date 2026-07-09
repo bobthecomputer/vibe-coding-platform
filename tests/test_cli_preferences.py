@@ -390,13 +390,15 @@ class CliPreferenceTests(unittest.TestCase):
             adapter = mock.Mock()
             adapter.doctor.return_value = runtime_status
             route_overrides = [
+                {"role": "planner", "provider": "openai", "model": "gpt-5.5", "effort": "high"},
+                {"role": "backend", "provider": "openai", "model": "gpt-5.5", "effort": "high"},
+                {"role": "frontend", "provider": "openai", "model": "gpt-5.5", "effort": "high"},
                 {
-                    "role": role,
-                    "provider": "openai",
-                    "model": "gpt-5.5",
+                    "role": "verifier",
+                    "provider": "openrouter",
+                    "model": "openrouter/deepseek/deepseek-v4-pro",
                     "effort": "high",
-                }
-                for role in ("planner", "executor", "verifier")
+                },
             ]
 
             with (
