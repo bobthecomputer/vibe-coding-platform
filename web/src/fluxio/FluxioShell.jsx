@@ -2878,6 +2878,12 @@ function hexToRgba(hex, alpha = 1) {
 const BACKEND_CALL_SUBSCRIBERS = new Set();
 const DESKTOP_PYTHON_BACKEND_COMMANDS = new Set([
   "send_agent_chat_command",
+  "get_provider_auth_queue_command",
+  "start_provider_auth_queue_command",
+  "advance_provider_auth_queue_command",
+  "skip_provider_auth_queue_item_command",
+  "cancel_provider_auth_queue_command",
+  "start_codex_device_auth_command",
 ]);
 let localBackendSessionPromise = null;
 
@@ -20610,7 +20616,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         }
         if (openAICodexOAuthFlow.sessionId && ["waiting", "error"].includes(openAICodexOAuthFlow.status)) {
           setOpenAICodexOAuthFlow(current => ({ ...current, open: true }));
-          pushToast("Finish the pending OpenAI Codex OAuth session in the Syntelos panel.", "info");
+          pushToast("Finish the pending OpenAI Codex OAuth session in Neyvia.", "info");
           return;
         }
         try {
@@ -20643,13 +20649,16 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
             return;
           }
           if (finalResult?.authenticated) {
-            const hermesSync = finalResult?.hermesSync || finalResult?.hermes_sync || {};
             setData(current => ({
               ...current,
               openAICodexOAuthStatus:
                 finalResult.status && typeof finalResult.status === "object"
                   ? finalResult.status
-                  : { authenticated: true, source: "openclaw-auth-profile" },
+                  : {
+                      authenticated: true,
+                      source: finalResult?.credentialOwner || "codex-cli",
+                      refreshTokenCopies: finalResult?.refreshTokenCopies || "none",
+                    },
               providerSecretPresence: {
                 ...(current.providerSecretPresence || {}),
                 "openai-codex": true,
@@ -20661,12 +20670,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
             };
             setWorkspaceProfileForm(nextProfile);
             await saveWorkspacePolicy(nextProfile);
-            pushToast(
-              hermesSync?.synced
-                ? "OpenAI Codex OAuth connected and synced to Hermes."
-                : "OpenAI Codex OAuth connected.",
-              "info",
-            );
+            pushToast("OpenAI Codex OAuth connected through one credential owner.", "info");
             await refreshAll("openai-codex-oauth");
           } else {
             pushToast(finalResult?.message || "OpenAI Codex OAuth did not complete.", "warn");
@@ -20829,7 +20833,6 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         { throwOnError: true },
       );
       if (finalResult?.authenticated) {
-        const hermesSync = finalResult?.hermesSync || finalResult?.hermes_sync || {};
         const nextProfile = {
           ...workspaceProfileForm,
           openaiCodexAuthMode: "oauth",
@@ -20845,12 +20848,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           message: "",
           output: "",
         });
-        pushToast(
-          hermesSync?.synced
-            ? "OpenAI Codex OAuth connected and synced to Hermes."
-            : "OpenAI Codex OAuth connected.",
-          "info",
-        );
+        pushToast("OpenAI Codex OAuth connected through one credential owner.", "info");
         await refreshAll("openai-codex-oauth");
         return;
       }

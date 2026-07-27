@@ -21,6 +21,22 @@ from grant_agent.read_only_workspace import isolated_read_only_workspace
 from grant_agent.web_backend import FluxioWebBackend
 
 
+def test_provider_auth_queue_frontend_keeps_one_window_and_separates_api_keys() -> None:
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "web"
+        / "src"
+        / "fluxio"
+        / "NeyviaProviderAuthQueue.jsx"
+    ).read_text(encoding="utf-8")
+
+    assert '"neyvia-provider-auth"' in source
+    assert "start_provider_auth_queue_command" in source
+    assert "advance_provider_auth_queue_command" in source
+    assert "API keys stay a separate setup path" in source
+    assert "Open connection" in source
+
+
 class _Process:
     def __init__(self, *, pid: int = 43120, output: str = "", returncode: int = 0) -> None:
         self.pid = pid

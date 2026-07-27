@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 
 import "./harnesses.css";
+import { NeyviaProviderAuthQueue } from "./NeyviaProviderAuthQueue.jsx";
 
 const ACTIVE_STATUSES = new Set(["queued", "running", "cancelling"]);
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled", "interrupted"]);
@@ -427,6 +428,7 @@ export function HarnessesSurface({ callBackend, workspaceRoot }) {
 
           {contextTab === "profile" ? (
             <div className="neyvia-harnesses__panel">
+              <NeyviaProviderAuthQueue callBackend={callBackend} />
               {profiles.length ? <label>Saved profile<select onChange={event => {
                 const value = profiles.find(item => item.id === event.target.value);
                 if (value) setProfileDraft({ ...emptyProfile(selectedHarness.harnessId), ...value });

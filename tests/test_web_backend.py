@@ -1925,17 +1925,26 @@ class FluxioWebBackendTests(unittest.TestCase):
             self.assertFalse(status["authenticated"])
             self.assertIsNone(status["source"])
 
-    def test_web_backend_reports_openai_codex_env_auth(self) -> None:
+    def test_openai_api_key_does_not_impersonate_codex_oauth(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
             backend = FluxioWebBackend(root, root)
 
             with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"}):
-                status = backend.dispatch("get_openai_codex_oauth_status_command", {})
+                with mock.patch(
+                    "grant_agent.web_backend._codex_cli_login_status",
+                    return_value={"authenticated": False, "source": None},
+                ):
+                    with mock.patch(
+                        "grant_agent.web_backend._provider_presence",
+                        return_value={"openai-codex": False},
+                    ):
+                        status = backend.dispatch("get_openai_codex_oauth_status_command", {})
 
-            self.assertTrue(status["authenticated"])
+            self.assertFalse(status["authenticated"])
+            self.assertEqual(status["refreshTokenCopies"], "none")
 
-    def test_web_backend_reports_openai_codex_openclaw_auth_store(self) -> None:
+    def test_copied_openclaw_profile_does_not_own_codex_oauth(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
             home = root / "home"
@@ -1948,15 +1957,12 @@ class FluxioWebBackendTests(unittest.TestCase):
             backend = FluxioWebBackend(root, root)
 
             with mock.patch.dict("os.environ", {"HOME": str(home), "OPENCLAW_STATE_DIR": str(home / ".openclaw")}):
-                with mock.patch(
-                    "grant_agent.web_backend._wsl_hermes_openai_codex_status",
-                ) as hermes_probe:
-                    status = backend.dispatch("get_openai_codex_oauth_status_command", {})
+                status = backend.dispatch("get_openai_codex_oauth_status_command", {})
 
-            self.assertTrue(status["authenticated"])
-            self.assertEqual(status["source"], "openclaw-auth-profile")
-            self.assertTrue(status["hermesStatus"]["probeSkipped"])
-            hermes_probe.assert_not_called()
+            self.assertFalse(status["authenticated"])
+            self.assertIsNone(status["source"])
+            self.assertEqual(status["consumerBindings"]["openclaw"], "loopback-openai-broker")
+            self.assertEqual(status["refreshTokenCopies"], "none")
 
     def test_web_backend_prefers_authenticated_codex_cli_over_stale_runtime_profiles(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1975,20 +1981,18 @@ class FluxioWebBackendTests(unittest.TestCase):
                     "grant_agent.web_backend._provider_presence",
                     return_value={"openai-codex": True},
                 ):
-                    with mock.patch(
-                        "grant_agent.web_backend._wsl_hermes_openai_codex_status",
-                    ) as hermes_probe:
-                        status = backend.dispatch(
-                            "get_openai_codex_oauth_status_command",
-                            {},
-                        )
+                    status = backend.dispatch(
+                        "get_openai_codex_oauth_status_command",
+                        {},
+                    )
 
             self.assertTrue(status["authenticated"])
             self.assertEqual(status["source"], "codex-cli-chatgpt")
             self.assertTrue(status["codexStatus"]["authenticated"])
-            hermes_probe.assert_not_called()
+            self.assertEqual(status["credentialOwner"], "codex-cli")
+            self.assertEqual(status["refreshTokenCopies"], "none")
 
-    def test_web_backend_reports_openai_codex_hermes_auth_store(self) -> None:
+    def test_hermes_auth_store_does_not_own_codex_oauth(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
             home = root / "home"
@@ -2014,8 +2018,9 @@ class FluxioWebBackendTests(unittest.TestCase):
                     ):
                         status = backend.dispatch("get_openai_codex_oauth_status_command", {})
 
-            self.assertTrue(status["authenticated"])
-            self.assertEqual(status["source"], "hermes-auth-store")
+            self.assertFalse(status["authenticated"])
+            self.assertIsNone(status["source"])
+            self.assertEqual(status["consumerBindings"]["hermes"], "loopback-openai-broker")
 
     def test_agent_chat_command_runs_openclaw_agent_with_selected_non_codex_route(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

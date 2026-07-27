@@ -135,3 +135,168 @@
   .neyvia-harnesses__composer-foot > span { max-width: none; }
   .neyvia-harnesses__composer-foot > div { justify-content: flex-end; }
 }
+.neyvia-provider-auth {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--harness-accent, #f5d58f) 25%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, #0d1014 92%, var(--harness-accent, #f5d58f));
+}
+
+.neyvia-provider-auth > header,
+.neyvia-provider-auth > header > div,
+.neyvia-provider-auth__actions,
+.neyvia-provider-auth__active > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.neyvia-provider-auth > header {
+  justify-content: space-between;
+}
+
+.neyvia-provider-auth > header > div {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.neyvia-provider-auth > header span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #b6bdc8;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+}
+
+.neyvia-provider-auth > header em {
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: #1a2028;
+  color: #b8c1cc;
+  font-size: 10px;
+  font-style: normal;
+  text-transform: uppercase;
+}
+
+.neyvia-provider-auth > p,
+.neyvia-provider-auth__active p {
+  margin: 0;
+  color: #aeb6c1;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.neyvia-provider-auth__choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.neyvia-provider-auth__choices label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 7px 8px;
+  border-radius: 9px;
+  background: #12171d;
+  color: #d6dbe2;
+  font-size: 11px;
+}
+
+.neyvia-provider-auth__steps {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.neyvia-provider-auth__steps li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 10px;
+  background: #11161c;
+  color: #8f98a5;
+}
+
+.neyvia-provider-auth__steps li[data-state="active"] {
+  background: color-mix(in srgb, #151a20 82%, var(--harness-accent, #f5d58f));
+  color: #f6deb0;
+}
+
+.neyvia-provider-auth__steps li[data-state="connected"] {
+  color: #83d4ad;
+}
+
+.neyvia-provider-auth__steps li div {
+  display: grid;
+  gap: 2px;
+}
+
+.neyvia-provider-auth__steps strong {
+  color: #edf0f4;
+  font-size: 11px;
+}
+
+.neyvia-provider-auth__steps small,
+.neyvia-provider-auth__steps span {
+  color: #929ca9;
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.neyvia-provider-auth__steps span {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin-top: 3px;
+}
+
+.neyvia-provider-auth__steps .warning {
+  color: #e6bd76;
+}
+
+.neyvia-provider-auth__active {
+  display: grid;
+  gap: 7px;
+  padding: 10px;
+  border-radius: 11px;
+  background: #171c22;
+}
+
+.neyvia-provider-auth__active code {
+  width: fit-content;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: #080b0e;
+  color: #f2d499;
+  font-size: 13px;
+  letter-spacing: .08em;
+}
+
+.neyvia-provider-auth button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.neyvia-provider-auth__notice {
+  color: #c8cfd8;
+  line-height: 1.4;
+}
+
+@media (max-width: 880px) {
+  .neyvia-provider-auth__choices {
+    grid-template-columns: 1fr;
+  }
+}

@@ -35,7 +35,7 @@ class RelayHandler(http.server.BaseHTTPRequestHandler):
                 body = response.read().decode("utf-8", "replace")
             self._send_html(
                 "Codex connected",
-                "Codex connection complete. You can close this tab and return to Syntelos.",
+                "Codex connection complete. You can close this tab and return to Neyvia.",
                 body,
             )
             self.completed.set()
@@ -72,7 +72,7 @@ class RelayHandler(http.server.BaseHTTPRequestHandler):
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Relay a Codex localhost OAuth callback back to a Syntelos NAS.")
+    parser = argparse.ArgumentParser(description="Relay a Codex localhost OAuth callback back to a Neyvia NAS.")
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--auth-url", required=True)
     parser.add_argument("--relay-url", required=True)

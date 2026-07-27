@@ -72,6 +72,7 @@ from .neyvia_coordinator import start_coordinator_loop
 from .opencode_go_models import normalize_opencode_go_model
 from .platform_config import platform_config
 from .port_safety import tcp_port_accepts_connection
+from .provider_auth_queue import ProviderAuthQueue
 from .real_agent_proof import build_real_agent_proof_status, run_real_agent_proof
 from .read_only_workspace import isolated_read_only_workspace
 from .runtime_auto_update import (
@@ -246,7 +247,10 @@ class _HandshakeSafeThreadingHTTPServer(ThreadingHTTPServer):
         return tls_socket, client_address
 PROVIDER_ENV = {
     "openai": ("OPENAI_API_KEY",),
-    "openai-codex": ("OPENAI_API_KEY", "FLUXIO_OPENAI_CODEX_OAUTH_PRESENT"),
+    "openai-codex": (
+        "NEYVIA_OPENAI_CODEX_OAUTH_PRESENT",
+        "FLUXIO_OPENAI_CODEX_OAUTH_PRESENT",
+    ),
     "anthropic": ("ANTHROPIC_API_KEY",),
     "openrouter": ("OPENROUTER_API_KEY",),
     "minimax": ("MINIMAX_API_KEY",),
@@ -1527,6 +1531,36 @@ def _chat_prompt(payload: dict[str, Any]) -> str:
     )
 
 
+def _codex_owner_auth_present() -> bool:
+    auth_path = _codex_home_path() / "auth.json"
+    try:
+        payload = json.loads(auth_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        payload = {}
+    tokens = payload.get("tokens") if isinstance(payload, dict) else {}
+    native_owner = bool(
+        isinstance(tokens, dict)
+        and str(tokens.get("refresh_token") or "").strip()
+        and str(payload.get("auth_mode") or "").strip().lower() == "chatgpt"
+    )
+    broker_mode = str(
+        os.environ.get("NEYVIA_AUTH_BROKER_MODE")
+        or os.environ.get("FLUXIO_AUTH_BROKER_MODE")
+        or ""
+    ).strip().lower()
+    broker_url = str(os.environ.get("OPENAI_BASE_URL") or "").strip().lower()
+    broker_client_present = bool(
+        os.environ.get("NEYVIA_BROKER_CLIENT_KEY")
+        or os.environ.get("CLIPROXY_API_KEY")
+    )
+    loopback_broker = (
+        broker_mode == "codex-oauth"
+        and broker_client_present
+        and broker_url.startswith(("http://127.0.0.1:", "http://localhost:"))
+    )
+    return native_owner or loopback_broker
+
+
 def _provider_presence(
     provider_ids: list[str] | None = None,
     session_secrets: dict[str, str] | None = None,
@@ -1553,11 +1587,7 @@ def _provider_presence(
             bool(session_secrets.get(alias)) for alias in aliases
         )
         if provider_id == "openai-codex":
-            present = present or _openclaw_auth_store_has_provider(openclaw_auth_store, "openai-codex")
-            present = present or any(
-                _openclaw_auth_store_has_provider(path, "openai-codex")
-                for path in hermes_auth_stores
-            )
+            present = present or _codex_owner_auth_present()
         if provider_id == "minimax-portal":
             present = present or minimax_oauth_file.exists()
             present = present or _openclaw_auth_store_has_provider(openclaw_auth_store, "minimax-portal")
@@ -1828,6 +1858,52 @@ class OpenAICodexOAuthSession:
 _OPENAI_CODEX_OAUTH_SESSIONS: dict[str, OpenAICodexOAuthSession] = {}
 
 
+class CodexDeviceAuthSession:
+    def __init__(self, process: subprocess.Popen[str]) -> None:
+        self.process = process
+        self.created_at = time.time()
+        self.verification_url = "https://auth.openai.com/codex/device"
+        self.user_code = ""
+        self.output: list[str] = []
+        self.returncode: int | None = None
+        self.lock = threading.Lock()
+
+    def snapshot(self, session_id: str) -> dict[str, Any]:
+        with self.lock:
+            output = "\n".join(self.output)[-2000:]
+            returncode = self.returncode
+            user_code = self.user_code
+            verification_url = self.verification_url
+        if returncode is None:
+            status = "waiting"
+            message = (
+                "Open the verification page and enter the one-time code. "
+                "Neyvia will detect completion automatically."
+            )
+        elif returncode == 0:
+            status = "completed"
+            message = "Codex device authentication completed; verifying the credential owner."
+        else:
+            status = "error"
+            message = "Codex device authentication stopped before a connection was detected."
+        return {
+            "providerId": "openai-codex",
+            "method": "device-auth",
+            "manualRequired": True,
+            "sessionId": session_id,
+            "verificationUrl": verification_url,
+            "userCode": user_code,
+            "expiresInSeconds": max(0, 900 - int(time.time() - self.created_at)),
+            "status": status,
+            "message": message,
+            "output": output,
+        }
+
+
+_CODEX_DEVICE_AUTH_SESSIONS: dict[str, CodexDeviceAuthSession] = {}
+_CODEX_DEVICE_AUTH_SESSIONS_LOCK = threading.Lock()
+
+
 class OpenRouterOAuthSession:
     def __init__(
         self,
@@ -1869,6 +1945,102 @@ class MiniMaxOAuthSession:
 
 
 _MINIMAX_OAUTH_SESSIONS: dict[str, MiniMaxOAuthSession] = {}
+
+
+def _capture_codex_device_auth(
+    session_id: str,
+    session: CodexDeviceAuthSession,
+) -> None:
+    code_pattern = re.compile(r"\b[A-Z0-9]{4,8}-[A-Z0-9]{4,8}\b")
+    url_pattern = re.compile(r"https://auth\.openai\.com/codex/device\b")
+    stream = session.process.stdout
+    try:
+        if stream is not None:
+            for raw_line in stream:
+                line = _clean_terminal_text(raw_line).strip()
+                if not line:
+                    continue
+                with session.lock:
+                    session.output.append(line)
+                    session.output = session.output[-40:]
+                    code_match = code_pattern.search(line)
+                    if code_match:
+                        session.user_code = code_match.group(0)
+                    url_match = url_pattern.search(line)
+                    if url_match:
+                        session.verification_url = url_match.group(0)
+        returncode = session.process.wait()
+    except Exception as exc:  # pragma: no cover - OS pipe failure.
+        with session.lock:
+            session.output.append(str(exc))
+        returncode = -1
+    with session.lock:
+        session.returncode = returncode
+
+
+def _codex_device_auth_session_status(session_id: str) -> dict[str, Any]:
+    clean_id = str(session_id or "").strip()
+    with _CODEX_DEVICE_AUTH_SESSIONS_LOCK:
+        session = _CODEX_DEVICE_AUTH_SESSIONS.get(clean_id)
+    if not session:
+        return {
+            "providerId": "openai-codex",
+            "method": "device-auth",
+            "status": "error",
+            "message": (
+                "The Codex device-auth process is no longer attached to this Neyvia "
+                "backend. Start this provider again."
+            ),
+        }
+    return session.snapshot(clean_id)
+
+
+def _start_codex_device_auth(cwd: Path) -> dict[str, Any]:
+    status = _openai_codex_oauth_status()
+    if status.get("authenticated"):
+        return {
+            "authenticated": True,
+            "providerId": "openai-codex",
+            "method": "device-auth",
+            "status": status,
+            "message": "OpenAI Codex OAuth is already connected on this runtime.",
+        }
+    command = shutil.which("codex")
+    if not command:
+        raise RuntimeError("Codex CLI is not installed on the Neyvia runtime host.")
+    with _CODEX_DEVICE_AUTH_SESSIONS_LOCK:
+        for old_session in _CODEX_DEVICE_AUTH_SESSIONS.values():
+            if old_session.process.poll() is None:
+                old_session.process.terminate()
+        _CODEX_DEVICE_AUTH_SESSIONS.clear()
+        process = subprocess.Popen(  # noqa: S603
+            [command, "login", "--device-auth"],
+            cwd=str(cwd),
+            env={**os.environ, "CODEX_HOME": str(_codex_home_path())},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            **hidden_windows_subprocess_kwargs(),
+        )
+        session_id = secrets.token_urlsafe(16)
+        session = CodexDeviceAuthSession(process)
+        _CODEX_DEVICE_AUTH_SESSIONS[session_id] = session
+    threading.Thread(
+        target=_capture_codex_device_auth,
+        args=(session_id, session),
+        daemon=True,
+        name=f"neyvia-codex-device-auth-{session_id[:6]}",
+    ).start()
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        snapshot = session.snapshot(session_id)
+        if snapshot.get("userCode") or snapshot.get("status") == "error":
+            return snapshot
+        time.sleep(0.1)
+    return session.snapshot(session_id)
 
 
 def _sha256_hex(value: str) -> str:
@@ -2138,77 +2310,6 @@ def _write_codex_auth_json(tokens: dict[str, Any], identity: dict[str, str]) -> 
         os.chmod(auth_path, 0o600)
     except OSError:
         pass
-
-
-def _sync_openai_codex_oauth_to_wsl_hermes(tokens: dict[str, Any], identity: dict[str, str]) -> dict[str, Any]:
-    """Seed the WSL Hermes auth store from the OAuth credential the app just created."""
-    if os.name != "nt" or not shutil.which("wsl"):
-        return {"synced": False, "reason": "wsl_unavailable"}
-    payload = _codex_auth_json_payload(tokens, identity)
-    script = r"""
-import json
-from pathlib import Path
-import sys
-
-payload = json.loads(sys.stdin.read() or "{}")
-codex_home = Path.home() / ".codex"
-codex_home.mkdir(parents=True, exist_ok=True)
-auth_path = codex_home / "auth.json"
-auth_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-try:
-    auth_path.chmod(0o600)
-except OSError:
-    pass
-
-hermes_root = Path.home() / ".hermes" / "hermes-agent"
-sys.path.insert(0, str(hermes_root))
-try:
-    from hermes_cli.auth import (
-        DEFAULT_CODEX_BASE_URL,
-        _import_codex_cli_tokens,
-        _save_codex_tokens,
-        _update_config_for_provider,
-        get_codex_auth_status,
-    )
-
-    imported = _import_codex_cli_tokens()
-    if not imported:
-        raise RuntimeError("Hermes could not import the freshly written Codex CLI tokens.")
-    _save_codex_tokens(imported)
-    config_path = _update_config_for_provider("openai-codex", DEFAULT_CODEX_BASE_URL)
-    status = get_codex_auth_status()
-    print(json.dumps({
-        "synced": bool(status.get("logged_in")),
-        "source": status.get("source") or "hermes-auth-store",
-        "configPath": str(config_path),
-    }))
-except Exception as exc:
-    print(json.dumps({"synced": False, "reason": str(exc)}))
-"""
-    try:
-        result = subprocess.run(
-            ["wsl", "python3", "-c", script],
-            input=json.dumps(payload),
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            capture_output=True,
-            timeout=45,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"synced": False, "reason": str(exc)}
-    output = (result.stdout or "").strip().splitlines()
-    if not output:
-        return {
-            "synced": False,
-            "reason": (result.stderr or f"wsl exited {result.returncode}").strip()[:300],
-        }
-    try:
-        parsed = json.loads(output[-1])
-    except json.JSONDecodeError:
-        return {"synced": False, "reason": output[-1][:300]}
-    return parsed if isinstance(parsed, dict) else {"synced": False, "reason": "invalid_sync_result"}
 
 
 def _base64url_no_padding(value: bytes) -> str:
@@ -2657,36 +2758,19 @@ def _normalize_auth_profiles(value: object) -> dict[str, Any]:
 
 
 def _write_openai_codex_auth_profile(tokens: dict[str, Any]) -> dict[str, str]:
+    """Persist one Codex OAuth refresh owner; never copy it into other CLIs."""
+
     identity = _openai_codex_identity(str(tokens["access"]))
     profile_name = identity.get("profileName") or "default"
     profile_id = f"openai-codex:{profile_name}"
-    credential: dict[str, Any] = {
-        "type": "oauth",
-        "provider": "openai-codex",
-        "access": tokens["access"],
-        "refresh": tokens["refresh"],
-        "expires": tokens["expires"],
-    }
-    for key in ("email", "accountId", "chatgptPlanType"):
-        if identity.get(key):
-            credential[key] = identity[key]
-    if tokens.get("id_token"):
-        credential["id_token"] = tokens["id_token"]
-    path = _openclaw_auth_profiles_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    store = _read_auth_profile_store(path)
-    profiles = _normalize_auth_profiles(store.get("profiles"))
-    profiles[profile_id] = credential
-    store["version"] = 1
-    store["profiles"] = profiles
-    path.write_text(json.dumps(store, indent=2), encoding="utf-8")
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
     _write_codex_auth_json(tokens, identity)
-    hermes_sync = _sync_openai_codex_oauth_to_wsl_hermes(tokens, identity)
-    return {"profileId": profile_id, "hermesSync": hermes_sync, **identity}
+    return {
+        "profileId": profile_id,
+        "credentialOwner": "codex-cli",
+        "refreshTokenCopies": "none",
+        "consumerBinding": "native-owner-or-loopback-broker",
+        **identity,
+    }
 
 
 def _write_minimax_openclaw_auth_profile(tokens: dict[str, Any], *, region: str) -> dict[str, str]:
@@ -2850,7 +2934,7 @@ def _complete_openclaw_codex_oauth(payload: dict[str, Any]) -> dict[str, Any]:
     session = _OPENAI_CODEX_OAUTH_SESSIONS.pop(session_id)
     code, state = _parse_openai_codex_authorization_input(callback)
     if state and state != session.state:
-        raise RuntimeError("OpenAI OAuth state mismatch. Start sign-in again from Syntelos.")
+        raise RuntimeError("OpenAI OAuth state mismatch. Start sign-in again from Neyvia.")
     tokens = _exchange_openai_codex_authorization_code(
         code,
         session.verifier,
@@ -2869,7 +2953,9 @@ def _complete_openclaw_codex_oauth(payload: dict[str, Any]) -> dict[str, Any]:
         ),
         "profileId": identity.get("profileId"),
         "email": identity.get("email"),
-        "hermesSync": identity.get("hermesSync"),
+        "credentialOwner": identity.get("credentialOwner"),
+        "refreshTokenCopies": identity.get("refreshTokenCopies"),
+        "consumerBinding": identity.get("consumerBinding"),
     }
 
 
@@ -2970,7 +3056,7 @@ def _request_minimax_oauth_code(region: str, challenge: str, state: str) -> dict
     if not user_code or not verification_url:
         raise RuntimeError("MiniMax OAuth authorization did not return a user code and verification URL.")
     if returned_state and returned_state != state:
-        raise RuntimeError("MiniMax OAuth state mismatch. Start sign-in again from Syntelos.")
+        raise RuntimeError("MiniMax OAuth state mismatch. Start sign-in again from Neyvia.")
     return payload
 
 
@@ -3150,44 +3236,80 @@ def _codex_cli_login_status() -> dict[str, Any]:
 def _openai_codex_oauth_status(
     session_secrets: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    state_root = Path(os.environ.get("OPENCLAW_STATE_DIR", str(Path.home() / ".openclaw")))
-    auth_store_path = state_root / "agents" / "main" / "agent" / "auth-profiles.json"
     authenticated = _provider_presence(
         ["openai-codex"],
         session_secrets=session_secrets,
     ).get("openai-codex", False)
     source = None
-    codex_status = _codex_cli_login_status()
+    credential_owner = None
+    broker_mode = str(
+        os.environ.get("NEYVIA_AUTH_BROKER_MODE")
+        or os.environ.get("FLUXIO_AUTH_BROKER_MODE")
+        or ""
+    ).strip().lower()
+    broker_url = str(os.environ.get("OPENAI_BASE_URL") or "").strip()
+    broker_configured = bool(
+        broker_mode == "codex-oauth"
+        and broker_url.lower().startswith(("http://127.0.0.1:", "http://localhost:"))
+        and (
+            os.environ.get("NEYVIA_BROKER_CLIENT_KEY")
+            or os.environ.get("CLIPROXY_API_KEY")
+        )
+    )
+    codex_status = (
+        {
+            "authenticated": False,
+            "source": None,
+            "message": "Native Codex probing skipped because the loopback broker owns OAuth.",
+            "probeSkipped": True,
+        }
+        if broker_configured
+        else _codex_cli_login_status()
+    )
     hermes_status: dict[str, Any] = {
         "authenticated": False,
         "source": None,
-        "message": "Hermes auth probing was not needed because local provider auth is already visible.",
+        "message": (
+            "Hermes may use the loopback OpenAI broker when it is configured. "
+            "Neyvia does not copy the Codex refresh token into Hermes."
+        ),
         "probeSkipped": True,
     }
-    if os.environ.get("FLUXIO_OPENAI_CODEX_OAUTH_PRESENT"):
+    if (
+        os.environ.get("NEYVIA_OPENAI_CODEX_OAUTH_PRESENT")
+        or os.environ.get("FLUXIO_OPENAI_CODEX_OAUTH_PRESENT")
+    ):
         source = "environment"
+        credential_owner = "external-runtime"
+    elif broker_configured:
+        source = "loopback-openai-broker"
+        credential_owner = "cliproxyapi"
     elif codex_status.get("authenticated"):
         authenticated = True
         source = str(codex_status.get("source") or "codex-cli")
-    elif _openclaw_auth_store_has_provider(auth_store_path, "openai-codex"):
-        source = "openclaw-auth-profile"
-    elif os.environ.get("OPENAI_API_KEY") or (session_secrets or {}).get("openai"):
-        source = "openai-api-key"
-    if not authenticated:
-        hermes_status = _wsl_hermes_openai_codex_status()
-        if hermes_status.get("authenticated"):
-            authenticated = True
-            source = str(hermes_status.get("source") or "hermes-auth-store")
+        credential_owner = "codex-cli"
     return {
         "authenticated": authenticated,
         "accountId": None,
         "expires": None,
-        "authStorePath": str(auth_store_path),
+        "authStorePath": str(_codex_home_path() / "auth.json"),
         "codexStatus": codex_status,
         "hermesStatus": hermes_status,
         "source": source,
+        "credentialOwner": credential_owner,
+        "refreshTokenCopies": "none",
+        "brokerConfigured": broker_configured,
+        "brokerUrl": broker_url if broker_configured else "",
+        "consumerBindings": {
+            "neyvia-own": "native-owner-or-loopback-broker",
+            "codex": "native-owner-or-loopback-broker",
+            "hermes": "loopback-openai-broker",
+            "openclaw": "loopback-openai-broker",
+            "opencode": "loopback-openai-broker",
+            "claude-code": "not-supported",
+        },
         "message": (
-            "OpenAI/Codex auth is visible to the web backend."
+            "OpenAI/Codex auth is visible through one refresh owner."
             if authenticated
             else "OpenAI/Codex auth is not visible to the web backend yet."
         ),
@@ -3253,7 +3375,7 @@ def _minimax_openclaw_auth_start(region: object = None) -> dict[str, Any]:
             "error": str(exc),
             "message": (
                 "MiniMax browser OAuth could not be started automatically. "
-                "Run this MiniMax broker command on the NAS or runtime host, then refresh Syntelos auth status."
+                "Run this MiniMax broker command on the NAS or runtime host, then refresh Neyvia auth status."
             ),
         }
 
@@ -3570,6 +3692,7 @@ class FluxioWebBackend:
         self._module_marketplace: Any | None = None
         self._neyvia_mcp: Any | None = None
         self._ecosystem_fabric: Any | None = None
+        self._provider_auth_queue_service: ProviderAuthQueue | None = None
         self.conversation_migration: dict[str, Any] | None = None
         capability_catalog = self.root / "config" / "capability_packs.json"
         if not capability_catalog.exists():
@@ -3589,6 +3712,77 @@ class FluxioWebBackend:
                         include_default_mcp_demo=False,
                     )
         return self._capability_os
+
+    @property
+    def provider_auth_queue(self) -> ProviderAuthQueue:
+        if self._provider_auth_queue_service is None:
+            with self._lazy_services_lock:
+                if self._provider_auth_queue_service is None:
+                    self._provider_auth_queue_service = ProviderAuthQueue(
+                        self.root,
+                        presence=lambda provider_ids: _provider_presence(
+                            provider_ids,
+                            session_secrets=self.provider_secrets,
+                        ),
+                    )
+        return self._provider_auth_queue_service
+
+    def _start_active_provider_auth(
+        self,
+        queue_state: dict[str, Any],
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Start only the current provider flow and retain no secret flow fields."""
+
+        for _ in range(max(1, len(queue_state.get("items") or []))):
+            action = queue_state.get("nextAction")
+            if not isinstance(action, dict):
+                return queue_state
+            provider_id = str(action.get("providerId") or "").strip()
+            existing_flow = action.get("flow")
+            if isinstance(existing_flow, dict) and existing_flow:
+                if provider_id == "openai-codex":
+                    session_id = str(existing_flow.get("sessionId") or "")
+                    refreshed_flow = _codex_device_auth_session_status(session_id)
+                    if refreshed_flow.get("status") != existing_flow.get("status"):
+                        return self.provider_auth_queue.record_flow(
+                            provider_id,
+                            refreshed_flow,
+                        )
+                return queue_state
+            if provider_id == "openai-codex":
+                flow = _start_codex_device_auth(self.root)
+            elif provider_id == "openrouter":
+                flow = _start_openrouter_oauth(
+                    payload.get("callbackBaseUrl")
+                    or payload.get("callback_base_url")
+                    or self.public_url,
+                    session_secrets=self.provider_secrets,
+                )
+            elif provider_id == "minimax-portal":
+                flow = _minimax_openclaw_auth_start(payload.get("region"))
+            elif provider_id == "anthropic":
+                flow = {
+                    "status": "manual_required",
+                    "manualRequired": True,
+                    "method": "official-interactive-or-enterprise",
+                    "command": "claude",
+                    "message": (
+                        "Start the official Claude Code CLI and choose Claude.ai, "
+                        "Anthropic Console, Bedrock, or Vertex authentication. "
+                        "Neyvia will detect the configured provider afterward."
+                    ),
+                }
+            else:
+                raise RuntimeError(f"Unsupported active provider: {provider_id}")
+            if bool(flow.get("authenticated")):
+                queue_state = self.provider_auth_queue.mark_connected(
+                    provider_id,
+                    str(flow.get("message") or "Connection detected."),
+                )
+                continue
+            return self.provider_auth_queue.record_flow(provider_id, flow)
+        return queue_state
 
     @property
     def module_marketplace(self) -> Any:
@@ -3876,6 +4070,10 @@ class FluxioWebBackend:
         _write_persisted_provider_secrets(self.root, self.provider_secrets)
         with _OPENROUTER_OAUTH_SESSIONS_LOCK:
             _OPENROUTER_OAUTH_SESSIONS.pop(clean_session_id, None)
+        self.provider_auth_queue.mark_connected(
+            "openrouter",
+            "OpenRouter connection detected.",
+        )
         return {
             "schema": "neyvia.openrouter_oauth_completion.v1",
             "providerId": "openrouter",
@@ -10512,6 +10710,31 @@ class FluxioWebBackend:
                     or None,
                 )
             return context_import.list_imports(root)
+        if command == "get_provider_auth_queue_command":
+            return self._start_active_provider_auth(
+                self.provider_auth_queue.status(),
+                payload,
+            )
+        if command == "start_provider_auth_queue_command":
+            provider_ids = payload.get("providerIds") or payload.get("provider_ids") or []
+            if not isinstance(provider_ids, list):
+                raise ValueError("providerIds must be a list.")
+            return self._start_active_provider_auth(
+                self.provider_auth_queue.start(provider_ids),
+                payload,
+            )
+        if command == "advance_provider_auth_queue_command":
+            return self._start_active_provider_auth(
+                self.provider_auth_queue.status(),
+                payload,
+            )
+        if command == "skip_provider_auth_queue_item_command":
+            state = self.provider_auth_queue.skip(
+                str(payload.get("providerId") or payload.get("provider_id") or "")
+            )
+            return self._start_active_provider_auth(state, payload)
+        if command == "cancel_provider_auth_queue_command":
+            return self.provider_auth_queue.cancel()
         if command == "get_provider_secret_presence_command":
             ids = payload.get("providerIds") or payload.get("provider_ids")
             return _provider_presence(
@@ -10530,6 +10753,8 @@ class FluxioWebBackend:
             return _openai_codex_oauth_status(session_secrets=self.provider_secrets)
         if command == "get_openai_codex_oauth_session_command":
             return _openclaw_codex_oauth_session_status()
+        if command == "start_codex_device_auth_command":
+            return _start_codex_device_auth(self.root)
         if command == "start_openai_codex_oauth_command":
             return _start_openclaw_codex_oauth(
                 {**os.environ, **self._provider_env()},
@@ -10537,7 +10762,13 @@ class FluxioWebBackend:
                 public_url=self.public_url,
             )
         if command == "complete_openai_codex_oauth_command":
-            return _complete_openclaw_codex_oauth(payload)
+            result = _complete_openclaw_codex_oauth(payload)
+            if result.get("authenticated"):
+                self.provider_auth_queue.mark_connected(
+                    "openai-codex",
+                    str(result.get("message") or "OpenAI / Codex connected."),
+                )
+            return result
         if command == "get_openrouter_oauth_status_command":
             return _openrouter_oauth_status(session_secrets=self.provider_secrets)
         if command == "start_openrouter_oauth_command":
@@ -10550,7 +10781,13 @@ class FluxioWebBackend:
         if command == "start_minimax_openclaw_auth_command":
             return _minimax_openclaw_auth_start(payload.get("region"))
         if command == "complete_minimax_openclaw_auth_command":
-            return _minimax_openclaw_auth_complete(payload)
+            result = _minimax_openclaw_auth_complete(payload)
+            if result.get("authenticated"):
+                self.provider_auth_queue.mark_connected(
+                    "minimax-portal",
+                    str(result.get("message") or "MiniMax connected."),
+                )
+            return result
         if command == "open_external_url_command":
             url = str(payload.get("url") or "").strip()
             if not url.startswith(("http://", "https://")):
