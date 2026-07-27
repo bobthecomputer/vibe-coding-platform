@@ -71,6 +71,7 @@ def run_opencode(
     model: str = "",
     title: str = "",
     variant: str = "",
+    mode: str = "mission",
 ) -> int:
     args = [opencode_command, "run", "--format", "json"]
     if model:
@@ -80,6 +81,28 @@ def run_opencode(
     if variant:
         args.extend(["--variant", variant])
     args.append(prompt)
+    operation_mode = "chat" if str(mode or "").strip().lower() == "chat" else "mission"
+    child_env = os.environ.copy()
+    if operation_mode == "chat":
+        child_env["OPENCODE_CONFIG_CONTENT"] = json.dumps(
+            {
+                "permission": {
+                    "*": "deny",
+                    "read": "allow",
+                    "glob": "allow",
+                    "grep": "allow",
+                    "lsp": "allow",
+                    "webfetch": "allow",
+                    "websearch": "allow",
+                    "edit": "deny",
+                    "bash": "deny",
+                    "task": "deny",
+                    "skill": "deny",
+                    "external_directory": "deny",
+                }
+            },
+            separators=(",", ":"),
+        )
 
     emit_event(
         kind="runtime.launch",
@@ -90,6 +113,10 @@ def run_opencode(
             "captureMode": "fresh-runtime-command",
             "model": model,
             "runtime": "opencode",
+            "operationMode": operation_mode,
+            "readOnlyEnforcement": (
+                "inline-deny-permissions" if operation_mode == "chat" else ""
+            ),
         },
     )
     child = subprocess.Popen(  # noqa: S603
@@ -100,6 +127,7 @@ def run_opencode(
         encoding="utf-8",
         errors="replace",
         bufsize=1,
+        env=child_env,
         **hidden_windows_subprocess_kwargs(),
     )
 
@@ -188,6 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", default="")
     parser.add_argument("--title", default="")
     parser.add_argument("--variant", default="")
+    parser.add_argument("--mode", default="mission", choices=["chat", "mission"])
     parser.add_argument("--prompt", required=True)
     args = parser.parse_args(argv)
     return run_opencode(
@@ -196,8 +225,10 @@ def main(argv: list[str] | None = None) -> int:
         model=args.model,
         title=args.title,
         variant=args.variant,
+        mode=args.mode,
     )
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

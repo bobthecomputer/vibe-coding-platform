@@ -113,6 +113,7 @@ class MissionRunBudget:
     focus_window_hours: int = 12
     run_until_behavior: str = "pause_on_failure"
     deadline_at: str | None = None
+    enforced: bool = False
 
 
 @dataclass
@@ -175,7 +176,9 @@ class MissionStateSnapshot:
     last_handoff_reason: str = ""
     route_change_count: int = 0
     parallel_agents: int = 1
+    observation_count: int = 3
     merge_policy: str = "best_score"
+    cross_mission_awareness: str = "observe"
     runtime_autonomy: dict[str, Any] = field(default_factory=dict)
     blocker_classification: dict[str, Any] = field(default_factory=dict)
     blocker_history: list[dict[str, Any]] = field(default_factory=list)
@@ -183,6 +186,12 @@ class MissionStateSnapshot:
     lane_control_receipts: list[dict[str, Any]] = field(default_factory=list)
     code_execution: dict[str, Any] = field(default_factory=dict)
     operator_value_feedback: dict[str, Any] = field(default_factory=dict)
+    preferred_host: str = ""
+    assigned_host: str = ""
+    host_lease_id: str = ""
+    host_locality: str = ""
+    lease_status: str = ""
+    worker_heartbeat_at: str = ""
 
 
 @dataclass
@@ -221,6 +230,407 @@ class DeliveryReceipt:
     source_session_id: str = ""
     evidence_path: str = ""
     screenshot_path: str = ""
+
+
+MISSION_RUN_SCHEMA_VERSION = "fluxio.mission_run.v1"
+MISSION_RUN_PHASES = (
+    "preflight",
+    "planner",
+    "executor",
+    "verifier",
+    "repair",
+    "final_report",
+)
+MISSION_RUN_STATUSES = (
+    "draft",
+    "queued",
+    "running",
+    "blocked",
+    "repair_needed",
+    "failed",
+    "completed",
+    "cancelled",
+)
+MISSION_RUN_TERMINAL_STATUSES = ("blocked", "failed", "completed", "cancelled")
+MISSION_RECEIPT_COMMON_SCHEMA_VERSION = "fluxio.mission_receipt.v1"
+NIGHT_READINESS_RECEIPT_SCHEMA_VERSION = "fluxio.night_readiness_receipt.v1"
+SKILL_BRIEF_SCHEMA_VERSION = "fluxio.skill_brief.v1"
+SUB_AGENT_RECEIPT_SCHEMA_VERSION = "fluxio.sub_agent_receipt.v1"
+PLAN_RECEIPT_SCHEMA_VERSION = "fluxio.plan_receipt.v1"
+EXECUTION_RECEIPT_SCHEMA_VERSION = "fluxio.execution_receipt.v1"
+VERIFICATION_RECEIPT_SCHEMA_VERSION = "fluxio.verification_receipt.v1"
+REPAIR_RECEIPT_SCHEMA_VERSION = "fluxio.repair_receipt.v1"
+FINAL_PROOF_RECEIPT_SCHEMA_VERSION = "fluxio.final_proof_receipt.v1"
+STUCK_MISSION_RECEIPT_SCHEMA_VERSION = "fluxio.stuck_mission_receipt.v1"
+STUCK_MISSION_RECEIPT_DECISIONS = ("blocked", "operator_needed")
+VERIFICATION_RECEIPT_DECISIONS = (
+    "accepted",
+    "repair_needed",
+    "blocked",
+    "operator_needed",
+)
+
+
+@dataclass
+class MissionReceiptBase:
+    schema: str
+    receipt_id: str
+    mission_id: str
+    phase: str
+    host: str
+    runtime: str
+    workspace: str
+    status: str
+    summary: str
+    generated_at: str = field(default_factory=utc_now_iso)
+    inputs: dict[str, Any] = field(default_factory=dict)
+    outputs: dict[str, Any] = field(default_factory=dict)
+    proof_paths: list[str] = field(default_factory=list)
+    next_action: str = ""
+    mission_run_id: str = ""
+    producer: str = "fluxio"
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class NightReadinessReceipt:
+    receipt_id: str
+    mission_id: str
+    host: str
+    runtime: str
+    workspace: str
+    status: str
+    summary: str
+    schema: str = NIGHT_READINESS_RECEIPT_SCHEMA_VERSION
+    generated_at: str = field(default_factory=utc_now_iso)
+    phase: str = "preflight"
+    checks: dict[str, Any] = field(default_factory=dict)
+    masked_keys: dict[str, str] = field(default_factory=dict)
+    failures: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    desktop_gateway_status: str = "unknown"
+    notification_channel: str = ""
+    inputs: dict[str, Any] = field(default_factory=dict)
+    outputs: dict[str, Any] = field(default_factory=dict)
+    proof_paths: list[str] = field(default_factory=list)
+    next_action: str = ""
+    mission_run_id: str = ""
+    producer: str = "fluxio"
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class SkillBrief:
+    brief_id: str
+    mission_id: str
+    task_brief: str
+    selected_skills: list[dict[str, Any]]
+    repo_specific_skills: list[dict[str, Any]]
+    allowed_tools: list[str]
+    forbidden_areas: list[str]
+    relevant_examples: list[str]
+    constraints: list[str]
+    known_failures: list[dict[str, Any]]
+    prior_successful_recipes: list[dict[str, Any]]
+    skill_count: int
+    generated_at: str = field(default_factory=utc_now_iso)
+    schema: str = SKILL_BRIEF_SCHEMA_VERSION
+    next_action: str = "Planner should choose from selected_skills and carry constraints forward."
+
+
+@dataclass
+class SubAgentReceipt:
+    receipt_id: str
+    mission_id: str
+    assignment: str
+    role: str
+    status: str
+    inputs: dict[str, Any]
+    files_inspected: list[str]
+    findings: list[dict[str, Any]]
+    confidence: float
+    proof_paths: list[str]
+    next_recommendation: str
+    generated_at: str = field(default_factory=utc_now_iso)
+    schema: str = SUB_AGENT_RECEIPT_SCHEMA_VERSION
+    phase: str = "sub_agent"
+    advisory_only: bool = True
+    mission_run_id: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class PlanReceipt:
+    receipt_id: str
+    mission_id: str
+    host: str
+    runtime: str
+    workspace: str
+    status: str
+    summary: str
+    goal_restatement: str
+    schema: str = PLAN_RECEIPT_SCHEMA_VERSION
+    generated_at: str = field(default_factory=utc_now_iso)
+    phase: str = "planner"
+    assumptions: list[str] = field(default_factory=list)
+    tasks: list[dict[str, Any]] = field(default_factory=list)
+    file_scope: list[str] = field(default_factory=list)
+    selected_skills: list[str] = field(default_factory=list)
+    forbidden_paths: list[str] = field(default_factory=list)
+    expected_changed_files: list[str] = field(default_factory=list)
+    expected_artifacts: list[str] = field(default_factory=list)
+    verification_ladder: list[str] = field(default_factory=list)
+    risk_level: str = "medium"
+    maximum_repair_loops: int = 1
+    inputs: dict[str, Any] = field(default_factory=dict)
+    outputs: dict[str, Any] = field(default_factory=dict)
+    proof_paths: list[str] = field(default_factory=list)
+    next_action: str = ""
+    mission_run_id: str = ""
+    producer: str = "fluxio"
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ExecutionReceipt:
+    receipt_id: str
+    mission_id: str
+    host: str
+    runtime: str
+    workspace: str
+    status: str
+    summary: str
+    schema: str = EXECUTION_RECEIPT_SCHEMA_VERSION
+    generated_at: str = field(default_factory=utc_now_iso)
+    phase: str = "executor"
+    tasks_attempted: list[str] = field(default_factory=list)
+    tasks_completed: list[str] = field(default_factory=list)
+    changed_files: list[str] = field(default_factory=list)
+    commands_run: list[dict[str, Any]] = field(default_factory=list)
+    stdout_summaries: list[str] = field(default_factory=list)
+    stderr_summaries: list[str] = field(default_factory=list)
+    errors_encountered: list[str] = field(default_factory=list)
+    skipped_work: list[str] = field(default_factory=list)
+    self_critique: str = ""
+    next_suggested_verifier_checks: list[str] = field(default_factory=list)
+    inputs: dict[str, Any] = field(default_factory=dict)
+    outputs: dict[str, Any] = field(default_factory=dict)
+    proof_paths: list[str] = field(default_factory=list)
+    next_action: str = ""
+    mission_run_id: str = ""
+    producer: str = "fluxio"
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class VerificationReceipt:
+    receipt_id: str
+    mission_id: str
+    host: str
+    runtime: str
+    workspace: str
+    status: str
+    summary: str
+    decision: str
+    schema: str = VERIFICATION_RECEIPT_SCHEMA_VERSION
+    generated_at: str = field(default_factory=utc_now_iso)
+    phase: str = "verifier"
+    passed: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
+    not_tested: list[str] = field(default_factory=list)
+    evidence_inspected: list[str] = field(default_factory=list)
+    satisfies_original_goal: bool = False
+    proof_gaps: list[str] = field(default_factory=list)
+    inputs: dict[str, Any] = field(default_factory=dict)
+    outputs: dict[str, Any] = field(default_factory=dict)
+    proof_paths: list[str] = field(default_factory=list)
+    next_action: str = ""
+    mission_run_id: str = ""
+    producer: str = "fluxio"
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class RepairReceipt:
+    receipt_id: str
+    mission_id: str
+    host: str
+    runtime: str
+    workspace: str
+    status: str
+    summary: str
+    schema: str = REPAIR_RECEIPT_SCHEMA_VERSION
+    generated_at: str = field(default_factory=utc_now_iso)
+    phase: str = "repair"
+    verifier_failure_summary: str = ""
+    repair_loop_index: int = 1
+    tasks_attempted: list[str] = field(default_factory=list)
+    changed_files: list[str] = field(default_factory=list)
+    commands_run: list[dict[str, Any]] = field(default_factory=list)
+    remaining_failures: list[str] = field(default_factory=list)
+    inputs: dict[str, Any] = field(default_factory=dict)
+    outputs: dict[str, Any] = field(default_factory=dict)
+    proof_paths: list[str] = field(default_factory=list)
+    next_action: str = ""
+    mission_run_id: str = ""
+    producer: str = "fluxio"
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class FinalProofReceipt:
+    receipt_id: str
+    mission_id: str
+    host: str
+    runtime: str
+    workspace: str
+    status: str
+    summary: str
+    final_mission_status: str
+    schema: str = FINAL_PROOF_RECEIPT_SCHEMA_VERSION
+    generated_at: str = field(default_factory=utc_now_iso)
+    phase: str = "final_report"
+    receipts_produced: list[MissionRunReceiptRef] = field(default_factory=list)
+    changed_files: list[str] = field(default_factory=list)
+    commands_run: list[dict[str, Any]] = field(default_factory=list)
+    artifacts: list[str] = field(default_factory=list)
+    verification_result: str = ""
+    proof_gaps: list[str] = field(default_factory=list)
+    operator_actions_needed: list[str] = field(default_factory=list)
+    follow_up_work: list[str] = field(default_factory=list)
+    inputs: dict[str, Any] = field(default_factory=dict)
+    outputs: dict[str, Any] = field(default_factory=dict)
+    proof_paths: list[str] = field(default_factory=list)
+    next_action: str = ""
+    mission_run_id: str = ""
+    producer: str = "fluxio"
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class StuckMissionReceipt:
+    receipt_id: str
+    mission_id: str
+    host: str
+    runtime: str
+    workspace: str
+    status: str
+    summary: str
+    decision: str
+    schema: str = STUCK_MISSION_RECEIPT_SCHEMA_VERSION
+    generated_at: str = field(default_factory=utc_now_iso)
+    phase: str = "watchdog"
+    stop_reason: str = ""
+    artifact_gate_status: str = "missing_required_output"
+    elapsed_minutes: int = 0
+    missing_output_event_count: int = 0
+    changed_files: list[str] = field(default_factory=list)
+    artifacts: list[Any] = field(default_factory=list)
+    latest_events: list[dict[str, Any]] = field(default_factory=list)
+    last_stdout: str = ""
+    inputs: dict[str, Any] = field(default_factory=dict)
+    outputs: dict[str, Any] = field(default_factory=dict)
+    proof_paths: list[str] = field(default_factory=list)
+    next_action: str = ""
+    mission_run_id: str = ""
+    producer: str = "fluxio-watchdog"
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class MissionRunReceiptRef:
+    receipt_id: str
+    kind: str
+    status: str
+    path: str = ""
+    summary: str = ""
+    producer_phase: str = ""
+    created_at: str = field(default_factory=utc_now_iso)
+    artifact_paths: list[str] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class MissionRunPhaseState:
+    phase: str
+    status: str = "pending"
+    attempt: int = 0
+    host_id: str = ""
+    runtime_id: str = ""
+    lease_id: str = ""
+    receipt_id: str = ""
+    receipt_path: str = ""
+    summary: str = ""
+    error: str = ""
+    started_at: str = ""
+    completed_at: str = ""
+    proof_paths: list[str] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class MissionRunProcessRef:
+    process_key: str
+    kind: str
+    command: str
+    cwd: str
+    host_id: str
+    pid: int = 0
+    parent_pid: int = 0
+    status: str = "registered"
+    started_at: str = field(default_factory=utc_now_iso)
+    heartbeat_at: str = ""
+    completed_at: str = ""
+    ttl_seconds: int = 0
+    port: int = 0
+    exit_code: int | None = None
+    stdout_tail_path: str = ""
+    stderr_tail_path: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class MissionRun:
+    mission_run_id: str
+    mission_id: str
+    workspace_id: str
+    objective: str
+    schema_version: str = MISSION_RUN_SCHEMA_VERSION
+    status: str = "draft"
+    current_phase: str = "preflight"
+    created_at: str = field(default_factory=utc_now_iso)
+    updated_at: str = field(default_factory=utc_now_iso)
+    started_at: str = ""
+    completed_at: str = ""
+    runtime_id: str = ""
+    runtime_kind: str = ""
+    profile_name: str = ""
+    run_profile: str = "standard"
+    workspace_root: str = ""
+    execution_root: str = ""
+    host_id: str = ""
+    preferred_host: str = ""
+    assigned_host: str = ""
+    host_locality: str = ""
+    job_id: str = ""
+    lease_id: str = ""
+    lease_status: str = ""
+    lease_heartbeat_at: str = ""
+    queue_reason: str = ""
+    blocked_reason: str = ""
+    file_scope: list[str] = field(default_factory=list)
+    forbidden_paths: list[str] = field(default_factory=list)
+    selected_skills: list[str] = field(default_factory=list)
+    required_artifacts: list[str] = field(default_factory=list)
+    changed_files: list[str] = field(default_factory=list)
+    artifact_paths: list[str] = field(default_factory=list)
+    proof_gaps: list[str] = field(default_factory=list)
+    event_stream_path: str = ""
+    final_report_path: str = ""
+    receipts: list[MissionRunReceiptRef] = field(default_factory=list)
+    phases: list[MissionRunPhaseState] = field(default_factory=list)
+    process_tree: list[MissionRunProcessRef] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -434,6 +844,12 @@ class DelegatedRuntimeSession:
     storage_mode: str = "unknown"
     host_locality: str = "unknown"
     execution_target_detail: str = ""
+    preferred_host: str = ""
+    assigned_host: str = ""
+    cluster_job_id: str = ""
+    host_lease_id: str = ""
+    lease_status: str = ""
+    worker_heartbeat_at: str = ""
     log_path: str = ""
     events_path: str = ""
     decision_path: str = ""
@@ -574,6 +990,7 @@ class AppCapabilityManifest:
     context_surfaces: list[AppContextSurface] = field(default_factory=list)
     action_hooks: list[AppActionHook] = field(default_factory=list)
     ui_hints: dict[str, Any] = field(default_factory=dict)
+    application_surface: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -781,7 +1198,12 @@ class Mission:
     updated_at: str = field(default_factory=utc_now_iso)
     title: str = ""
     run_budget: MissionRunBudget = field(
-        default_factory=lambda: MissionRunBudget(mode="Autopilot", max_runtime_seconds=43200)
+        default_factory=lambda: MissionRunBudget(
+            mode="Autopilot",
+            max_runtime_seconds=0,
+            focus_window_hours=0,
+            enforced=False,
+        )
     )
     verification_policy: MissionVerificationPolicy = field(
         default_factory=MissionVerificationPolicy
@@ -816,6 +1238,7 @@ class Mission:
     action_history: list[ActionExecutionRecord] = field(default_factory=list)
     delegated_runtime_sessions: list[DelegatedRuntimeSession] = field(default_factory=list)
     tutorial_context: dict[str, Any] = field(default_factory=dict)
+    mission_contract: dict[str, Any] = field(default_factory=dict)
     planner_loop_status: str = "idle"
     state: MissionStateSnapshot = field(default_factory=MissionStateSnapshot)
     proof: MissionProof = field(default_factory=MissionProof)
@@ -843,6 +1266,9 @@ class WorkspaceProfile:
     sync_direction: str = "bidirectional"
     sync_conflict_policy: str = "keep_newer_and_log"
     auto_sync_to_nas: bool = False
+    preferred_host: str = ""
+    assigned_host: str = ""
+    allow_nas_fallback: bool = False
     goals: list[str] = field(default_factory=list)
     enabled: bool = True
     created_at: str = field(default_factory=utc_now_iso)

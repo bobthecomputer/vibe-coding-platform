@@ -3,10 +3,11 @@ function cx(...values) {
 }
 
 /**
- * Compact Syntelos / Fluxio command-center mark.
- * Bracket frame plus pulse core reads as agent workbench, not marketing logo.
+ * Compact Neyvia / Fluxio command-center mark.
+ * Brand metaphor: mountain, road, and north star condensed into a bracket frame
+ * plus pulse core — agent workbench signal, not a marketing logo.
  */
-export function FluxioBrandMark({ className = "", size = "default", title = "Fluxio" }) {
+export function FluxioBrandMark({ className = "", size = "default", title = "Neyvia" }) {
   const dimension = size === "tiny" ? 17 : size === "compact" ? 22 : 28;
   return (
     <svg

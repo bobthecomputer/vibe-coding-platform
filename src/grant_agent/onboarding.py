@@ -366,7 +366,12 @@ def detect_onboarding_status(root: Path, *, force: bool = False) -> dict:
             "onboarding_status",
             _ONBOARDING_CACHE_TTL_SECONDS,
         )
-        if isinstance(persisted, dict):
+        # Older snapshots predate the progressive first-run contract. Treat
+        # them as stale immediately after an upgrade instead of hiding the new
+        # setup stages until the ordinary cache TTL expires.
+        if isinstance(persisted, dict) and isinstance(
+            persisted.get("progressiveSetup"), dict
+        ):
             _ONBOARDING_CACHE[cache_key] = (now, copy.deepcopy(persisted))
             return copy.deepcopy(persisted)
 
@@ -433,6 +438,12 @@ def detect_onboarding_status(root: Path, *, force: bool = False) -> dict:
         phone_ready=phone_ready,
     )
     tutorial = _build_tutorial(root, checks, profile_registry, setup_health)
+    # First run is a calm projection of this detailed doctor snapshot.  It is
+    # derived lazily here so legacy setup consumers keep their exact contract.
+    from .progressive_setup import build_progressive_setup
+
+    progressive_setup = build_progressive_setup(root, force=force)
+    setup_health["progressiveSetup"] = progressive_setup
     payload = {
         "platform": platform.system(),
         "workspaceRoot": str(root),
@@ -445,6 +456,7 @@ def detect_onboarding_status(root: Path, *, force: bool = False) -> dict:
         },
         "nextActions": next_actions,
         "setupHealth": setup_health,
+        "progressiveSetup": progressive_setup,
         "profileChoices": _profile_choices(profile_registry),
         "recommendedProfile": _recommended_profile(root, checks, profile_registry),
         "tutorial": tutorial,

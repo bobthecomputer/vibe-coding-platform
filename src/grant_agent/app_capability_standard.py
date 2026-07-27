@@ -20,6 +20,7 @@ from .models import (
     ConnectedAppSession,
     utc_now_iso,
 )
+from .application_surface import validate_application_surface_manifest
 
 SCHEMA_VERSION = "fluxio.app-capability/v0-draft"
 BRIDGE_VERSION = "fluxio.bridge/v0-draft"
@@ -31,6 +32,7 @@ SOLANTIR_PREVIEW_PROOF_MAX_AGE_HOURS = 36
 def manifest_schema() -> dict:
     return {
         "schemaVersion": SCHEMA_VERSION,
+        "optional": ["application_surface"],
         "required": [
             "manifest_id",
             "schema_version",
@@ -82,6 +84,11 @@ def validate_manifest_payload(payload: dict) -> list[str]:
             for field_name in required_fields:
                 if field_name not in item:
                     errors.append(f"{collection_name}[{index}] is missing {field_name}")
+    if "application_surface" in payload:
+        validation = validate_application_surface_manifest(payload)
+        errors.extend(
+            f"application_surface: {item}" for item in validation["errors"]
+        )
     return errors
 
 
@@ -1598,4 +1605,5 @@ def _to_manifest(payload: dict) -> AppCapabilityManifest:
         context_surfaces=[AppContextSurface(**item) for item in payload.get("context_surfaces", [])],
         action_hooks=[AppActionHook(**item) for item in payload.get("action_hooks", [])],
         ui_hints=dict(payload.get("ui_hints", {})),
+        application_surface=dict(payload.get("application_surface", {})),
     )

@@ -1,0 +1,1725 @@
+/* Neyvia Phase B: Chat | Orchestration product mode */
+
+.neyvia-product-mode-switch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line, #2a2f3a) 80%, transparent);
+  background: color-mix(in srgb, var(--panel, #12151c) 92%, transparent);
+}
+
+.neyvia-product-mode-switch button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--line, #2a2f3a);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted, #9aa3b5);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.neyvia-product-mode-switch button.active,
+.neyvia-product-mode-switch button[aria-selected="true"] {
+  background: color-mix(in srgb, var(--accent, #5b8cff) 22%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #5b8cff) 55%, var(--line, #2a2f3a));
+  color: var(--text, #e8ecf4);
+}
+
+.neyvia-product-mode-runtime {
+  margin-left: auto;
+  color: var(--muted, #9aa3b5);
+  font-size: 11px;
+}
+
+.neyvia-chat-live-actions,
+.neyvia-chat-roles-skills,
+.neyvia-orchestration-board {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 12px;
+  border: 1px solid var(--line, #2a2f3a);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--panel, #12151c) 88%, transparent);
+}
+
+.neyvia-chat-live-actions header,
+.neyvia-orch-head,
+.neyvia-orch-missions > header,
+.neyvia-orch-timeline > header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.neyvia-chat-live-actions header span,
+.neyvia-orch-head span,
+.neyvia-orch-missions > header span,
+.neyvia-orch-timeline > header span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted, #9aa3b5);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.neyvia-chat-live-actions-scroll,
+.neyvia-event-timeline-scroll {
+  max-height: 220px;
+  overflow: auto;
+  display: grid;
+  gap: 8px;
+  padding-right: 4px;
+}
+
+.neyvia-live-action-row,
+.neyvia-timeline-event {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--line, #2a2f3a) 70%, transparent);
+  background: color-mix(in srgb, var(--bg, #0b0d12) 55%, transparent);
+}
+
+.neyvia-timeline-event {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.neyvia-live-action-kind {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent, #5b8cff);
+}
+
+.neyvia-live-action-row p,
+.neyvia-timeline-event p,
+.neyvia-mission-summary-card p,
+.neyvia-empty-copy,
+.neyvia-skill-pack-row p {
+  margin: 4px 0 0;
+  color: var(--muted, #9aa3b5);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.neyvia-role-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.neyvia-role-chips button,
+.neyvia-agent-chip,
+.neyvia-orch-add-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line, #2a2f3a);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text, #e8ecf4);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.neyvia-role-chips button.active {
+  background: color-mix(in srgb, var(--accent, #5b8cff) 20%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #5b8cff) 50%, var(--line, #2a2f3a));
+}
+
+.neyvia-skill-pack-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 220px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+
+.neyvia-skill-pack-row label,
+.neyvia-orch-role-card label {
+  display: grid;
+  gap: 4px;
+}
+
+.neyvia-skill-pack-row span,
+.neyvia-orch-role-card label > span {
+  font-size: 11px;
+  color: var(--muted, #9aa3b5);
+}
+
+.neyvia-skill-pack-row select,
+.neyvia-orch-role-card select,
+.neyvia-orch-role-card textarea {
+  width: 100%;
+  border: 1px solid var(--line, #2a2f3a);
+  border-radius: 8px;
+  background: var(--bg, #0b0d12);
+  color: var(--text, #e8ecf4);
+  font: inherit;
+  font-size: 12px;
+  padding: 6px 8px;
+}
+
+.neyvia-orch-role-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.neyvia-orch-role-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line, #2a2f3a);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg, #0b0d12) 70%, transparent);
+}
+
+.neyvia-orch-role-card header {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.neyvia-orch-agent-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.neyvia-agent-chip em,
+.neyvia-agent-chip strong {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--muted, #9aa3b5);
+}
+
+.neyvia-mission-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.neyvia-mission-summary-card {
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  padding: 12px;
+  border: 1px solid var(--line, #2a2f3a);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg, #0b0d12) 65%, transparent);
+  color: inherit;
+  cursor: pointer;
+}
+
+.neyvia-mission-summary-card.active {
+  border-color: color-mix(in srgb, var(--accent, #5b8cff) 55%, var(--line, #2a2f3a));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent, #5b8cff) 35%, transparent);
+}
+
+.neyvia-mission-summary-card > span,
+.neyvia-mission-summary-card small {
+  color: var(--muted, #9aa3b5);
+  font-size: 11px;
+}
+
+.neyvia-orchestration-board .tone-good { color: #6dcea3; }
+.neyvia-orchestration-board .tone-warn { color: #e0b35a; }
+.neyvia-orchestration-board .tone-failed { color: #e57373; }
+
+.fluxos-shell .neyvia-product-mode-switch {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+@media (max-width: 720px) {
+  .neyvia-skill-pack-row {
+    grid-template-columns: 1fr;
+  }
+
+  .neyvia-product-mode-runtime {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .neyvia-live-action-row {
+    grid-template-columns: 56px minmax(0, 1fr);
+  }
+
+  .neyvia-live-action-row em {
+    grid-column: 2;
+  }
+}
+
+/* Neyvia daily surface: current work first, evidence on demand. */
+
+.neyvia-critical-surface {
+  width: min(980px, calc(100% - 64px));
+  margin: clamp(28px, 5dvh, 64px) auto 0;
+  color: var(--text, #f4f4f5);
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.neyvia-critical-head,
+.neyvia-critical-head > div,
+.neyvia-critical-status,
+.neyvia-critical-proof span {
+  display: flex;
+  align-items: center;
+}
+
+.neyvia-critical-head {
+  min-height: 48px;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.neyvia-critical-head > div {
+  gap: 12px;
+}
+
+.neyvia-critical-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: rgba(244, 244, 245, 0.66);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.neyvia-critical-head strong {
+  font-size: 12px;
+  font-weight: 680;
+}
+
+.neyvia-critical-status {
+  gap: 7px;
+  color: rgba(244, 244, 245, 0.72);
+  font-size: 12px;
+  text-transform: capitalize;
+}
+
+.neyvia-critical-status i {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.neyvia-critical-status.tone-good { color: #82d8aa; }
+.neyvia-critical-status.tone-warn { color: #e4bc70; }
+.neyvia-critical-status.tone-failed { color: #ee8a8a; }
+
+.neyvia-critical-work {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 28px;
+  align-items: end;
+  min-height: 168px;
+  padding: 30px 0 32px;
+}
+
+.neyvia-critical-copy {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.neyvia-critical-copy p,
+.neyvia-critical-copy span {
+  margin: 0;
+  color: rgba(244, 244, 245, 0.58);
+  font-size: 12px;
+}
+
+.neyvia-critical-copy p {
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.neyvia-critical-copy h2 {
+  overflow: hidden;
+  margin: 0;
+  color: #fff;
+  font-size: clamp(26px, 3vw, 42px);
+  font-weight: 720;
+  letter-spacing: -0.035em;
+  line-height: 1.02;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.neyvia-critical-copy span {
+  max-width: 720px;
+  line-height: 1.5;
+}
+
+.neyvia-critical-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.neyvia-critical-actions button {
+  min-height: 38px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.045);
+  color: rgba(255, 255, 255, 0.88);
+  padding: 0 14px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 680;
+  cursor: pointer;
+}
+
+.neyvia-critical-actions button.primary {
+  border-color: rgba(255, 255, 255, 0.86);
+  background: rgba(255, 255, 255, 0.92);
+  color: #09090b;
+}
+
+.neyvia-critical-actions button:focus-visible,
+.neyvia-critical-disclosure > summary:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+}
+
+.neyvia-critical-proof {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 12px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.neyvia-critical-proof span {
+  gap: 6px;
+  color: rgba(244, 244, 245, 0.54);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.neyvia-critical-proof .tone-good { color: #82d8aa; }
+.neyvia-critical-proof .tone-warn { color: #e4bc70; }
+
+.neyvia-critical-updates {
+  display: grid;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.neyvia-critical-updates article {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  min-height: 36px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+  font-size: 11px;
+}
+
+.neyvia-critical-updates span,
+.neyvia-critical-updates em {
+  color: rgba(244, 244, 245, 0.48);
+  font-style: normal;
+}
+
+.neyvia-critical-updates span {
+  text-transform: uppercase;
+}
+
+.neyvia-critical-disclosure {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.neyvia-critical-disclosure > summary {
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+  color: rgba(244, 244, 245, 0.56);
+  font-size: 11px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.neyvia-critical-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.neyvia-critical-disclosure > summary::after {
+  content: "+";
+  margin-left: auto;
+  color: rgba(244, 244, 245, 0.72);
+  font-size: 18px;
+  font-weight: 400;
+}
+
+.neyvia-critical-disclosure[open] > summary::after {
+  content: "?";
+}
+
+.neyvia-critical-disclosure-body {
+  display: grid;
+  gap: 10px;
+  padding: 0 0 16px;
+}
+
+.neyvia-critical-disclosure-body > .neyvia-chat-roles-skills {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 8px 0;
+}
+
+.neyvia-critical-disclosure-body > p {
+  margin: 0;
+  color: rgba(244, 244, 245, 0.54);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.neyvia-orchestration-canvas {
+  gap: 0;
+  min-height: 540px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.neyvia-orchestration-canvas > .neyvia-orch-head {
+  min-height: 52px;
+  padding: 0 2px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.neyvia-orchestration-canvas > .neyvia-orch-head > div {
+  display: grid;
+  gap: 4px;
+}
+
+.fluxos-builder[data-builder-clarity-mode="focus"] > .fluxos-builder-main > .fluxos-section-head,
+.fluxos-builder[data-builder-clarity-mode="focus"] > .fluxos-builder-main > .fluxos-live-data-banner,
+.fluxos-builder[data-builder-clarity-mode="focus"] > .fluxos-builder-main > .neyvia-orchestration-board ~ * {
+  display: none;
+}
+
+.neyvia-orch-primary-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  border: 1px solid rgba(255, 255, 255, 0.86);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #09090b;
+  padding: 0 13px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.neyvia-orch-current {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 24px;
+  align-items: end;
+  min-height: 190px;
+  padding: 34px 2px;
+}
+
+.neyvia-orch-current > div:first-child {
+  display: grid;
+  gap: 8px;
+}
+
+.neyvia-orch-current p,
+.neyvia-orch-current span {
+  margin: 0;
+  color: rgba(244, 244, 245, 0.56);
+  font-size: 12px;
+}
+
+.neyvia-orch-current p {
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.neyvia-orch-current h2 {
+  margin: 0;
+  color: #fff;
+  font-size: clamp(28px, 3vw, 44px);
+  letter-spacing: -0.035em;
+  line-height: 1.05;
+}
+
+.neyvia-orch-current-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.neyvia-orch-current-actions button,
+.neyvia-orch-disclosure > .neyvia-orch-add-role {
+  min-height: 36px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.045);
+  color: rgba(255, 255, 255, 0.88);
+  padding: 0 12px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.neyvia-orch-queue {
+  display: grid;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.neyvia-orch-queue > button {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) 90px minmax(120px, auto);
+  gap: 10px;
+  align-items: center;
+  min-height: 48px;
+  border: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  background: transparent;
+  color: rgba(244, 244, 245, 0.78);
+  padding: 0 2px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.neyvia-orch-queue > button.active {
+  color: #fff;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.045), transparent 72%);
+}
+
+.neyvia-orch-queue > button i {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.neyvia-orch-queue > button i.tone-good { color: #82d8aa; }
+.neyvia-orch-queue > button i.tone-warn { color: #e4bc70; }
+.neyvia-orch-queue > button i.tone-failed { color: #ee8a8a; }
+
+.neyvia-orch-queue > button span,
+.neyvia-orch-queue > button em {
+  overflow: hidden;
+  color: rgba(244, 244, 245, 0.48);
+  font-size: 11px;
+  font-style: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.neyvia-orch-queue > p {
+  margin: 0;
+  padding: 22px 2px;
+  color: rgba(244, 244, 245, 0.5);
+  font-size: 12px;
+}
+
+.neyvia-orch-proof {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  min-height: 44px;
+  color: rgba(244, 244, 245, 0.5);
+  font-size: 11px;
+}
+
+.neyvia-orch-proof span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.neyvia-orch-proof strong {
+  color: #82d8aa;
+  font-size: 11px;
+}
+
+.neyvia-orch-disclosure {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.neyvia-orch-disclosure > summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: rgba(244, 244, 245, 0.56);
+  font-size: 11px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.neyvia-orch-disclosure > summary::-webkit-details-marker { display: none; }
+.neyvia-orch-disclosure > summary::after { content: "+"; margin-left: auto; font-size: 18px; }
+.neyvia-orch-disclosure[open] > summary::after { content: "?"; }
+
+.neyvia-orch-disclosure > .neyvia-orch-add-role {
+  margin-bottom: 10px;
+}
+
+.neyvia-orch-disclosure > .neyvia-orch-role-grid,
+.neyvia-orch-disclosure > .neyvia-event-timeline-scroll {
+  margin-bottom: 16px;
+}
+
+.fluxos-shell.surface-agent .fluxos-agent-grid[data-agent-start-surface="true"] .fluxos-agent-start-surface,
+.reference-shell.surface-agent .fluxos-agent-grid[data-agent-start-surface="true"] .fluxos-agent-start-surface {
+  min-height: auto !important;
+  padding-top: clamp(34px, 6dvh, 72px);
+}
+
+.fluxos-shell.surface-agent .fluxos-agent-grid[data-agent-start-surface="true"] .fluxos-agent-start-title,
+.reference-shell.surface-agent .fluxos-agent-grid[data-agent-start-surface="true"] .fluxos-agent-start-title {
+  margin-top: 0 !important;
+}
+
+.fluxos-shell.surface-agent .neyvia-critical-surface + .fluxos-agent-start-surface .fluxos-agent-start-title,
+.reference-shell.surface-agent .neyvia-critical-surface + .fluxos-agent-start-surface .fluxos-agent-start-title {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .neyvia-critical-surface {
+    width: calc(100% - 28px);
+    margin-top: 20px;
+  }
+
+  .neyvia-critical-head,
+  .neyvia-critical-head > div {
+    align-items: flex-start;
+  }
+
+  .neyvia-critical-head > div {
+    display: grid;
+    gap: 4px;
+  }
+
+  .neyvia-critical-work {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+    min-height: 0;
+    padding: 24px 0;
+  }
+
+  .neyvia-critical-copy h2 {
+    font-size: 28px;
+    white-space: normal;
+  }
+
+  .neyvia-critical-actions button {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
+
+  .neyvia-critical-proof {
+    display: grid;
+    gap: 9px;
+  }
+
+  .neyvia-critical-proof span {
+    white-space: normal;
+  }
+
+  .neyvia-critical-updates article {
+    grid-template-columns: 50px minmax(0, 1fr);
+  }
+
+  .neyvia-critical-updates em {
+    grid-column: 2;
+  }
+
+  .neyvia-critical-disclosure-body .neyvia-skill-pack-row {
+    grid-template-columns: 1fr;
+  }
+
+  .neyvia-orch-current {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+    padding: 26px 0;
+  }
+
+  .neyvia-orchestration-canvas > .neyvia-orch-head {
+    align-items: start;
+    min-height: 72px;
+    padding-top: 12px;
+  }
+
+  .neyvia-orchestration-canvas > .neyvia-orch-head > div {
+    min-width: 0;
+  }
+
+  .neyvia-orch-primary-action {
+    flex: 0 0 auto;
+  }
+
+  .neyvia-orch-current h2 {
+    font-size: 30px;
+  }
+
+  .neyvia-orch-queue > button {
+    grid-template-columns: 12px minmax(0, 1fr) auto;
+    padding: 8px 0;
+  }
+
+  .neyvia-orch-queue > button em {
+    grid-column: 2 / -1;
+  }
+}
+
+/* Unified conversation rail: type lives here, never as a second top-level switch. */
+
+.fluxos-shell[data-neyvia-shell="true"][data-neyvia-surface][data-neyvia-show-labels] {
+  grid-template-columns: 248px minmax(0, 1fr) !important;
+}
+
+.neyvia-conversation-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+  border-right: 1px solid rgba(255, 255, 255, 0.075);
+  background: #080809;
+  padding: 14px 12px 12px;
+  color: #f4f4f5;
+}
+
+.neyvia-sidebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #f4f4f5;
+  padding: 4px 7px;
+  text-align: left;
+}
+
+.neyvia-sidebar-brand > img {
+  width: 27px;
+  height: 27px;
+  border-radius: 8px;
+  object-fit: cover;
+}
+
+.neyvia-sidebar-brand > strong {
+  font-size: 14px;
+  letter-spacing: -0.015em;
+}
+
+.neyvia-conversation-create {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+.neyvia-conversation-create button,
+.neyvia-conversation-search,
+.neyvia-context-atlas > button {
+  min-height: 38px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.035);
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.neyvia-conversation-create button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.neyvia-conversation-create button:first-child {
+  border-color: rgba(255, 255, 255, 0.78);
+  background: rgba(255, 255, 255, 0.92);
+  color: #09090b;
+}
+
+.neyvia-conversation-create .neyvia-sidebar-workflows {
+  border-color: transparent;
+  background: transparent;
+  color: rgba(244, 244, 245, 0.66);
+}
+
+.neyvia-conversation-create .neyvia-sidebar-workflows:hover,
+.neyvia-conversation-create .neyvia-sidebar-workflows[aria-current="page"] {
+  border-color: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.065);
+  color: #fff;
+}
+
+.neyvia-conversation-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 9px;
+}
+
+.neyvia-conversation-search svg {
+  color: rgba(244, 244, 245, 0.48);
+}
+
+.neyvia-conversation-search input {
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+}
+
+.neyvia-conversation-list {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+
+.neyvia-conversation-list > button {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 2px 5px;
+  align-items: center;
+  min-height: 42px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  padding: 6px 7px;
+  color: rgba(244, 244, 245, 0.73);
+  text-align: left;
+  cursor: pointer;
+}
+
+.neyvia-conversation-list > button:hover,
+.neyvia-conversation-list > button.kind-active:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+}
+
+.neyvia-conversation-list > button.kind-active {
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.neyvia-conversation-list > button.is-selected {
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 2px 0 0 rgba(255, 255, 255, 0.9);
+  color: #fff;
+}
+
+.neyvia-conversation-list > button[data-conversation-opening="true"] {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.neyvia-conversation-list > button svg {
+  color: rgba(244, 244, 245, 0.45);
+}
+
+.neyvia-conversation-list > button span {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 580;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.neyvia-conversation-list > button small {
+  color: rgba(244, 244, 245, 0.36);
+  font-size: 10px;
+}
+
+.neyvia-conversation-list > button em {
+  grid-column: 2 / -1;
+  overflow: hidden;
+  color: rgba(244, 244, 245, 0.4);
+  font-size: 10px;
+  font-style: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.neyvia-conversation-list > p {
+  margin: 0;
+  padding: 12px 8px;
+  color: rgba(244, 244, 245, 0.48);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.neyvia-conversation-sidebar > footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  color: rgba(244, 244, 245, 0.42);
+  font-size: 10px;
+}
+
+.neyvia-sidebar-footer {
+  flex-direction: column;
+  align-items: stretch !important;
+  gap: 5px !important;
+  margin-top: auto;
+  border-top: 0;
+  padding-top: 8px;
+}
+
+.neyvia-sidebar-footer nav {
+  display: grid;
+  gap: 3px;
+}
+
+.neyvia-sidebar-footer nav button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 36px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(244, 244, 245, 0.62);
+  padding: 0 8px;
+  font: inherit;
+  font-size: 11.5px;
+  text-align: left;
+}
+
+.neyvia-sidebar-footer nav button:hover,
+.neyvia-sidebar-footer nav button[aria-current="page"] {
+  border-color: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.055);
+  color: #fff;
+}
+
+.neyvia-sidebar-footer > small {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px 0;
+  color: rgba(244, 244, 245, 0.32);
+  font-size: 9.5px;
+}
+
+.neyvia-sidebar-brand:active,
+.neyvia-conversation-create button:active,
+.neyvia-sidebar-footer nav button:active {
+  transform: scale(0.985);
+}
+
+/* The catalogue is a quiet list, not another dashboard. */
+.neyvia-workflows-surface {
+  width: min(920px, calc(100% - 40px));
+  margin: 0 auto;
+  padding: 42px 0 80px;
+}
+
+.neyvia-workflows-surface > header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 20px;
+  align-items: end;
+  padding: 0 2px 24px;
+}
+
+.neyvia-workflows-surface > header span {
+  color: rgba(244, 244, 245, 0.46);
+  font-size: 11px;
+  font-weight: 680;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.neyvia-workflows-surface h1 {
+  margin: 8px 0 7px;
+  color: #f4f4f5;
+  font-size: clamp(24px, 3vw, 34px);
+  font-weight: 660;
+  letter-spacing: -0.035em;
+}
+
+.neyvia-workflows-surface > header p {
+  max-width: 62ch;
+  margin: 0;
+  color: rgba(244, 244, 245, 0.56);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.neyvia-workflows-surface > header > strong {
+  color: rgba(244, 244, 245, 0.7);
+  font-size: 12px;
+}
+
+.neyvia-workflow-list {
+  display: grid;
+}
+
+.neyvia-workflow-list > article {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 240px);
+  gap: 28px;
+  align-items: center;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  padding: 20px 2px;
+}
+
+.neyvia-workflow-list > article:last-child {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.neyvia-workflow-list > article[data-runnable="false"] {
+  opacity: 0.58;
+}
+
+.neyvia-workflow-copy {
+  display: grid;
+  gap: 6px;
+}
+
+.neyvia-workflow-copy > strong {
+  color: #f4f4f5;
+  font-size: 15px;
+  font-weight: 640;
+}
+
+.neyvia-workflow-copy > p {
+  margin: 0;
+}
+
+.neyvia-workflow-copy ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 18px;
+  margin: 3px 0 0;
+  padding: 0;
+  list-style-position: inside;
+  color: rgba(244, 244, 245, 0.42);
+  font-size: 10.5px;
+}
+
+.neyvia-workflow-action {
+  display: grid;
+  gap: 8px;
+  justify-items: stretch;
+}
+
+.neyvia-workflow-action small {
+  color: rgba(244, 244, 245, 0.44);
+  font-size: 10px;
+  text-align: right;
+}
+
+.neyvia-workflow-action button,
+.neyvia-workflows-surface > footer button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.055);
+  color: #f4f4f5;
+  padding: 0 11px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 620;
+}
+
+.neyvia-workflow-action button:active,
+.neyvia-workflows-surface > footer button:active {
+  transform: scale(0.985);
+}
+
+.neyvia-workflows-surface > footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 18px;
+}
+
+.neyvia-approval-mode {
+  display: grid;
+  grid-template-columns: minmax(140px, 0.7fr) auto minmax(220px, 1fr);
+  gap: 10px 18px;
+  align-items: center;
+  border-top: 1px solid rgba(255, 255, 255, 0.075);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
+  padding: 10px 2px;
+}
+
+.neyvia-approval-mode > div:first-child {
+  display: grid;
+  gap: 2px;
+}
+
+.neyvia-approval-mode > div:first-child strong {
+  color: rgba(244, 244, 245, 0.86);
+  font-size: 11px;
+}
+
+.neyvia-approval-mode [role="group"] {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.neyvia-approval-mode [role="group"] button {
+  min-height: 27px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(244, 244, 245, 0.52);
+  padding: 0 9px;
+  font: inherit;
+  font-size: 10px;
+}
+
+.neyvia-approval-mode [role="group"] button[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.neyvia-approval-mode > small {
+  color: rgba(244, 244, 245, 0.42);
+  font-size: 9.5px;
+  line-height: 1.4;
+}
+
+.neyvia-subagent-overview {
+  border-top: 1px solid rgba(255, 255, 255, 0.075);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
+  padding: 10px 2px;
+}
+
+.neyvia-subagent-overview > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.neyvia-subagent-overview > summary::-webkit-details-marker {
+  display: none;
+}
+
+.neyvia-subagent-overview > summary strong {
+  color: rgba(244, 244, 245, 0.78);
+  font-size: 11px;
+}
+
+.neyvia-subagent-overview > div {
+  display: grid;
+  gap: 3px;
+  padding-top: 8px;
+}
+
+.neyvia-subagent-overview .neyvia-subagent-row {
+  display: grid;
+  grid-template-columns: 8px minmax(120px, 0.7fr) auto minmax(180px, 1fr);
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.neyvia-subagent-row > i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(244, 244, 245, 0.34);
+}
+
+.neyvia-subagent-row[data-blocking="true"] > i {
+  background: var(--neyvia-warn, #f0a63c);
+}
+
+.neyvia-preview-recommendation {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: 7px;
+  align-items: center;
+  width: 100%;
+  margin-top: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.035);
+  color: rgba(244, 244, 245, 0.8);
+  padding: 7px 9px;
+  text-align: left;
+}
+
+.neyvia-preview-recommendation small {
+  overflow: hidden;
+  color: rgba(244, 244, 245, 0.44);
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.neyvia-selected-conversation-banner,
+.neyvia-selected-conversation-footer {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  justify-content: space-between;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  padding: 12px 14px;
+}
+
+.neyvia-selected-conversation-banner > div,
+.neyvia-selected-conversation-footer {
+  min-width: 0;
+}
+
+.neyvia-selected-conversation-banner span,
+.neyvia-selected-conversation-footer span {
+  color: rgba(244, 244, 245, 0.48);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.neyvia-selected-conversation-banner strong,
+.neyvia-selected-conversation-footer strong {
+  display: block;
+  margin-top: 3px;
+  color: #fff;
+  font-size: 13px;
+}
+
+.neyvia-selected-conversation-banner p {
+  margin: 4px 0 0;
+  color: rgba(244, 244, 245, 0.55);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.neyvia-selected-conversation-banner button,
+.neyvia-selected-conversation-footer button {
+  flex: 0 0 auto;
+  min-height: 34px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.07);
+  padding: 0 11px;
+  color: #fff;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.neyvia-selected-conversation-footer {
+  align-items: center;
+}
+
+.neyvia-question-branch {
+  display: grid;
+  grid-template-columns: minmax(180px, 0.8fr) minmax(240px, 1.5fr) auto;
+  gap: 10px;
+  align-items: center;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  padding: 14px 0;
+}
+
+.neyvia-question-branch > div {
+  display: grid;
+  gap: 3px;
+}
+
+.neyvia-question-branch strong { font-size: 12px; }
+.neyvia-question-branch span { color: rgba(244, 244, 245, 0.5); font-size: 10px; }
+.neyvia-question-branch input {
+  min-height: 38px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.035);
+  padding: 0 11px;
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+}
+.neyvia-question-branch button,
+.neyvia-context-atlas > button {
+  min-height: 36px;
+  padding: 0 11px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.neyvia-context-atlas {
+  display: grid;
+  gap: 0;
+  padding-bottom: 14px;
+}
+.neyvia-context-atlas > button { justify-self: start; margin-bottom: 8px; }
+.neyvia-context-atlas article {
+  display: grid;
+  gap: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.065);
+  padding: 10px 0;
+}
+.neyvia-context-atlas article strong { font-size: 11px; }
+.neyvia-context-atlas article p,
+.neyvia-context-atlas > p { margin: 0; color: rgba(244, 244, 245, 0.58); font-size: 11px; line-height: 1.45; }
+.neyvia-context-atlas article small { color: rgba(244, 244, 245, 0.38); font-size: 10px; }
+
+/* Constellation encodes durable lifecycle state, dependencies, and evidence. */
+
+.neyvia-constellation {
+  position: relative;
+  display: flex;
+  gap: 28px;
+  min-height: 290px;
+  overflow-x: auto;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
+  padding: 22px 2px;
+}
+
+.neyvia-constellation-wave {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  align-content: start;
+  gap: 9px;
+  flex: 0 0 min(250px, 34vw);
+}
+
+.neyvia-constellation-wave:not(:last-of-type)::after {
+  content: "";
+  position: absolute;
+  top: 52px;
+  right: -23px;
+  width: 18px;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.neyvia-constellation-wave > header,
+.neyvia-focus-grid > header,
+.neyvia-synthesis-gate > div,
+.neyvia-focus-grid article > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.neyvia-constellation-wave > header span,
+.neyvia-focus-grid > header span,
+.neyvia-synthesis-gate span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: rgba(244, 244, 245, 0.52);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.neyvia-constellation-wave > header small { color: rgba(244, 244, 245, 0.38); font-size: 10px; }
+.neyvia-constellation-wave > div { display: grid; gap: 8px; }
+
+.neyvia-agent-node {
+  position: relative;
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  gap: 4px 7px;
+  min-height: 94px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 10px;
+  background: #0c0c0e;
+  padding: 11px;
+  color: rgba(244, 244, 245, 0.78);
+  text-align: left;
+  cursor: pointer;
+  transform: translateZ(0);
+  animation: neyvia-node-arrive 260ms cubic-bezier(.2,.8,.2,1) both;
+}
+
+.neyvia-agent-node[aria-pressed="true"] {
+  border-color: rgba(255, 255, 255, 0.55);
+  background: #141416;
+}
+
+.neyvia-agent-node > i {
+  width: 7px;
+  height: 7px;
+  margin-top: 4px;
+  border-radius: 999px;
+  background: rgba(244, 244, 245, 0.38);
+}
+.neyvia-agent-node > strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.neyvia-agent-node > span { color: rgba(244, 244, 245, 0.48); font-size: 10px; text-transform: capitalize; }
+.neyvia-agent-node > small { grid-column: 2 / -1; color: rgba(244, 244, 245, 0.45); font-size: 10px; }
+.neyvia-agent-node > em { grid-column: 2 / -1; overflow: hidden; color: rgba(244, 244, 245, 0.34); font-size: 9px; font-style: normal; text-overflow: ellipsis; white-space: nowrap; }
+.neyvia-agent-node.stage-allocating > i,
+.neyvia-agent-node.stage-packing_context > i,
+.neyvia-agent-node.stage-isolating_workspace > i,
+.neyvia-agent-node.stage-connecting_tools > i,
+.neyvia-agent-node.stage-working > i { background: #e4bc70; animation: neyvia-node-pulse 1.2s ease-in-out infinite; }
+.neyvia-agent-node.stage-ready > i,
+.neyvia-agent-node.stage-completed > i { background: #82d8aa; }
+.neyvia-agent-node.stage-failed > i { background: #ee8a8a; }
+
+.neyvia-constellation-empty {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 7px;
+  width: 100%;
+  color: rgba(244, 244, 245, 0.46);
+  text-align: center;
+}
+.neyvia-constellation-empty strong { color: rgba(255, 255, 255, 0.82); font-size: 13px; }
+.neyvia-constellation-empty p { max-width: 420px; margin: 0; font-size: 11px; line-height: 1.45; }
+.neyvia-constellation-edges { display: none; }
+
+.neyvia-focus-grid {
+  display: grid;
+  gap: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
+  padding: 16px 2px;
+}
+.neyvia-focus-grid > header strong { font-size: 11px; }
+.neyvia-focus-grid > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.neyvia-focus-grid[data-pane-count="1"] > div { grid-template-columns: minmax(0, 1fr); }
+.neyvia-focus-grid article { display: grid; gap: 7px; min-height: 130px; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 9px; padding: 11px; }
+.neyvia-focus-grid article strong { font-size: 12px; }
+.neyvia-focus-grid article em { color: #e4bc70; font-size: 10px; font-style: normal; }
+.neyvia-focus-grid article p { margin: 0; color: rgba(244, 244, 245, 0.58); font-size: 11px; line-height: 1.45; }
+.neyvia-focus-grid article span,
+.neyvia-focus-grid article small { display: flex; align-items: center; gap: 5px; color: rgba(244, 244, 245, 0.4); font-size: 10px; }
+
+.neyvia-synthesis-gate {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 7px 14px;
+  align-items: center;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
+  padding: 16px 2px;
+}
+.neyvia-synthesis-gate > div { grid-column: 1; }
+.neyvia-synthesis-gate strong { font-size: 11px; }
+.neyvia-synthesis-gate p { grid-column: 1; margin: 0; color: rgba(244, 244, 245, 0.5); font-size: 11px; }
+.neyvia-synthesis-gate button { grid-column: 2; grid-row: 1 / 3; min-height: 36px; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 8px; background: rgba(255, 255, 255, 0.04); color: #fff; padding: 0 11px; font: inherit; font-size: 11px; cursor: pointer; }
+
+@keyframes neyvia-node-arrive {
+  from { opacity: 0; transform: translate3d(10px, 0, 0) scale(.985); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes neyvia-node-pulse {
+  0%, 100% { opacity: .45; transform: scale(.86); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+@media (max-width: 1120px) {
+  .fluxos-shell[data-neyvia-shell="true"][data-neyvia-surface][data-neyvia-show-labels] {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .neyvia-conversation-sidebar:not(.is-sheet) { display: none; }
+  .neyvia-mobile-conversation-trigger { display: inline-flex; }
+}
+
+@media (min-width: 1121px) {
+  .neyvia-mobile-conversation-trigger,
+  .neyvia-conversation-picker { display: none !important; }
+}
+
+.neyvia-mobile-conversation-trigger {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #f4f4f5;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.neyvia-mobile-conversation-trigger:hover,
+.neyvia-mobile-conversation-trigger[aria-expanded="true"] {
+  border-color: rgba(255, 255, 255, 0.32);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.neyvia-conversation-picker {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  align-items: end;
+  justify-items: stretch;
+  padding: 12px;
+}
+
+.neyvia-conversation-picker-backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  background: rgba(4, 6, 10, 0.72);
+  cursor: pointer;
+}
+
+.neyvia-conversation-sidebar.is-sheet {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  width: min(100%, 420px);
+  max-height: min(84dvh, 760px);
+  margin-left: auto;
+  margin-right: auto;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 18px;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.48);
+}
+
+.neyvia-conversation-sheet-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.neyvia-conversation-sheet-head strong {
+  display: block;
+  font-size: 14px;
+}
+
+.neyvia-conversation-sheet-head p {
+  margin: 4px 0 0;
+  color: rgba(244, 244, 245, 0.62);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.neyvia-conversation-sheet-head button {
+  min-height: 32px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #fff;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+@media (max-width: 720px) {
+  .neyvia-workflows-surface {
+    width: min(100% - 28px, 920px);
+    padding-top: 26px;
+  }
+  .neyvia-workflows-surface > header,
+  .neyvia-workflow-list > article,
+  .neyvia-approval-mode,
+  .neyvia-subagent-overview .neyvia-subagent-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .neyvia-workflow-action small {
+    text-align: left;
+  }
+  .neyvia-question-branch { grid-template-columns: minmax(0, 1fr); }
+  .neyvia-constellation-wave { flex-basis: min(230px, 76vw); }
+  .neyvia-focus-grid > div { grid-template-columns: minmax(0, 1fr); }
+  .neyvia-synthesis-gate { grid-template-columns: minmax(0, 1fr); }
+  .neyvia-synthesis-gate button { grid-column: 1; grid-row: auto; justify-self: start; }
+  .neyvia-conversation-picker {
+    padding: 0;
+    align-items: stretch;
+  }
+  .neyvia-conversation-sidebar.is-sheet {
+    width: 100%;
+    max-height: none;
+    height: 100dvh;
+    border-radius: 0;
+  }
+}
+
+.neyvia-product-mode-switch button:focus-visible,
+.neyvia-role-chips button:focus-visible,
+.neyvia-orch-add-role:focus-visible,
+.neyvia-agent-node:focus-visible,
+.neyvia-conversation-sidebar button:focus-visible,
+.neyvia-critical-actions button:focus-visible {
+  outline: 2px solid var(--neyvia-accent, var(--accent, #d6a84f));
+  outline-offset: 2px;
+}
+
+.neyvia-live-action-kind,
+.neyvia-orch-role-card em,
+.neyvia-library-grid article em {
+  font-weight: 700;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neyvia-agent-node,
+  .neyvia-agent-node > i {
+    animation: none !important;
+    transition: none !important;
+  }
+}

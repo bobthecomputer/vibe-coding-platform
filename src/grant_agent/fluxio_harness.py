@@ -58,11 +58,11 @@ DEFAULT_FLUXIO_MERGE_POLICY = "best_score"
 VALID_MERGE_POLICIES = {"best_score", "consensus", "risk_averse"}
 DELEGATED_FOLLOW_BUDGET_SECONDS = 12
 AUTONOMY_HISTORY_LIMIT = 12
-PREMIUM_OPENAI_MODEL = "gpt-5.5"
+PREMIUM_OPENAI_MODEL = "gpt-5.6-sol"
 EFFICIENT_OPENAI_MODEL = "gpt-5.4-mini"
 CODEX_PLANNING_PROVIDER = "openai-codex"
-CODEX_PLANNING_MODEL = "gpt-5.5"
-CODEX_EFFICIENT_PLANNING_MODEL = "gpt-5.5"
+CODEX_PLANNING_MODEL = "gpt-5.6-sol"
+CODEX_EFFICIENT_PLANNING_MODEL = "gpt-5.6-sol"
 FRONTEND_MINIMAX_MODEL = "MiniMax-M3"
 MINIMAX_PROVIDER_IDS = {"minimax", "minimax-cn", "minimax-portal", "minimax-oauth"}
 ROUTE_OVERRIDE_ROLES = {"planner", "backend", "frontend", "executor", "verifier"}
@@ -207,6 +207,28 @@ TASK_AWARE_ROUTE_PROFILES = {
         "routeIntent": "adversarial_verification_execution",
         "reason": "Security/red-team missions use premium execution and verification so difficulty can escalate without losing defensive proof quality.",
     },
+    "security_blue_team": {
+        "keywords": (
+            "blue team",
+            "blue-team",
+            "detection engineering",
+            "incident response",
+            "security operations",
+            "soc",
+            "containment",
+            "forensic triage",
+            "sigma rule",
+            "yara rule",
+            "threat hunting",
+            "defender evidence",
+        ),
+        "executorProvider": "openai",
+        "executorModel": PREMIUM_OPENAI_MODEL,
+        "executorEffort": "high",
+        "executorBudgetClass": "premium",
+        "routeIntent": "defensive_detection_execution",
+        "reason": "Blue-team missions keep detection, containment, remediation, and independent retest evidence on a high-confidence route.",
+    },
 }
 
 
@@ -224,6 +246,7 @@ TASK_AWARE_ROUTE_PRIORITY = (
     "frontend_design",
     "hardware_electrical",
     "data_f1_analytics",
+    "security_blue_team",
     "security_red_team",
     "research_analysis",
 )
@@ -233,6 +256,7 @@ TASK_AWARE_ROUTE_LABELS = {
     "data_f1_analytics": "F1/data analytics",
     "research_analysis": "Research/OSINT analysis",
     "security_red_team": "Security/red-team",
+    "security_blue_team": "Security/blue-team",
     "general_coding": "General coding",
 }
 OUTCOME_TREND_MIN_SAMPLES = 2
@@ -242,7 +266,9 @@ OUTCOME_TREND_QUARANTINE_OPERATOR_VALUE = 55
 RUNTIME_CONSTITUTION_TEXT = (
     "Fluxio hybrid harness coordinates planning, execution, verification, delegated runtimes, "
     "and resumable continuity. Prefer small grounded actions, preserve proof, compact context "
-    "before it overflows, and keep unattended progress safe."
+    "before it overflows, and keep unattended progress safe. Active security work must carry "
+    "an explicit authorized target and bounded scope; red-team findings require blue-team "
+    "detection evidence, remediation, and an independent retest."
 )
 
 
@@ -335,6 +361,8 @@ def normalize_route_overrides(route_overrides: object, *, canonicalize_models: b
             "model": model,
         }
         effort = str(item.get("effort", "")).strip().lower()
+        if effort in {"ultra", "ultra-reasoning", "ultrareasoning"}:
+            effort = "xhigh"
         if effort:
             row["effort"] = effort
         budget_class = str(item.get("budgetClass", item.get("budget_class", ""))).strip().lower()

@@ -2378,7 +2378,14 @@ def _score_categories(
     shell_text = _safe_read(root / "web" / "src" / "fluxio" / "FluxioShell.jsx")
     reference_shell_text = _safe_read(root / "web" / "src" / "fluxio" / "FluxioReferenceShell.jsx")
     model_text = _safe_read(root / "desktop-ui" / "missionControlModel.js")
-    styles_text = _safe_read(root / "web" / "src" / "fluxio" / "styles.css")
+    styles_text = "\n".join(
+        _safe_read(root / "web" / "src" / "fluxio" / name)
+        for name in (
+            "styles.css",
+            "stylesReference.css",
+            "stylesReferencePolish.css",
+        )
+    )
     fixtures_text = _safe_read(root / "desktop-ui" / "fixtures.js")
     package_text = _safe_read(root / "package.json")
     readme_text = _safe_read(root / "README.md")
@@ -2690,7 +2697,7 @@ def _score_categories(
         "Red-team escalation trend" in shell_text
         and "Red-team escalation trend" in reference_shell_text
         and "redTeamEscalation" in model_text
-        and "red-team-escalation-trend" in _safe_read(root / "web" / "src" / "fluxio" / "styles.css")
+        and "red-team-escalation-trend" in styles_text
     )
     web_backend_text = _safe_read(root / "src" / "grant_agent" / "web_backend.py")
     has_summary_payload = "build_summary_snapshot" in mission_control_text and "control-room-summary" in cli_text
@@ -5104,6 +5111,46 @@ def _single_project_progress(name: str, project_root: Path) -> dict[str, Any]:
     workspaces = _load_json(control / "workspaces.json", [])
     missions_payload = _load_json(control / "missions.json", {})
     missions = _mission_items(missions_payload)
+    blocking_policy = _load_json(control / "blocking_metrics_policy.json", {})
+    blocking_metrics_since = str(
+        blocking_policy.get("blockingMetricsSince")
+        if isinstance(blocking_policy, dict)
+        else ""
+    ).strip()
+    normalized_cutoff = blocking_metrics_since.replace("Z", "+00:00")
+    try:
+        blocking_cutoff = datetime.fromisoformat(normalized_cutoff) if normalized_cutoff else None
+    except ValueError:
+        blocking_cutoff = None
+    if blocking_cutoff is not None and blocking_cutoff.tzinfo is None:
+        blocking_cutoff = blocking_cutoff.replace(tzinfo=timezone.utc)
+
+    def created_inside_blocking_window(mission: dict[str, Any]) -> bool:
+        if blocking_cutoff is None:
+            return True
+        created_text = str(mission.get("created_at") or mission.get("createdAt") or "").strip()
+        try:
+            created_at = datetime.fromisoformat(created_text.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        return created_at.astimezone(timezone.utc) >= blocking_cutoff.astimezone(timezone.utc)
+
+    missions = [
+        (mission_id, mission)
+        for mission_id, mission in missions
+        if not (
+            str(
+                (mission.get("state") or {}).get("status")
+                if isinstance(mission.get("state"), dict)
+                else mission.get("status")
+                or ""
+            ).strip().lower()
+            in {"blocked", "needs_approval", "verification_failed"}
+            and not created_inside_blocking_window(mission)
+        )
+    ]
     runtime_counts: dict[str, int] = {}
     status_counts: dict[str, int] = {}
     recent: list[dict[str, str]] = []
@@ -5127,7 +5174,7 @@ def _single_project_progress(name: str, project_root: Path) -> dict[str, Any]:
             str(mission.get("updated_at") or mission.get("updatedAt") or mission.get("created_at") or ""),
         )
         active = status not in {"completed", "failed", "stopped", "archived", "draft", "unknown"}
-        blocked = (
+        blocked = created_inside_blocking_window(mission) and (
             status in {"blocked", "needs_approval", "verification_failed"}
             or bool(state.get("stop_reason"))
             or bool(proof.get("blocked_by"))
@@ -5162,6 +5209,7 @@ def _single_project_progress(name: str, project_root: Path) -> dict[str, Any]:
         "root": str(project_root),
         "sourceMode": "local_agent_control",
         "sourcePath": str(control),
+        "blockingMetricsSince": blocking_metrics_since,
         "workspaceCount": len(workspaces) if isinstance(workspaces, list) else 0,
         "missionCount": len(missions),
         "runtimeCounts": runtime_counts,

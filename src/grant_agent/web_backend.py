@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 import traceback
+import uuid
 import webbrowser
 import zlib
 from dataclasses import asdict
@@ -33,8 +34,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
-from .app_capability_standard import build_connected_apps_snapshot
+from .cluster import ClusterRegistry
 from .delivery_receipt import (
+    acknowledge_delivery_receipt,
     generate_web_push_vapid_config,
     load_delivery_receipts,
     ntfy_status,
@@ -43,6 +45,13 @@ from .delivery_receipt import (
     send_ntfy_delivery_receipt,
     send_web_push_delivery_receipts,
     web_push_status,
+)
+from .harness_registry import (
+    build_harness_catalog,
+    harness_gateway_environment,
+    read_harness_instruction,
+    save_harness_instruction,
+    save_harness_profile,
 )
 from .mission_control import (
     CONTROL_ROOM_DETAIL_DURATION_BUDGET_MS,
@@ -55,18 +64,24 @@ from .mission_control import (
     hermes_auth_store_candidates,
     normalize_agent_turn_mode,
 )
+from .managed_node_runtime import prepend_openclaw_node_to_env
+from .model_catalog import build_model_catalog
 from .models import MissionEvent
 from .mission_watchdog import ensure_watchdog_supervisor_loop
+from .neyvia_coordinator import start_coordinator_loop
 from .opencode_go_models import normalize_opencode_go_model
 from .platform_config import platform_config
 from .port_safety import tcp_port_accepts_connection
 from .real_agent_proof import build_real_agent_proof_status, run_real_agent_proof
+from .read_only_workspace import isolated_read_only_workspace
 from .runtime_auto_update import (
     DEFAULT_RUNTIME_UPDATE_IDS,
     ensure_runtime_auto_update,
     latest_runtime_auto_update_receipt,
 )
 from .runtime_lane_cycle import run_runtime_lane_cycle
+from .runtimes.managed_cli import MANAGED_CLI_SPECS, normalize_managed_cli_model
+from .skill_library import load_codex_home_skill_rows
 from .subprocess_utils import hidden_windows_subprocess_kwargs
 
 
@@ -80,7 +95,7 @@ def _env_float(name: str, default: float, *, minimum: float = 0.0) -> float:
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 47880
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
-PRODUCT_NAME = "Fluxio"
+PRODUCT_NAME = "Neyvia"
 ADMIN_CONFIG_RELATIVE_PATH = ".agent_control/grand_agent_web_admin.json"
 ADMIN_PASSWORD_RELATIVE_PATH = ".agent_control/grand_agent_admin_password.txt"
 BOOTSTRAP_SUMMARY_CACHE_TTL_SECONDS = 5.0
@@ -89,12 +104,13 @@ FULL_SUMMARY_STALE_WHILE_REVALIDATE_SECONDS = 20.0
 RUNTIME_PROOF_STATUS_CACHE_TTL_SECONDS = 45.0
 RUNTIME_PROOF_STATUS_STALE_WHILE_REVALIDATE_SECONDS = 240.0
 PERSISTED_FULL_SUMMARY_CACHE_VERSION = "2026-06-01.proof_safe_progress.v2"
-PERSISTED_BOOTSTRAP_SUMMARY_CACHE_VERSION = "2026-06-18.bounded_bootstrap_summary.v1"
+PERSISTED_BOOTSTRAP_SUMMARY_CACHE_VERSION = "2026-07-24.mobile_index_bootstrap.v2"
 PERSISTED_RUNTIME_PROOF_STATUS_CACHE_VERSION = "2026-06-18.real_agent_runtime_proof_status.v1"
 CONVERSATION_STATE_VERSION = "2026-06-12.cross_device_conversation_state.v1"
 CONVERSATION_STATE_RELATIVE_PATH = ".agent_control/conversation_state.json"
 CONVERSATION_STATE_MAX_SESSIONS = 80
 CONVERSATION_STATE_MAX_TURNS_PER_SESSION = 160
+CONVERSATION_STATE_BOOTSTRAP_TURNS_PER_SESSION = 24
 CONVERSATION_STATE_MAX_TEXT_CHARS = 12000
 MISSION_DETAIL_CACHE_MAX_ITEMS = 12
 MISSION_DETAIL_PREWARM_DELAY_SECONDS = _env_float(
@@ -121,6 +137,12 @@ AGENT_CHAT_SETUP_TIMEOUT_SECONDS = max(
     int(os.environ.get("FLUXIO_AGENT_CHAT_SETUP_TIMEOUT_SECONDS", "30")),
     5,
 )
+HERMES_RUNTIME_PROVIDER_ALIASES = {
+    "fluxio-hybrid",
+    "hermes",
+    "neyvia",
+    "neyvia-native",
+}
 STRUCTURED_EVENT_PREFIX = "FLUXIO_EVENT:"
 OPENROUTER_NESTED_MODEL_PREFIXES = (
     "z-ai/",
@@ -138,6 +160,8 @@ TLS_HANDSHAKE_TIMEOUT_SECONDS = 10
 ARTIFACT_CONTENT_TYPES = {
     ".apng": "image/apng",
     ".avif": "image/avif",
+    ".csv": "text/csv; charset=utf-8",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".gif": "image/gif",
     ".html": "text/html; charset=utf-8",
     ".jpeg": "image/jpeg",
@@ -146,10 +170,31 @@ ARTIFACT_CONTENT_TYPES = {
     ".jsonl": "application/x-ndjson; charset=utf-8",
     ".log": "text/plain; charset=utf-8",
     ".md": "text/markdown; charset=utf-8",
+    ".pdf": "application/pdf",
     ".png": "image/png",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ".svg": "image/svg+xml; charset=utf-8",
     ".txt": "text/plain; charset=utf-8",
     ".webp": "image/webp",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+APPLICATION_ASSET_CONTENT_TYPES = {
+    ".css": "text/css; charset=utf-8",
+    ".gif": "image/gif",
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".ico": "image/x-icon",
+    ".jpeg": "image/jpeg",
+    ".jpg": "image/jpeg",
+    ".js": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".png": "image/png",
+    ".svg": "image/svg+xml; charset=utf-8",
+    ".webp": "image/webp",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
 }
 
 
@@ -224,7 +269,7 @@ OPENAI_CODEX_AUTHORIZE_URL = "https://auth.openai.com/oauth/authorize"
 OPENAI_CODEX_TOKEN_URL = "https://auth.openai.com/oauth/token"
 OPENAI_CODEX_REDIRECT_URI = "http://localhost:1455/auth/callback"
 OPENAI_CODEX_DEFAULT_CALLBACK_PORT = 1455
-OPENAI_CODEX_DEFAULT_MODEL = "gpt-5.5"
+OPENAI_CODEX_DEFAULT_MODEL = "gpt-5.6-sol"
 IMAGE_PROVIDER_CODEX_SUBSCRIPTION_ID = "codex_subscription_gpt_image2"
 IMAGE_PROVIDER_CODEX_EXPECTED_PROVIDER = "openai-codex"
 IMAGE_PROVIDER_CODEX_EXPECTED_MODEL = "gpt-image-2"
@@ -232,6 +277,9 @@ IMAGE_PROVIDER_CODEX_COMMAND_MODEL = "openai/gpt-image-2"
 OPENAI_CODEX_SCOPE = "openid profile email offline_access"
 OPENAI_CODEX_JWT_AUTH_CLAIM = "https://api.openai.com/auth"
 OPENAI_CODEX_JWT_PROFILE_CLAIM = "https://api.openai.com/profile"
+OPENROUTER_AUTHORIZE_URL = "https://openrouter.ai/auth"
+OPENROUTER_TOKEN_URL = "https://openrouter.ai/api/v1/auth/keys"
+OPENROUTER_OAUTH_SESSION_TTL_SECONDS = 15 * 60
 MINIMAX_OAUTH_CLIENT_ID = "78257093-7e40-4613-99e0-527b14b39113"
 MINIMAX_OAUTH_SCOPE = "group_id profile model.completion"
 MINIMAX_OAUTH_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:user_code"
@@ -248,7 +296,7 @@ def _send_cors_headers(handler: BaseHTTPRequestHandler) -> None:
         handler.send_header("Vary", "Origin")
     handler.send_header("Access-Control-Allow-Credentials", "true")
     handler.send_header("Access-Control-Allow-Headers", "content-type, authorization")
-    handler.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+    handler.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
 
 
 def _apply_security_headers(
@@ -482,8 +530,131 @@ def _load_conversation_state(root: Path) -> dict[str, Any]:
     return state
 
 
+def _conversation_state_bootstrap(
+    root: Path,
+    *,
+    active_session_id: object = "",
+    turn_limit: object = CONVERSATION_STATE_BOOTSTRAP_TURNS_PER_SESSION,
+) -> dict[str, Any]:
+    """Return the conversation index plus only the active thread tail."""
+    state = _load_conversation_state(root)
+    sessions = list(state.get("chatSessions") or [])
+    transcripts = (
+        state.get("chatSessionTranscripts")
+        if isinstance(state.get("chatSessionTranscripts"), dict)
+        else {}
+    )
+    requested_id = _clamp_conversation_text(active_session_id, 160)
+    if active_session_id is None and not requested_id:
+        requested_id = _clamp_conversation_text(state.get("activeChatSessionId"), 160)
+    try:
+        bounded_turn_limit = max(
+            1,
+            min(int(turn_limit), CONVERSATION_STATE_MAX_TURNS_PER_SESSION),
+        )
+    except (TypeError, ValueError):
+        bounded_turn_limit = CONVERSATION_STATE_BOOTSTRAP_TURNS_PER_SESSION
+    active_turns = list(transcripts.get(requested_id) or [])[-bounded_turn_limit:] if requested_id else []
+    transcript_index = {
+        session_id: {
+            "turnCount": len(turns),
+            "lastTurnAt": str((turns[-1] if turns else {}).get("createdAt") or ""),
+        }
+        for session_id, turns in transcripts.items()
+        if isinstance(turns, list)
+    }
+    return {
+        **state,
+        "summaryMode": "bootstrap",
+        "chatSessions": sessions,
+        "chatSessionTranscripts": {requested_id: active_turns} if requested_id and active_turns else {},
+        "transcriptIndex": transcript_index,
+        "hydratedSessionIds": [requested_id] if requested_id else [],
+        "performance": {
+            "schema": "fluxio.conversation_bootstrap_performance.v1",
+            "sessionCount": len(sessions),
+            "transcriptCount": len(transcripts),
+            "returnedTranscriptCount": 1 if requested_id and active_turns else 0,
+            "returnedTurnCount": len(active_turns),
+            "turnLimit": bounded_turn_limit,
+            "detailCommand": "get_conversation_session_state_command",
+        },
+    }
+
+
+def _conversation_session_state(
+    root: Path,
+    *,
+    session_id: object,
+    turn_limit: object = CONVERSATION_STATE_MAX_TURNS_PER_SESSION,
+) -> dict[str, Any]:
+    state = _load_conversation_state(root)
+    normalized_session_id = _clamp_conversation_text(session_id, 160)
+    if not normalized_session_id:
+        raise RuntimeError("sessionId is required")
+    sessions = list(state.get("chatSessions") or [])
+    session = next(
+        (item for item in sessions if str(item.get("id") or "") == normalized_session_id),
+        None,
+    )
+    transcripts = (
+        state.get("chatSessionTranscripts")
+        if isinstance(state.get("chatSessionTranscripts"), dict)
+        else {}
+    )
+    turns = list(transcripts.get(normalized_session_id) or [])
+    try:
+        bounded_turn_limit = max(
+            1,
+            min(int(turn_limit), CONVERSATION_STATE_MAX_TURNS_PER_SESSION),
+        )
+    except (TypeError, ValueError):
+        bounded_turn_limit = CONVERSATION_STATE_MAX_TURNS_PER_SESSION
+    returned_turns = turns[-bounded_turn_limit:]
+    return {
+        "schema": "fluxio.conversation_session_state.v1",
+        "sessionId": normalized_session_id,
+        "session": session,
+        "turns": returned_turns,
+        "totalTurns": len(turns),
+        "returnedTurns": len(returned_turns),
+        "hasEarlierTurns": len(returned_turns) < len(turns),
+        "updatedAt": state.get("updatedAt", ""),
+    }
+
+
 def _save_conversation_state(root: Path, payload: object) -> dict[str, Any]:
     state = _normalize_conversation_state_payload(payload, root=root)
+    source = payload if isinstance(payload, dict) else {}
+    if bool(source.get("mergeExistingTranscripts") or source.get("merge_existing_transcripts")):
+        existing = _load_conversation_state(root)
+        existing_transcripts = (
+            existing.get("chatSessionTranscripts")
+            if isinstance(existing.get("chatSessionTranscripts"), dict)
+            else {}
+        )
+        incoming_transcripts = (
+            state.get("chatSessionTranscripts")
+            if isinstance(state.get("chatSessionTranscripts"), dict)
+            else {}
+        )
+        deleted_session_ids = {
+            _clamp_conversation_text(value, 160)
+            for value in (
+                source.get("deletedSessionIds")
+                if isinstance(source.get("deletedSessionIds"), list)
+                else []
+            )
+        }
+        merged_transcripts = {
+            session_id: turns
+            for session_id, turns in existing_transcripts.items()
+            if session_id not in deleted_session_ids
+        }
+        merged_transcripts.update(incoming_transcripts)
+        state["chatSessionTranscripts"] = _normalize_conversation_transcripts(
+            merged_transcripts
+        )
     path = _conversation_state_path(root)
     state.update({"exists": True, "path": str(path)})
     _write_private_json(path, state)
@@ -881,6 +1052,7 @@ def _run_process_capture(
     cwd: Path,
     timeout: int = 180,
     extra_env: dict[str, str] | None = None,
+    stdin_text: str | None = None,
 ) -> tuple[dict[str, Any], str, str, int]:
     env = os.environ.copy()
     env.update(extra_env or {})
@@ -894,11 +1066,14 @@ def _run_process_capture(
         text=True,
         encoding="utf-8",
         errors="replace",
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
         **hidden_windows_subprocess_kwargs(),
     )
     try:
-        raw_stdout, raw_stderr = process.communicate(timeout=timeout)
+        raw_stdout, raw_stderr = process.communicate(
+            input=stdin_text,
+            timeout=timeout,
+        )
     except subprocess.TimeoutExpired as exc:
         stdout = _clean_terminal_text(exc.stdout or "")
         stderr = _clean_terminal_text(exc.stderr or "")
@@ -1406,6 +1581,56 @@ def _provider_presence(
     return output
 
 
+def _provider_delegation_readiness(
+    root: Path,
+    *,
+    session_secrets: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Require both provider auth and an executable runtime before delegation."""
+
+    from . import cli_catalog
+
+    provider_presence = _provider_presence(session_secrets=session_secrets)
+    authenticated_providers = sorted(
+        provider_id
+        for provider_id, present in provider_presence.items()
+        if present
+    )
+    catalog = cli_catalog.build_catalog(root, force=False, with_sizes=False)
+    executable_states = {
+        cli_catalog.STATE_READY,
+        cli_catalog.STATE_UPDATE_RECOMMENDED,
+    }
+    ready_runtimes = sorted(
+        str(row.get("runtimeId") or "")
+        for row in catalog.get("entries", [])
+        if str(row.get("runtimeId") or "").strip()
+        and row.get("state") in executable_states
+    )
+    ready = bool(authenticated_providers and ready_runtimes)
+    if ready:
+        detail = (
+            "Authenticated provider access and an execution-ready runtime lane "
+            f"are available ({', '.join(ready_runtimes)})."
+        )
+    elif not authenticated_providers:
+        detail = (
+            "Connect a model provider before counting agent-delegated security "
+            "phases as ready."
+        )
+    else:
+        detail = (
+            "Provider authentication is present, but no execution-ready runtime "
+            "lane is available. Install or repair a supported runtime first."
+        )
+    return {
+        "ready": ready,
+        "detail": detail,
+        "authenticatedProviders": authenticated_providers,
+        "readyRuntimes": ready_runtimes,
+    }
+
+
 def _provider_secret_store_path(root: Path) -> Path:
     return root / ".agent_control" / "provider_secrets.json"
 
@@ -1601,6 +1826,24 @@ class OpenAICodexOAuthSession:
 
 
 _OPENAI_CODEX_OAUTH_SESSIONS: dict[str, OpenAICodexOAuthSession] = {}
+
+
+class OpenRouterOAuthSession:
+    def __init__(
+        self,
+        *,
+        verifier: str,
+        auth_url: str,
+        callback_url: str,
+    ) -> None:
+        self.verifier = verifier
+        self.auth_url = auth_url
+        self.callback_url = callback_url
+        self.created_at = time.time()
+
+
+_OPENROUTER_OAUTH_SESSIONS: dict[str, OpenRouterOAuthSession] = {}
+_OPENROUTER_OAUTH_SESSIONS_LOCK = threading.Lock()
 
 
 class MiniMaxOAuthSession:
@@ -1859,7 +2102,10 @@ def _openclaw_auth_profiles_path() -> Path:
 
 
 def _codex_home_path() -> Path:
-    return Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
+    if os.environ.get("CODEX_HOME"):
+        return Path(str(os.environ["CODEX_HOME"])).expanduser()
+    home = Path(os.environ.get("HOME") or str(Path.home())).expanduser()
+    return home / ".codex"
 
 
 def _codex_auth_json_payload(tokens: dict[str, Any], identity: dict[str, str]) -> dict[str, Any]:
@@ -2134,6 +2380,126 @@ def _openclaw_codex_oauth_session_status() -> dict[str, Any]:
         "userCode": "",
         "authenticated": bool(_openai_codex_oauth_status().get("authenticated", False)),
     }
+
+
+def _normalize_openrouter_callback_base(value: object) -> str:
+    raw = str(value or "").strip().rstrip("/")
+    if not raw:
+        raw = _public_url(DEFAULT_HOST, DEFAULT_PORT)
+    try:
+        parsed = urlparse(raw)
+    except ValueError as exc:
+        raise RuntimeError("OpenRouter OAuth callback URL is invalid.") from exc
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise RuntimeError("OpenRouter OAuth callback URL must not contain credentials, a query, or a fragment.")
+    is_local_http = parsed.scheme == "http" and _is_loopback_host(parsed.hostname)
+    if parsed.scheme != "https" and not is_local_http:
+        raise RuntimeError("OpenRouter OAuth requires HTTPS or a localhost callback.")
+    if not parsed.netloc:
+        raise RuntimeError("OpenRouter OAuth callback URL requires a host.")
+    return raw
+
+
+def _openrouter_oauth_status(session_secrets: dict[str, str] | None = None) -> dict[str, Any]:
+    now = time.time()
+    with _OPENROUTER_OAUTH_SESSIONS_LOCK:
+        expired = [
+            session_id
+            for session_id, session in _OPENROUTER_OAUTH_SESSIONS.items()
+            if now - session.created_at > OPENROUTER_OAUTH_SESSION_TTL_SECONDS
+        ]
+        for session_id in expired:
+            _OPENROUTER_OAUTH_SESSIONS.pop(session_id, None)
+        active = list(_OPENROUTER_OAUTH_SESSIONS)
+    authenticated = bool(
+        _provider_presence(["openrouter"], session_secrets=session_secrets).get("openrouter")
+    )
+    return {
+        "schema": "neyvia.openrouter_oauth_status.v1",
+        "providerId": "openrouter",
+        "authenticated": authenticated,
+        "active": bool(active),
+        "sessionId": active[0] if len(active) == 1 else None,
+        "expiresInSeconds": OPENROUTER_OAUTH_SESSION_TTL_SECONDS if active else 0,
+    }
+
+
+def _start_openrouter_oauth(
+    callback_base_url: object,
+    *,
+    session_secrets: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    status = _openrouter_oauth_status(session_secrets=session_secrets)
+    if status["authenticated"]:
+        return {
+            **status,
+            "status": "connected",
+            "message": "OpenRouter is already connected.",
+        }
+    callback_base = _normalize_openrouter_callback_base(callback_base_url)
+    verifier = secrets.token_urlsafe(64)
+    challenge = _base64url_no_padding(hashlib.sha256(verifier.encode("ascii")).digest())
+    session_id = secrets.token_urlsafe(24)
+    callback_url = f"{callback_base}/api/openrouter/oauth/callback/{session_id}"
+    auth_url = f"{OPENROUTER_AUTHORIZE_URL}?{urlencode({
+        'callback_url': callback_url,
+        'code_challenge': challenge,
+        'code_challenge_method': 'S256',
+    })}"
+    session = OpenRouterOAuthSession(
+        verifier=verifier,
+        auth_url=auth_url,
+        callback_url=callback_url,
+    )
+    with _OPENROUTER_OAUTH_SESSIONS_LOCK:
+        _OPENROUTER_OAUTH_SESSIONS.clear()
+        _OPENROUTER_OAUTH_SESSIONS[session_id] = session
+    return {
+        "schema": "neyvia.openrouter_oauth_start.v1",
+        "providerId": "openrouter",
+        "method": "oauth-pkce",
+        "status": "waiting",
+        "sessionId": session_id,
+        "authUrl": auth_url,
+        "callbackUrl": callback_url,
+        "expiresInSeconds": OPENROUTER_OAUTH_SESSION_TTL_SECONDS,
+        "message": "Approve OpenRouter in the browser. Neyvia will finish the connection automatically.",
+    }
+
+
+def _exchange_openrouter_authorization_code(code: str, verifier: str) -> str:
+    body = json.dumps(
+        {
+            "code": code,
+            "code_verifier": verifier,
+            "code_challenge_method": "S256",
+        }
+    ).encode("utf-8")
+    request = Request(
+        OPENROUTER_TOKEN_URL,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=30) as response:  # noqa: S310
+            raw = response.read().decode("utf-8")
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:300]
+        raise RuntimeError(f"OpenRouter OAuth exchange failed with HTTP {exc.code}: {detail}") from exc
+    except URLError as exc:
+        raise RuntimeError(f"OpenRouter OAuth exchange could not reach OpenRouter: {exc.reason}") from exc
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("OpenRouter OAuth returned invalid JSON.") from exc
+    key = str(payload.get("key") or "").strip() if isinstance(payload, dict) else ""
+    if not key:
+        raise RuntimeError("OpenRouter OAuth did not return a usable API key.")
+    return key
 
 
 def _start_openclaw_codex_oauth(env: dict[str, str], cwd: Path, *, public_url: str | None = None) -> dict[str, Any]:
@@ -2671,6 +3037,116 @@ def _wsl_hermes_openai_codex_status() -> dict[str, Any]:
     }
 
 
+def _resolve_codex_cli() -> str | None:
+    """Locate Codex without assuming a developer shell populated PATH."""
+
+    explicit = str(os.environ.get("NEYVIA_CODEX_CLI") or "").strip()
+    candidates: list[Path] = [Path(explicit)] if explicit else []
+    if os.name == "nt":
+        local_app_data = str(os.environ.get("LOCALAPPDATA") or "").strip()
+        if local_app_data:
+            codex_bin_root = Path(local_app_data) / "OpenAI" / "Codex" / "bin"
+            try:
+                versioned_candidates = sorted(
+                    (
+                        child / "codex.exe"
+                        for child in codex_bin_root.iterdir()
+                        if child.is_dir() and (child / "codex.exe").is_file()
+                    ),
+                    key=lambda candidate: candidate.stat().st_mtime,
+                    reverse=True,
+                )
+            except OSError:
+                versioned_candidates = []
+            candidates.extend(versioned_candidates)
+            candidates.append(codex_bin_root / "codex.exe")
+        app_data = str(os.environ.get("APPDATA") or "").strip()
+        if app_data:
+            package_root = (
+                Path(app_data)
+                / "npm"
+                / "node_modules"
+                / "@openai"
+                / "codex"
+                / "node_modules"
+                / "@openai"
+            )
+            candidates.extend(
+                [
+                    package_root
+                    / "codex-win32-x64"
+                    / "vendor"
+                    / "x86_64-pc-windows-msvc"
+                    / "bin"
+                    / "codex.exe",
+                    package_root
+                    / "codex-win32-arm64"
+                    / "vendor"
+                    / "aarch64-pc-windows-msvc"
+                    / "bin"
+                    / "codex.exe",
+                ]
+            )
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return shutil.which("codex")
+
+
+def _read_only_chat_state_root(workspace_root: Path) -> Path:
+    if os.name != "nt":
+        return workspace_root / ".agent_control" / "read_only_chat_workspaces"
+    local_state_root = Path(
+        str(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir())
+    )
+    workspace_digest = hashlib.sha256(
+        str(workspace_root).encode("utf-8")
+    ).hexdigest()[:16]
+    return local_state_root / "Neyvia" / "read-only-chat" / workspace_digest
+
+
+def _codex_cli_login_status() -> dict[str, Any]:
+    auth_path = _codex_home_path() / "auth.json"
+    command = _resolve_codex_cli()
+    if not command or not auth_path.is_file():
+        return {
+            "authenticated": False,
+            "source": None,
+            "authPath": str(auth_path),
+            "message": "Codex CLI credentials are not available.",
+        }
+    try:
+        result = subprocess.run(
+            [command, "login", "status"],
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=True,
+            timeout=8,
+            check=False,
+            env={
+                **os.environ,
+                "CODEX_HOME": str(_codex_home_path()),
+            },
+            **hidden_windows_subprocess_kwargs(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {
+            "authenticated": False,
+            "source": None,
+            "authPath": str(auth_path),
+            "error": str(exc),
+        }
+    output = _clean_terminal_text((result.stdout or "") + (result.stderr or "")).strip()
+    logged_in = result.returncode == 0 and "logged in" in output.lower()
+    return {
+        "authenticated": logged_in,
+        "source": "codex-cli-chatgpt" if logged_in and "chatgpt" in output.lower() else "codex-cli" if logged_in else None,
+        "authPath": str(auth_path),
+        "message": output[:300],
+    }
+
+
 def _openai_codex_oauth_status(
     session_secrets: dict[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -2681,21 +3157,33 @@ def _openai_codex_oauth_status(
         session_secrets=session_secrets,
     ).get("openai-codex", False)
     source = None
-    hermes_status = _wsl_hermes_openai_codex_status()
+    codex_status = _codex_cli_login_status()
+    hermes_status: dict[str, Any] = {
+        "authenticated": False,
+        "source": None,
+        "message": "Hermes auth probing was not needed because local provider auth is already visible.",
+        "probeSkipped": True,
+    }
     if os.environ.get("FLUXIO_OPENAI_CODEX_OAUTH_PRESENT"):
         source = "environment"
+    elif codex_status.get("authenticated"):
+        authenticated = True
+        source = str(codex_status.get("source") or "codex-cli")
     elif _openclaw_auth_store_has_provider(auth_store_path, "openai-codex"):
         source = "openclaw-auth-profile"
     elif os.environ.get("OPENAI_API_KEY") or (session_secrets or {}).get("openai"):
         source = "openai-api-key"
-    elif hermes_status.get("authenticated"):
-        authenticated = True
-        source = str(hermes_status.get("source") or "hermes-auth-store")
+    if not authenticated:
+        hermes_status = _wsl_hermes_openai_codex_status()
+        if hermes_status.get("authenticated"):
+            authenticated = True
+            source = str(hermes_status.get("source") or "hermes-auth-store")
     return {
         "authenticated": authenticated,
         "accountId": None,
         "expires": None,
         "authStorePath": str(auth_store_path),
+        "codexStatus": codex_status,
         "hermesStatus": hermes_status,
         "source": source,
         "message": (
@@ -2966,15 +3454,25 @@ def _codex_import_snapshot() -> dict[str, Any]:
         Path(os.environ.get("CODEX_HOME", "")) if os.environ.get("CODEX_HOME") else None,
     ]
     existing = [str(path) for path in candidates if path and path.exists()]
+    # Upgrade path: name-index alone is not "MCP access"; broker is the callable surface.
+    broker_notes = [
+        "Outbound MCP broker (grant_agent.mcp_broker) is the callable path with auth-state + approval receipts.",
+        "Codex mcp_servers name-index alone is not treated as callable until a transport/stub is wired.",
+    ]
     return {
         "available": bool(existing),
         "isRefreshing": False,
         "sources": existing,
         "sessions": [],
+        "mcpBroker": {
+            "schema": "neyvia.mcp_outbound_broker.v1",
+            "callable": True,
+            "progressiveTools": ["mcp.servers", "mcp.search", "mcp.describe", "mcp.call"],
+            "receiptSchema": "fluxio.native_tool_receipt.v1",
+        },
         "notes": (
-            ["Codex local data was found for web backend inspection."]
-            if existing
-            else ["Codex local data is not visible to the web backend process."]
+            (["Codex local data was found for web backend inspection."] if existing else ["Codex local data is not visible to the web backend process."])
+            + broker_notes
         ),
     }
 
@@ -3042,6 +3540,8 @@ class FluxioWebBackend:
         self.public_url = public_url or ""
         self.secure_cookies = self.public_url.startswith("https://")
         self.sessions: dict[str, dict[str, str]] = {}
+        self._cli_action_approval_lock = threading.Lock()
+        self._cli_action_approvals: dict[str, dict[str, Any]] = {}
         self._summary_cache_lock = threading.Lock()
         self._bootstrap_summary_cache: dict[
             str,
@@ -3058,6 +3558,136 @@ class FluxioWebBackend:
         self._runtime_proof_status_cache_lock = threading.Lock()
         self._runtime_proof_status_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._runtime_proof_status_revalidation_keys: set[str] = set()
+        self._quickstart_launch_lock = threading.Lock()
+        self._quickstart_launch_inflight: dict[str, dict[str, Any]] = {}
+        self._agent_chat_persistence_lock = threading.RLock()
+        self._agent_chat_persistence_inflight: dict[
+            str,
+            threading.Condition,
+        ] = {}
+        self._lazy_services_lock = threading.RLock()
+        self._capability_os: Any | None = None
+        self._module_marketplace: Any | None = None
+        self._neyvia_mcp: Any | None = None
+        self._ecosystem_fabric: Any | None = None
+        self.conversation_migration: dict[str, Any] | None = None
+        capability_catalog = self.root / "config" / "capability_packs.json"
+        if not capability_catalog.exists():
+            capability_catalog = DEFAULT_ROOT / "config" / "capability_packs.json"
+        self._capability_catalog = capability_catalog
+
+    @property
+    def capability_os(self) -> Any:
+        if self._capability_os is None:
+            with self._lazy_services_lock:
+                if self._capability_os is None:
+                    from .capability_service import CapabilityService
+
+                    self._capability_os = CapabilityService(
+                        self.root,
+                        catalog_path=self._capability_catalog,
+                        include_default_mcp_demo=False,
+                    )
+        return self._capability_os
+
+    @property
+    def module_marketplace(self) -> Any:
+        if self._module_marketplace is None:
+            with self._lazy_services_lock:
+                if self._module_marketplace is None:
+                    from .module_marketplace import ModuleMarketplace
+
+                    self._module_marketplace = ModuleMarketplace(self.root)
+        return self._module_marketplace
+
+    @property
+    def neyvia_mcp(self) -> Any:
+        if self._neyvia_mcp is None:
+            with self._lazy_services_lock:
+                if self._neyvia_mcp is None:
+                    from .neyvia_mcp import NeyviaMCPServer
+
+                    self._neyvia_mcp = NeyviaMCPServer(self.root)
+                    self.conversation_migration = (
+                        self._neyvia_mcp.conversations.import_legacy_state(
+                            _load_conversation_state(self.root)
+                        )
+                    )
+        return self._neyvia_mcp
+
+    @property
+    def ecosystem_fabric(self) -> Any:
+        if self._ecosystem_fabric is None:
+            with self._lazy_services_lock:
+                if self._ecosystem_fabric is None:
+                    from .ecosystem_fabric import NeyviaEcosystemFabric
+
+                    self._ecosystem_fabric = NeyviaEcosystemFabric(self.root)
+        return self._ecosystem_fabric
+
+    def _prepare_cli_action_approval(
+        self,
+        *,
+        runtime_id: str,
+        action: str,
+        version: str,
+    ) -> dict[str, Any]:
+        """Mint a short-lived, one-use approval bound to one CLI action."""
+
+        clean_runtime = str(runtime_id or "").strip()
+        clean_action = str(action or "").strip().lower()
+        clean_version = str(version or "latest").strip() or "latest"
+        if not clean_runtime:
+            raise ValueError("A runtimeId is required.")
+        if clean_action not in {"install", "update", "repair", "uninstall"}:
+            raise ValueError(f"Unsupported CLI installer action: {action}")
+        now = time.time()
+        expires_at = now + 120
+        approval_id = f"cli_approval_{secrets.token_urlsafe(24)}"
+        with self._cli_action_approval_lock:
+            self._cli_action_approvals = {
+                key: record
+                for key, record in self._cli_action_approvals.items()
+                if float(record.get("expiresAtEpoch") or 0) > now
+            }
+            self._cli_action_approvals[approval_id] = {
+                "runtimeId": clean_runtime,
+                "action": clean_action,
+                "version": clean_version,
+                "expiresAtEpoch": expires_at,
+            }
+        return {
+            "schema": "neyvia.cli_action_approval/1",
+            "approvalId": approval_id,
+            "runtimeId": clean_runtime,
+            "action": clean_action,
+            "version": clean_version,
+            "expiresInSeconds": 120,
+            "singleUse": True,
+        }
+
+    def _consume_cli_action_approval(
+        self,
+        approval_id: str,
+        *,
+        runtime_id: str,
+        action: str,
+        version: str,
+    ) -> bool:
+        """Consume and validate an approval. Failed validation also burns it."""
+
+        clean_id = str(approval_id or "").strip()
+        if not clean_id:
+            return False
+        with self._cli_action_approval_lock:
+            record = self._cli_action_approvals.pop(clean_id, None)
+        if not record or float(record.get("expiresAtEpoch") or 0) <= time.time():
+            return False
+        return bool(
+            record.get("runtimeId") == str(runtime_id or "").strip()
+            and record.get("action") == str(action or "").strip().lower()
+            and record.get("version") == (str(version or "latest").strip() or "latest")
+        )
 
     @property
     def username(self) -> str:
@@ -3222,6 +3852,37 @@ class FluxioWebBackend:
                 "callback": callback_path,
             }
         )
+
+    def complete_openrouter_oauth_callback(
+        self,
+        *,
+        session_id: str,
+        code: str,
+    ) -> dict[str, Any]:
+        clean_session_id = str(session_id or "").strip()
+        clean_code = str(code or "").strip()
+        with _OPENROUTER_OAUTH_SESSIONS_LOCK:
+            session = _OPENROUTER_OAUTH_SESSIONS.get(clean_session_id)
+        if not session:
+            raise RuntimeError("No pending OpenRouter OAuth session was found.")
+        if time.time() - session.created_at > OPENROUTER_OAUTH_SESSION_TTL_SECONDS:
+            with _OPENROUTER_OAUTH_SESSIONS_LOCK:
+                _OPENROUTER_OAUTH_SESSIONS.pop(clean_session_id, None)
+            raise RuntimeError("OpenRouter OAuth expired. Start the connection again.")
+        if not clean_code:
+            raise RuntimeError("OpenRouter did not return an authorization code.")
+        key = _exchange_openrouter_authorization_code(clean_code, session.verifier)
+        self.provider_secrets["openrouter"] = key
+        _write_persisted_provider_secrets(self.root, self.provider_secrets)
+        with _OPENROUTER_OAUTH_SESSIONS_LOCK:
+            _OPENROUTER_OAUTH_SESSIONS.pop(clean_session_id, None)
+        return {
+            "schema": "neyvia.openrouter_oauth_completion.v1",
+            "providerId": "openrouter",
+            "authenticated": True,
+            "status": "connected",
+            "message": "OpenRouter is connected. You can return to Neyvia.",
+        }
 
     def _set_session_cookie(self, handler: BaseHTTPRequestHandler, token: str) -> None:
         cookie = cookies.SimpleCookie()
@@ -3420,10 +4081,12 @@ class FluxioWebBackend:
         timeout: int = 180,
         *,
         fast_control_room: bool = False,
+        extra_env: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         env = self._provider_env()
         if fast_control_room:
             env["FLUXIO_CONTROL_ROOM_FAST"] = "1"
+        env.update(extra_env or {})
         return _run_cli(root, command, args, timeout=timeout, extra_env=env)
 
     def _run_authenticated_live_agent_proof(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -4542,6 +5205,40 @@ class FluxioWebBackend:
     def _workspace_roots(self) -> list[str]:
         return [entry["path"] for entry in self._workspace_root_entries() if entry.get("available")]
 
+    def _resolve_execution_workspace(self, raw_path: object) -> Path:
+        requested = Path(str(raw_path or self.root)).expanduser().resolve()
+        allowed = [self.root.resolve()]
+        for env_name in ("FLUXIO_WORKSPACE_ROOTS", "FLUXIO_FOLDER_ROOTS"):
+            for raw_root in re.split(r"[;\n]", os.environ.get(env_name, "")):
+                value = str(raw_root or "").strip().strip('"')
+                if value:
+                    allowed.append(Path(value).expanduser().resolve())
+        workspaces_path = self.root / ".agent_control" / "workspaces.json"
+        try:
+            workspaces = json.loads(workspaces_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            workspaces = []
+        rows = (
+            workspaces
+            if isinstance(workspaces, list)
+            else workspaces.get("workspaces", [])
+            if isinstance(workspaces, dict)
+            else []
+        )
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            value = str(row.get("root_path") or row.get("rootPath") or "").strip()
+            if value:
+                allowed.append(Path(value).expanduser().resolve())
+        if not any(requested == root or root in requested.parents for root in allowed):
+            raise RuntimeError(
+                f"Directory is outside configured workspace roots: {requested}"
+            )
+        if not requested.is_dir():
+            raise RuntimeError(f"Directory does not exist: {requested}")
+        return requested
+
     def _project_mission_artifact_roots(self) -> list[Path]:
         config = platform_config(self.root)
         projects_roots: list[Path] = []
@@ -4706,6 +5403,127 @@ class FluxioWebBackend:
 
     def _artifact_url(self, path: Path) -> str:
         return f"/api/artifact?id={self._artifact_id(path)}"
+
+    def _decorate_mission_artifacts(self, detail: dict[str, Any]) -> dict[str, Any]:
+        """Add loadable artifact URLs only after the normal artifact gate accepts them."""
+
+        def decorate(value: Any, *, artifact_context: bool = False) -> Any:
+            if isinstance(value, list):
+                return [
+                    decorate(item, artifact_context=artifact_context)
+                    for item in value
+                ]
+            if artifact_context and isinstance(value, str):
+                value = {"path": value, "label": Path(value).name or value}
+            if not isinstance(value, dict):
+                return copy.deepcopy(value)
+            row = {
+                key: decorate(
+                    item,
+                    # The current mapping may be an artifact record, but its
+                    # scalar fields are ordinary values. Only a nested
+                    # ``artifacts`` collection starts a new artifact context;
+                    # propagating the flag into ``path`` turns the path string
+                    # into another artifact mapping forever.
+                    artifact_context=key == "artifacts",
+                )
+                for key, item in value.items()
+            }
+            if not artifact_context:
+                return row
+            raw_path = next(
+                (
+                    row.get(key)
+                    for key in (
+                        "artifactPath",
+                        "path",
+                        "localPath",
+                        "resolvedPath",
+                        "targetPath",
+                    )
+                    if str(row.get(key) or "").strip()
+                ),
+                None,
+            )
+            if not raw_path:
+                return row
+            try:
+                target = self._resolve_artifact_path(raw_path)
+            except RuntimeError:
+                if str(row.get("servedUrl") or "").startswith("/api/artifact"):
+                    row["servedUrl"] = ""
+                return row
+            row["servedUrl"] = self._artifact_url(target)
+            row["safeEndpoint"] = "/api/artifact"
+            row["mediaType"] = ARTIFACT_CONTENT_TYPES[target.suffix.lower()].split(";", 1)[0]
+            row["artifactId"] = row.get("artifactId") or self._artifact_id(target)
+            return row
+
+        decorated = decorate(detail)
+        if not isinstance(decorated, dict):
+            return {}
+        candidates: list[Any] = []
+        for value in (
+            decorated.get("artifacts"),
+            (decorated.get("proof") or {}).get("artifacts")
+            if isinstance(decorated.get("proof"), dict)
+            else None,
+            ((decorated.get("proofDigest") or {}).get("latest") or {}).get("artifacts")
+            if isinstance((decorated.get("proofDigest") or {}).get("latest"), dict)
+            else None,
+            (decorated.get("artifactGate") or {}).get("artifacts")
+            if isinstance(decorated.get("artifactGate"), dict)
+            else None,
+        ):
+            if isinstance(value, list):
+                candidates.extend(value)
+        if candidates:
+            deduped: list[Any] = []
+            seen: set[str] = set()
+            for candidate in decorate(candidates, artifact_context=True):
+                key = str(
+                    candidate.get("artifactId")
+                    or candidate.get("servedUrl")
+                    or candidate.get("path")
+                    or candidate
+                ) if isinstance(candidate, dict) else str(candidate)
+                if key and key not in seen:
+                    seen.add(key)
+                    deduped.append(candidate)
+            decorated["artifacts"] = deduped
+        return decorated
+
+    @staticmethod
+    def _decorate_mission_events(payload: dict[str, Any]) -> dict[str, Any]:
+        """Give detail and delta views the same stable event identities."""
+
+        output = copy.deepcopy(payload)
+        events = output.get("events")
+        if not isinstance(events, list):
+            return output
+        normalized: list[Any] = []
+        for event in events:
+            if not isinstance(event, dict):
+                normalized.append(event)
+                continue
+            row = dict(event)
+            if not str(row.get("eventId") or row.get("event_id") or "").strip():
+                identity = {
+                    "missionId": row.get("missionId") or row.get("mission_id"),
+                    "at": row.get("timestamp")
+                    or row.get("created_at")
+                    or row.get("createdAt")
+                    or row.get("at"),
+                    "kind": row.get("kind") or row.get("event") or row.get("type"),
+                    "actor": row.get("actor") or row.get("agent") or row.get("runtime"),
+                    "message": row.get("message") or row.get("detail") or row.get("summary"),
+                }
+                row["eventId"] = _sha256_hex(
+                    json.dumps(identity, sort_keys=True, default=str)
+                )[:24]
+            normalized.append(row)
+        output["events"] = normalized
+        return output
 
     def _chat_textual_artifact_evidence(
         self,
@@ -4940,6 +5758,46 @@ class FluxioWebBackend:
             return False
         return header == b"\x89PNG\r\n\x1a\n"
 
+    def _png_dimensions(self, path: Path) -> tuple[int, int] | None:
+        try:
+            header = path.read_bytes()[:24]
+        except OSError:
+            return None
+        if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n":
+            return None
+        width, height = struct.unpack(">II", header[16:24])
+        if width <= 0 or height <= 0:
+            return None
+        return width, height
+
+    def _requested_image_dimensions(
+        self,
+        payload: dict[str, Any],
+    ) -> tuple[int, int] | None:
+        canvas = payload.get("canvas")
+        if isinstance(canvas, dict):
+            try:
+                width = int(canvas.get("width") or 0)
+                height = int(canvas.get("height") or 0)
+            except (TypeError, ValueError):
+                width, height = 0, 0
+            if width > 0 and height > 0:
+                return width, height
+        provider = payload.get("provider")
+        size = str(
+            payload.get("size")
+            or (
+                provider.get("size")
+                if isinstance(provider, dict)
+                else ""
+            )
+            or ""
+        ).strip()
+        match = re.fullmatch(r"(\d+)\s*[xX×]\s*(\d+)", size)
+        if not match:
+            return None
+        return int(match.group(1)), int(match.group(2))
+
     def _extract_openclaw_image_route(self, payload: dict[str, Any]) -> tuple[str, str]:
         candidates: list[tuple[str, str]] = []
 
@@ -4967,6 +5825,20 @@ class FluxioWebBackend:
                 if isinstance(attempt, dict):
                     collect(attempt.get("candidate"))
                     collect(attempt.get("details"))
+        raw_output = str(payload.get("output") or "")
+        provider_match = re.search(
+            r"(?im)^\s*provider\s*:\s*([a-z0-9_-]+)\s*$",
+            raw_output,
+        )
+        model_match = re.search(
+            r"(?im)^\s*model\s*:\s*([a-z0-9_./-]+)\s*$",
+            raw_output,
+        )
+        if provider_match or model_match:
+            push(
+                provider_match.group(1) if provider_match else "",
+                model_match.group(1) if model_match else "",
+            )
         return candidates[0] if candidates else ("", "")
 
     def _openclaw_codex_image_oauth_evidence(self, payload: dict[str, Any], stderr: str) -> dict[str, Any]:
@@ -4977,6 +5849,7 @@ class FluxioWebBackend:
                 str(payload.get("stderr") or ""),
                 str(payload.get("routeProof") or ""),
                 str(payload.get("authProof") or ""),
+                str(payload.get("output") or ""),
             )
             if item.strip()
         )
@@ -4988,11 +5861,14 @@ class FluxioWebBackend:
         mode = (mode_match.group(1).lower() if mode_match else "").strip()
         transport = (transport_match.group(1).lower() if transport_match else "").strip()
         proven = (
-            provider == IMAGE_PROVIDER_CODEX_EXPECTED_PROVIDER
+            provider in {"openai", IMAGE_PROVIDER_CODEX_EXPECTED_PROVIDER}
             and mode == "oauth"
             and transport == "codex-responses"
         ) or (
-            "provider=openai-codex" in normalized
+            (
+                "provider=openai-codex" in normalized
+                or "provider=openai" in normalized
+            )
             and "mode=oauth" in normalized
             and "transport=codex-responses" in normalized
         )
@@ -5006,6 +5882,89 @@ class FluxioWebBackend:
                 "",
             )[:320],
         }
+
+    def _openclaw_generated_image_path(self, payload: dict[str, Any]) -> Path | None:
+        allowed_root = (Path.home() / ".openclaw" / "media" / "generated").resolve()
+        candidates: list[str] = []
+        outputs = payload.get("outputs")
+        if isinstance(outputs, list):
+            for output in outputs:
+                if isinstance(output, dict):
+                    candidates.append(str(output.get("path") or ""))
+        raw_output = str(payload.get("output") or "")
+        candidates.extend(
+            re.findall(
+                r"(?:[A-Za-z]:\\[^\r\n\"']+?\.png|/[^\r\n\"']+?\.png)",
+                raw_output,
+                flags=re.IGNORECASE,
+            )
+        )
+        for value in candidates:
+            if not value.strip():
+                continue
+            try:
+                candidate = Path(value.strip()).expanduser().resolve()
+                candidate.relative_to(allowed_root)
+            except (OSError, ValueError):
+                continue
+            if candidate.is_file() and self._is_png_file(candidate):
+                return candidate
+        return None
+
+    def _resolve_image_skill_invocation(
+        self,
+        payload: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        request = payload.get("skillInvocation")
+        if not isinstance(request, dict):
+            return None, None
+        skill_id = _safe_identifier(request.get("skillId") or "imagegen", "imagegen").lower()
+        skill_rows = load_codex_home_skill_rows(self.root / ".agent_control")
+        skill_row = next(
+            (
+                row
+                for row in skill_rows
+                if str(row.get("skillId") or "").strip().lower() == skill_id
+            ),
+            None,
+        )
+        source = skill_row.get("source") if isinstance(skill_row, dict) else {}
+        skill_path = Path(str(source.get("path") or "")) if isinstance(source, dict) else Path()
+        if not skill_row or not skill_path.is_file():
+            return None, {
+                "skillId": skill_id,
+                "reason": "installed_skill_missing",
+                "searchedRoots": [
+                    str(self.root / ".codex" / "skills"),
+                    str(Path.home() / ".codex" / "skills"),
+                ],
+            }
+        try:
+            skill_text = skill_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            return None, {
+                "skillId": skill_id,
+                "reason": "installed_skill_unreadable",
+                "path": str(skill_path),
+                "error": str(exc),
+            }
+        if "name:" not in skill_text[:1000].lower() or "image" not in skill_text.lower():
+            return None, {
+                "skillId": skill_id,
+                "reason": "installed_skill_invalid",
+                "path": str(skill_path),
+            }
+        return {
+            "schema": "fluxio.skill_invocation_receipt.v1",
+            "status": "executed",
+            "skillId": skill_id,
+            "sourceKind": str(source.get("kind") or "installed"),
+            "sourcePath": str(skill_path),
+            "skillSha256": _sha256_file(skill_path),
+            "operation": str(payload.get("operation") or "generate"),
+            "requestId": str(payload.get("requestId") or ""),
+            "loadedAt": _utc_now(),
+        }, None
 
     def _write_image_playground_artifact(self, payload: dict[str, Any]) -> dict[str, Any]:
         request_id = _safe_identifier(payload.get("requestId") or f"image_{int(time.time())}", "image_request")
@@ -5022,6 +5981,15 @@ class FluxioWebBackend:
                     "requestedProviderId": provider_id,
                     "allowedProviderId": IMAGE_PROVIDER_CODEX_SUBSCRIPTION_ID,
                 },
+            )
+
+        skill_invocation, skill_error = self._resolve_image_skill_invocation(payload)
+        if skill_error:
+            return self._image_provider_unavailable(
+                payload,
+                message=f"Installed image skill '{skill_error['skillId']}' is not available for this request.",
+                blocked_reason=str(skill_error.get("reason") or "installed_skill_unavailable"),
+                details={"skillInvocation": skill_error},
             )
 
         allow_paid_api_fallback = bool(
@@ -5051,7 +6019,14 @@ class FluxioWebBackend:
                 },
             )
 
-        env = self._provider_env()
+        try:
+            env = prepend_openclaw_node_to_env(self._provider_env())
+        except (OSError, RuntimeError, URLError) as exc:
+            return self._image_provider_unavailable(
+                payload,
+                message=f"Neyvia could not prepare a compatible Node.js runtime: {exc}",
+                blocked_reason="managed_node_runtime_failed",
+            )
         command = shutil.which("openclaw", path=env.get("PATH") or os.environ.get("PATH"))
         if not command:
             return self._image_provider_unavailable(
@@ -5069,7 +6044,10 @@ class FluxioWebBackend:
         image_path = artifact_dir / f"{request_id}.png"
         manifest_path = artifact_dir / f"{request_id}.manifest.json"
 
-        prompt_text = _image_prompt_text(payload)
+        from .neyvia_ecosystem import build_image_generation_prompt
+
+        auto_prompt = build_image_generation_prompt(payload)
+        prompt_text = auto_prompt["prompt"]
         args = [
             command,
             "infer",
@@ -5126,6 +6104,11 @@ class FluxioWebBackend:
                 },
             )
 
+        if not image_path.exists():
+            generated_image = self._openclaw_generated_image_path(run_payload)
+            if generated_image is not None:
+                shutil.copy2(generated_image, image_path)
+
         if not image_path.exists() or not self._is_png_file(image_path):
             return self._image_provider_unavailable(
                 payload,
@@ -5137,6 +6120,32 @@ class FluxioWebBackend:
                 },
             )
 
+        actual_dimensions = self._png_dimensions(image_path)
+        requested_dimensions = self._requested_image_dimensions(payload)
+        dimensions_match = bool(
+            actual_dimensions
+            and requested_dimensions
+            and actual_dimensions == requested_dimensions
+        )
+        dimension_check = {
+            "requested": (
+                {
+                    "width": requested_dimensions[0],
+                    "height": requested_dimensions[1],
+                }
+                if requested_dimensions
+                else None
+            ),
+            "actual": (
+                {
+                    "width": actual_dimensions[0],
+                    "height": actual_dimensions[1],
+                }
+                if actual_dimensions
+                else None
+            ),
+            "matches": dimensions_match,
+        }
         artifact_sha = _sha256_file(image_path)
         config = platform_config(self.root)
         manifest = {
@@ -5160,7 +6169,15 @@ class FluxioWebBackend:
                 str(image_path).replace(str(self.root), str(config.nas_project_root)),
             ],
             "prompt": payload.get("prompt") if isinstance(payload.get("prompt"), dict) else {},
+            "autoPromptProfile": auto_prompt["profile"],
+            "compiledPromptSha256": _sha256_hex(prompt_text),
             "canvas": payload.get("canvas") if isinstance(payload.get("canvas"), dict) else {},
+            "dimensionCheck": dimension_check,
+            "semanticReview": {
+                "status": "required",
+                "reason": "Artifact integrity and route proof do not prove prompt adherence.",
+            },
+            "skillInvocation": skill_invocation,
             "createdAt": _utc_now(),
             "provenance": {
                 "servedBy": "web-backend",
@@ -5185,11 +6202,9 @@ class FluxioWebBackend:
                 "elapsedMs": elapsed_ms,
             },
         }
+        manifest["manifestPath"] = str(manifest_path)
         manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         manifest_sha = _sha256_file(manifest_path)
-        manifest["manifestPath"] = str(manifest_path)
-        manifest["manifestSha256"] = manifest_sha
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         return {
             "provider": IMAGE_PROVIDER_CODEX_EXPECTED_PROVIDER,
             "providerId": IMAGE_PROVIDER_CODEX_SUBSCRIPTION_ID,
@@ -5198,7 +6213,16 @@ class FluxioWebBackend:
             "authMode": "codex subscription",
             "billingNote": "codex subscription",
             "model": IMAGE_PROVIDER_CODEX_EXPECTED_MODEL,
-            "message": "Generated PNG artifact was written and served through the Codex subscription route.",
+            "message": (
+                (
+                    "Generated PNG artifact through the installed imagegen skill and Codex subscription route. "
+                    "The provider returned dimensions different from the requested canvas; visual review is required."
+                )
+                if requested_dimensions and not dimensions_match
+                else "Generated PNG artifact through the installed imagegen skill and Codex subscription route."
+                if skill_invocation
+                else "Generated PNG artifact was written and served through the Codex subscription route."
+            ),
             "requestId": request_id,
             "artifactId": request_id,
             "servedArtifactId": self._artifact_id(image_path),
@@ -5220,7 +6244,10 @@ class FluxioWebBackend:
                 "route": "codex_subscription",
                 "authMode": "codex subscription",
                 "billingNote": "codex subscription",
-                "testStatus": "Checked",
+                "skillInvocation": skill_invocation,
+                "dimensionCheck": dimension_check,
+                "semanticReview": "required",
+                "testStatus": "Artifact checked; visual review required",
             },
             "layer": {
                 "id": f"layer-{request_id}",
@@ -5229,8 +6256,8 @@ class FluxioWebBackend:
                 "src": self._artifact_url(image_path),
                 "x": 0,
                 "y": 0,
-                "width": (payload.get("canvas") if isinstance(payload.get("canvas"), dict) else {}).get("width") or 1024,
-                "height": (payload.get("canvas") if isinstance(payload.get("canvas"), dict) else {}).get("height") or 1024,
+                "width": actual_dimensions[0] if actual_dimensions else 1024,
+                "height": actual_dimensions[1] if actual_dimensions else 1024,
                 "rotation": 0,
                 "promptRole": "generated image artifact served by backend",
             },
@@ -5897,6 +6924,9 @@ class FluxioWebBackend:
             "zai": "zai",
             "kimi-coding": "kimi-coding",
             "kimi-coding-cn": "kimi-coding-cn",
+            "kimi-code": "kimi-code",
+            "claude-code": "claude-code",
+            "grok-build": "grok-build",
         }
         return aliases.get(normalized, normalized)
 
@@ -6171,12 +7201,19 @@ class FluxioWebBackend:
     def _run_codex_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
         prompt = _chat_prompt(payload)
         env = self._provider_env()
-        command = shutil.which("codex", path=env.get("PATH") or os.environ.get("PATH"))
+        command = _resolve_codex_cli()
         if not command:
             raise RuntimeError("Codex CLI was not found on PATH. Install @openai/codex in the packaged runtime.")
         codex_home = _codex_home_path()
         env["CODEX_HOME"] = str(codex_home)
         route = self._chat_route(payload)
+        requested_model = str(route.get("model") or "").strip()
+        codex_model = (
+            OPENAI_CODEX_DEFAULT_MODEL
+            if requested_model.lower() in {"", "codex", "openai-codex"}
+            else requested_model
+        )
+        route = {**route, "model": codex_model}
         workspace_path = Path(str(payload.get("workspacePath") or self.root)).expanduser()
         if not workspace_path.exists():
             workspace_path = self.root
@@ -6189,21 +7226,24 @@ class FluxioWebBackend:
                 command,
                 "exec",
                 "--model",
-                route["model"] or OPENAI_CODEX_DEFAULT_MODEL,
+                codex_model,
+                "--config",
+                f'model_reasoning_effort="{route["effort"]}"',
                 "--sandbox",
-                "read-only",
+                "workspace-write" if bool(payload.get("_allowMutation")) else "read-only",
                 "--skip-git-repo-check",
                 "--output-last-message",
                 str(output_path),
                 "--json",
-                prompt,
+                "-",
             ]
-            display_command = self._display_command(args[:-1] + ["<prompt>"])
+            display_command = self._display_command(args[:-1] + ["<prompt:stdin>"])
             result, stdout, _stderr, elapsed_ms = _run_process_capture(
                 args,
                 cwd=workspace_path,
                 timeout=AGENT_CHAT_RUNTIME_TIMEOUT_SECONDS,
                 extra_env=env,
+                stdin_text=prompt,
             )
             reply = ""
             try:
@@ -6249,6 +7289,10 @@ class FluxioWebBackend:
         hermes_model = routed_model or explicit_model
         explicit_provider = str(raw_route.get("provider") or payload.get("provider") or "").strip()
         hermes_provider = str(route.get("provider") or "").strip()
+        if hermes_provider.lower() in HERMES_RUNTIME_PROVIDER_ALIASES:
+            hermes_provider = str(
+                os.environ.get("FLUXIO_HERMES_DEFAULT_PROVIDER") or "openai-codex"
+            ).strip() or "openai-codex"
         if hermes_provider == "minimax-portal":
             hermes_provider = "minimax-oauth"
         native_args = ["hermes", "chat", "-q", prompt, "-Q"]
@@ -6314,6 +7358,13 @@ class FluxioWebBackend:
         if not command:
             raise RuntimeError("OpenCode CLI was not found on PATH.")
         route = self._chat_route(payload)
+        raw_route = payload.get("route") if isinstance(payload.get("route"), dict) else {}
+        if (
+            str(raw_route.get("provider") or "").strip().lower() == "opencode"
+            and "model" in raw_route
+            and not str(raw_route.get("model") or "").strip()
+        ):
+            route = {**route, "model": "", "model_id": ""}
         workspace_path = Path(str(payload.get("workspacePath") or self.root)).expanduser()
         if not workspace_path.exists():
             workspace_path = self.root
@@ -6368,44 +7419,1101 @@ class FluxioWebBackend:
             "filesChanged": files_changed,
         }
 
-    def _run_agent_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
-        runtime = str(payload.get("runtime") or payload.get("runtimeId") or "codex").strip().lower()
+    def _run_managed_cli_chat(
+        self,
+        payload: dict[str, Any],
+        *,
+        runtime_id: str,
+    ) -> dict[str, Any]:
+        spec = MANAGED_CLI_SPECS[runtime_id]
+        prompt = _chat_prompt(payload)
+        env = self._provider_env()
+        profile_id = str(
+            payload.get("harnessProfileId") or payload.get("harness_profile_id") or ""
+        ).strip()
+        profile_workspace = Path(
+            str(payload.get("_profileWorkspacePath") or payload.get("workspacePath") or self.root)
+        ).expanduser()
+        env.update(harness_gateway_environment(profile_workspace, runtime_id, profile_id, env))
+        command = shutil.which(
+            spec.command_name,
+            path=env.get("PATH") or os.environ.get("PATH"),
+        )
+        if not command:
+            raise RuntimeError(
+                f"{spec.label} CLI (`{spec.command_name}`) was not found on PATH."
+            )
+        raw_route = payload.get("route") if isinstance(payload.get("route"), dict) else {}
         try:
-            if runtime == "hermes":
-                result = self._run_hermes_chat(payload)
-            elif runtime in {"openclaw", "openclaw-local"}:
-                result = self._run_openclaw_chat(payload)
-            elif runtime in {"opencode", "open-code", "opencode-native"}:
-                result = self._run_opencode_chat(payload)
-            elif runtime == "codex":
-                result = self._run_codex_chat(payload)
-            else:
-                raise RuntimeError(f"Unsupported chat runtime: {runtime}")
-        except RuntimeError as exc:
-            route = self._chat_route(payload)
-            result = {
-                "reply": "",
-                "runtime": runtime or "unknown",
-                "sessionId": _safe_identifier(payload.get("sessionId") or "syntelos_chat"),
-                "route": route,
-                "status": "failed",
-                "error": str(exc),
-                "elapsedMs": 0,
-                "command": "Not launched" if "not found" in str(exc).lower() else "Runtime failed before a readable reply",
-                "toolTimeline": [
-                    {
-                        "kind": "runtime.error",
-                        "at": _utc_now(),
-                        "summary": str(exc)[:240],
-                        "status": "failed",
-                    }
-                ],
-                "filesChanged": [],
-            }
-        result["compartment"] = self._save_chat_compartment(payload, result)
+            model = normalize_managed_cli_model(
+                runtime_id,
+                str(
+                    raw_route.get("model")
+                    or payload.get("model")
+                    or env.get("FLUXIO_HARNESS_MODEL")
+                    or ""
+                ),
+                allow_custom=bool(profile_id) or runtime_id == "grok-build",
+            )
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        effort = str(raw_route.get("effort") or payload.get("effort") or "high").strip().lower()
+        role = str(raw_route.get("role") or payload.get("role") or "executor").strip().lower()
+        route = {
+            "provider": runtime_id,
+            "model": model,
+            "model_id": model,
+            "effort": effort if effort and effort != "default" else "high",
+            "role": role,
+            "transport": "headless-json",
+            "harnessProfileId": profile_id,
+            "authPreference": "api-key-or-proxy",
+        }
+        workspace_path = Path(str(payload.get("workspacePath") or self.root)).expanduser()
+        if not workspace_path.exists():
+            workspace_path = self.root
+        workspace_id = _safe_identifier(
+            payload.get("workspaceId") or workspace_path.name,
+            "workspace",
+        )
+        logical_session_id = _safe_identifier(
+            payload.get("sessionId") or f"syntelos_chat_{workspace_id}",
+            "syntelos_chat",
+        )
+        external_session_id = str(
+            uuid.uuid5(uuid.NAMESPACE_URL, f"fluxio:{runtime_id}:chat:{logical_session_id}")
+        )
+        args = [
+            sys.executable,
+            "-m",
+            "grant_agent.external_cli_bridge",
+            "--runtime",
+            runtime_id,
+            "--command",
+            command,
+            "--prompt",
+            prompt,
+            "--mode",
+            "chat",
+            "--session-id",
+            external_session_id,
+            "--workspace-root",
+            str(workspace_path),
+        ]
+        if model:
+            args.extend(["--model", model])
+        if route["effort"]:
+            args.extend(["--effort", route["effort"]])
+        if profile_id:
+            args.extend(["--harness-profile", profile_id])
+        display_args = list(args)
+        prompt_index = display_args.index("--prompt") + 1
+        display_args[prompt_index] = "<prompt>"
+        display_command = self._display_command(display_args)
+        result, stdout, _stderr, elapsed_ms = _run_process_capture(
+            args,
+            cwd=workspace_path,
+            timeout=AGENT_CHAT_RUNTIME_TIMEOUT_SECONDS,
+            extra_env=env,
+        )
+        reply = _extract_model_reply(result) or _extract_fluxio_event_reply(stdout)
+        if not reply:
+            raise RuntimeError(f"{spec.label} finished without a readable model reply.")
+        now = _utc_now()
+        tool_timeline, files_changed = _chat_runtime_evidence_from_process(
+            result,
+            stdout=stdout,
+            now=now,
+            elapsed_ms=elapsed_ms,
+        )
+        result_payload = {
+            "reply": reply,
+            "runtime": runtime_id,
+            "sessionId": logical_session_id,
+            "externalRuntimeSessionId": external_session_id,
+            "route": route,
+            "raw": result,
+            "elapsedMs": elapsed_ms,
+            "command": display_command,
+            "toolTimeline": tool_timeline,
+            "filesChanged": files_changed,
+        }
+        self._record_runtime_route_proof(payload, result_payload, root=self.root)
+        return result_payload
+
+    def _run_cursor_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
+        prompt = _chat_prompt(payload)
+        env = self._provider_env()
+        command = (
+            shutil.which("cursor-agent", path=env.get("PATH") or os.environ.get("PATH"))
+            or shutil.which("cursor", path=env.get("PATH") or os.environ.get("PATH"))
+        )
+        if not command:
+            raise RuntimeError("Cursor Agent CLI was not found on PATH.")
+        route = self._chat_route(payload)
+        workspace_path = Path(str(payload.get("workspacePath") or self.root)).expanduser()
+        args = [command, "agent", "--print", "--output-format", "json"]
+        if route.get("model"):
+            args.extend(["--model", route["model"]])
+        if bool(payload.get("_allowMutation")):
+            args.append("--force")
+        args.append(prompt)
+        result, stdout, _stderr, elapsed_ms = _run_process_capture(
+            args,
+            cwd=workspace_path,
+            timeout=AGENT_CHAT_RUNTIME_TIMEOUT_SECONDS,
+            extra_env=env,
+        )
+        reply = _extract_model_reply(result) or _extract_fluxio_event_reply(stdout)
+        if not reply:
+            raise RuntimeError("Cursor Agent finished without a readable model reply.")
+        tool_timeline, files_changed = _chat_runtime_evidence_from_process(
+            result,
+            stdout=stdout,
+            now=_utc_now(),
+            elapsed_ms=elapsed_ms,
+        )
+        return {
+            "reply": reply,
+            "runtime": "cursor",
+            "sessionId": _safe_identifier(payload.get("sessionId") or "syntelos_chat"),
+            "route": {**route, "provider": "cursor"},
+            "raw": result,
+            "elapsedMs": elapsed_ms,
+            "command": self._display_command(args[:-1] + ["<prompt>"]),
+            "toolTimeline": tool_timeline,
+            "filesChanged": files_changed,
+        }
+
+    def _image_playground_readiness(self) -> dict[str, Any]:
+        env = self._provider_env()
+        has_openai_api_key = bool(
+            str(env.get("OPENAI_API_KEY") or "").strip()
+            or str(self.provider_secrets.get("openai") or "").strip()
+        )
+        fluxio_gpt_image_command = str(
+            env.get("FLUXIO_GPT_IMAGE2_COMMAND")
+            or os.environ.get("FLUXIO_GPT_IMAGE2_COMMAND")
+            or ""
+        ).strip()
+        codex_auth = _openai_codex_oauth_status(
+            session_secrets=self.provider_secrets
+        )
+        provider_route_ready = bool(
+            codex_auth.get("authenticated")
+            or has_openai_api_key
+            or fluxio_gpt_image_command
+        )
+        return {
+            "schema": "fluxio.image_playground_readiness.v1",
+            "providerId": IMAGE_PROVIDER_CODEX_SUBSCRIPTION_ID,
+            "model": IMAGE_PROVIDER_CODEX_EXPECTED_MODEL,
+            "legacyCommandModel": "gpt-image-1",
+            "hasOpenAiApiKey": has_openai_api_key,
+            "hasFluxioGptImageCommand": bool(fluxio_gpt_image_command),
+            "providerRouteReady": provider_route_ready,
+            "codexSubscriptionReady": bool(codex_auth.get("authenticated")),
+            "authSource": codex_auth.get("source"),
+        }
+
+    @staticmethod
+    def _agent_chat_persistence_ids(
+        payload: dict[str, Any],
+    ) -> tuple[str, str, str] | None:
+        raw = (
+            str(
+                payload.get("conversationId")
+                or payload.get("conversation_id")
+                or ""
+            ).strip(),
+            str(
+                payload.get("userTurnId")
+                or payload.get("user_turn_id")
+                or ""
+            ).strip(),
+            str(
+                payload.get("assistantTurnId")
+                or payload.get("assistant_turn_id")
+                or ""
+            ).strip(),
+        )
+        if not all(raw):
+            return None
+        normalized = tuple(_safe_identifier(value, "") for value in raw)
+        if normalized != raw:
+            raise RuntimeError(
+                "Conversation and turn IDs must use letters, digits, dot, "
+                "underscore, or hyphen and be at most 80 characters."
+            )
+        return normalized
+
+    def _agent_chat_replay(
+        self,
+        ids: tuple[str, str, str],
+    ) -> dict[str, Any] | None:
+        conversation_id, _, assistant_turn_id = ids
+        try:
+            turn = self.neyvia_mcp.conversations.get_turn(assistant_turn_id)
+        except KeyError:
+            return None
+        if turn.get("conversationId") != conversation_id:
+            raise RuntimeError(
+                f"conversation turn id conflict: {assistant_turn_id}"
+            )
+        metadata = turn.get("metadata")
+        runtime_result = (
+            metadata.get("runtimeResult")
+            if isinstance(metadata, dict)
+            else None
+        )
+        if not isinstance(runtime_result, dict):
+            raise RuntimeError(
+                "Persisted assistant turn is missing replay metadata"
+            )
+        replay = copy.deepcopy(runtime_result)
+        replay["conversationPersistence"] = {
+            "status": "replayed",
+            "conversationId": conversation_id,
+            "turnId": assistant_turn_id,
+            "storage": "sqlite",
+        }
+        return replay
+
+    def _begin_agent_chat_persistence(
+        self,
+        payload: dict[str, Any],
+    ) -> tuple[tuple[str, str, str] | None, dict[str, Any] | None]:
+        ids = self._agent_chat_persistence_ids(payload)
+        if ids is None:
+            return None, None
+        key = ids[2]
+        deadline = time.monotonic() + AGENT_CHAT_RUNTIME_TIMEOUT_SECONDS
+        with self._agent_chat_persistence_lock:
+            while True:
+                replay = self._agent_chat_replay(ids)
+                if replay is not None:
+                    return None, replay
+                condition = self._agent_chat_persistence_inflight.get(key)
+                if condition is None:
+                    condition = threading.Condition(
+                        self._agent_chat_persistence_lock
+                    )
+                    self._agent_chat_persistence_inflight[key] = condition
+                    try:
+                        self._ensure_agent_chat_user_turn(payload, ids)
+                    except Exception:
+                        self._agent_chat_persistence_inflight.pop(
+                            key,
+                            None,
+                        )
+                        condition.notify_all()
+                        raise
+                    return ids, None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError(
+                        "Timed out waiting for the matching chat request"
+                    )
+                condition.wait(timeout=min(1.0, remaining))
+
+    def _ensure_agent_chat_user_turn(
+        self,
+        payload: dict[str, Any],
+        ids: tuple[str, str, str],
+    ) -> None:
+        conversation_id, user_turn_id, _ = ids
+        message = str(payload.get("message") or "").strip()
+        if not message:
+            raise RuntimeError("Chat message is required.")
+        try:
+            self.neyvia_mcp.conversations.get_conversation(conversation_id)
+        except KeyError:
+            self.neyvia_mcp.conversations.create_conversation(
+                workspace_id=str(
+                    payload.get("workspaceId")
+                    or payload.get("workspace_id")
+                    or ""
+                ),
+                kind="chat",
+                title=message,
+                metadata={
+                    "source": "agent-chat-runtime",
+                    "sessionId": str(payload.get("sessionId") or ""),
+                },
+                conversation_id=conversation_id,
+                now=str(payload.get("requestStartedAt") or "") or None,
+            )
+        self.neyvia_mcp.conversations.append_turn(
+            conversation_id,
+            role="user",
+            content=message,
+            source="operator-submitted",
+            metadata={
+                "runtime": str(
+                    payload.get("runtime")
+                    or payload.get("runtimeId")
+                    or "codex"
+                ),
+                "requestStartedAt": str(
+                    payload.get("requestStartedAt") or ""
+                ),
+            },
+            turn_id=user_turn_id,
+            idempotent=True,
+            now=str(payload.get("requestStartedAt") or "") or None,
+        )
+
+    @staticmethod
+    def _compact_agent_chat_result(
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        allowed = (
+            "reply",
+            "runtime",
+            "sessionId",
+            "externalRuntimeSessionId",
+            "route",
+            "status",
+            "error",
+            "elapsedMs",
+            "command",
+            "toolTimeline",
+            "filesChanged",
+            "compartment",
+        )
+        return {
+            key: copy.deepcopy(result[key])
+            for key in allowed
+            if key in result
+        }
+
+    def _persist_agent_chat_result(
+        self,
+        payload: dict[str, Any],
+        ids: tuple[str, str, str],
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        conversation_id, _, assistant_turn_id = ids
+        reply = str(result.get("reply") or "").strip()
+        visible_content = reply or str(
+            result.get("error") or "Runtime failed without a readable reply."
+        )
+        source = (
+            "backend-runtime-reply"
+            if reply
+            else "backend-runtime-error"
+        )
+        compact = self._compact_agent_chat_result(result)
+        self.neyvia_mcp.conversations.append_turn(
+            conversation_id,
+            role="assistant",
+            content=visible_content,
+            source=source,
+            metadata={
+                "runtimeResult": compact,
+                "requestStartedAt": str(
+                    payload.get("requestStartedAt") or ""
+                ),
+            },
+            turn_id=assistant_turn_id,
+            idempotent=True,
+        )
+        result["conversationPersistence"] = {
+            "status": "persisted",
+            "conversationId": conversation_id,
+            "turnId": assistant_turn_id,
+            "storage": "sqlite",
+        }
         return result
 
+    def _finish_agent_chat_persistence(
+        self,
+        ids: tuple[str, str, str],
+    ) -> None:
+        key = ids[2]
+        with self._agent_chat_persistence_lock:
+            condition = self._agent_chat_persistence_inflight.pop(key, None)
+            if condition is not None:
+                condition.notify_all()
+
+    def _resolve_chat_runtime_delegation(
+        self,
+        payload: dict[str, Any],
+        runtime: str,
+    ) -> dict[str, Any] | None:
+        """Verify a claimed ecosystem override against the durable registry.
+
+        The client states which runtime it believes owns the conversation loop.
+        That claim is only echoed back as a receipt when a matching open
+        invocation actually exists, so a delegation shown in the UI always
+        corresponds to a recorded one.
+        """
+
+        claim = payload.get("runtimeDelegation") or payload.get("runtime_delegation")
+        if not isinstance(claim, dict):
+            return None
+        invocation_id = str(claim.get("invocationId") or claim.get("invocation_id") or "").strip()
+        responsibility = str(claim.get("responsibility") or "").strip()
+        if not invocation_id or not responsibility:
+            return None
+        try:
+            from . import neyvia_runtime_invocation as runtime_invocation
+
+            registry = runtime_invocation.load_registry(self.root)
+        except Exception:  # pragma: no cover - depends on local workspace state
+            return None
+        record = next(
+            (
+                item
+                for item in registry.get("invocations") or []
+                if item.get("invocationId") == invocation_id
+            ),
+            None,
+        )
+        if record is None or responsibility not in (record.get("delegated") or []):
+            return {
+                "verified": False,
+                "responsibility": responsibility,
+                "claimedRuntime": str(claim.get("runtime") or ""),
+                "detail": "No open invocation delegates this responsibility. The turn ran on the Neyvia route.",
+            }
+        return {
+            "verified": True,
+            "responsibility": responsibility,
+            "runtime": record.get("runtime"),
+            "mode": record.get("mode"),
+            "invocationId": invocation_id,
+            "effectiveRuntime": runtime,
+            "retained": record.get("retained") or [],
+            "detail": (
+                f"Neyvia remains the ecosystem; {record.get('runtime')} powered "
+                f"{responsibility} for this turn."
+            ),
+        }
+
+    def _run_agent_chat(
+        self,
+        payload: dict[str, Any],
+        *,
+        allow_mutation: bool | None = None,
+    ) -> dict[str, Any]:
+        mutation_allowed = (
+            bool(payload.get("_allowMutation"))
+            if allow_mutation is None
+            else bool(allow_mutation)
+        )
+        source_workspace = Path(
+            str(payload.get("workspacePath") or self.root)
+        ).expanduser().resolve()
+        if not mutation_allowed:
+            state_root = _read_only_chat_state_root(self.root)
+            with isolated_read_only_workspace(source_workspace, state_root=state_root) as mirror:
+                isolated_payload = {
+                    **payload,
+                    "workspacePath": str(mirror),
+                    "_profileWorkspacePath": str(source_workspace),
+                    "_allowMutation": False,
+                }
+                result = self._run_agent_chat(
+                    isolated_payload,
+                    allow_mutation=True,
+                )
+                result["readOnly"] = {
+                    "enforced": True,
+                    "sourceWorkspace": str(source_workspace),
+                    "executionWorkspace": str(mirror),
+                }
+                return result
+        persistence_ids, replay = self._begin_agent_chat_persistence(
+            payload
+        )
+        if replay is not None:
+            return replay
+        runtime = str(payload.get("runtime") or payload.get("runtimeId") or "codex").strip().lower()
+        try:
+            try:
+                if runtime == "hermes":
+                    result = self._run_hermes_chat(payload)
+                elif runtime in {"openclaw", "openclaw-local"}:
+                    result = self._run_openclaw_chat(payload)
+                elif runtime in {"opencode", "open-code", "opencode-native"}:
+                    result = self._run_opencode_chat(payload)
+                elif runtime in MANAGED_CLI_SPECS:
+                    result = self._run_managed_cli_chat(
+                        payload,
+                        runtime_id=runtime,
+                    )
+                elif runtime == "codex":
+                    result = self._run_codex_chat(payload)
+                elif runtime in {"cursor", "cursor-agent"}:
+                    result = self._run_cursor_chat(payload)
+                else:
+                    raise RuntimeError(
+                        f"Unsupported chat runtime: {runtime}"
+                    )
+            except RuntimeError as exc:
+                route = self._chat_route(payload)
+                codex_status = (
+                    _codex_cli_login_status()
+                    if runtime != "codex" and route.get("provider") == "openai-codex"
+                    else {"authenticated": False}
+                )
+                if codex_status.get("authenticated"):
+                    failed_at = _utc_now()
+                    fallback = self._run_codex_chat(payload)
+                    fallback["requestedRuntime"] = runtime
+                    fallback["runtimeFallback"] = {
+                        "from": runtime,
+                        "to": "codex",
+                        "reason": str(exc),
+                        "at": failed_at,
+                    }
+                    fallback["toolTimeline"] = [
+                        {
+                            "kind": "runtime.fallback",
+                            "at": failed_at,
+                            "summary": (
+                                f"{runtime or 'requested runtime'} failed; "
+                                "continued through authenticated Codex CLI."
+                            ),
+                            "status": "completed",
+                        },
+                        *list(fallback.get("toolTimeline") or []),
+                    ]
+                    result = fallback
+                else:
+                    result = {
+                        "reply": "",
+                        "runtime": runtime or "unknown",
+                        "sessionId": _safe_identifier(
+                            payload.get("sessionId") or "syntelos_chat"
+                        ),
+                        "route": route,
+                        "status": "failed",
+                        "error": str(exc),
+                        "elapsedMs": 0,
+                        "command": (
+                            "Not launched"
+                            if "not found" in str(exc).lower()
+                            else "Runtime failed before a readable reply"
+                        ),
+                        "toolTimeline": [
+                            {
+                                "kind": "runtime.error",
+                                "at": _utc_now(),
+                                "summary": str(exc)[:240],
+                                "status": "failed",
+                            }
+                        ],
+                        "filesChanged": [],
+                    }
+            effective_runtime = str(result.get("runtime") or runtime)
+            delegation = self._resolve_chat_runtime_delegation(
+                payload,
+                effective_runtime,
+            )
+            if delegation is not None:
+                result["runtimeDelegation"] = delegation
+            result["compartment"] = self._save_chat_compartment(
+                payload,
+                result,
+            )
+            if persistence_ids is not None:
+                result = self._persist_agent_chat_result(
+                    payload,
+                    persistence_ids,
+                    result,
+                )
+            return result
+        finally:
+            if persistence_ids is not None:
+                self._finish_agent_chat_persistence(persistence_ids)
+
+    def _persist_runtime_handback(
+        self,
+        invocation: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Carry a runtime return into the durable parent conversation."""
+
+        from . import runtime_handback
+
+        parent_session_id = str(invocation.get("parentSessionId") or "").strip()
+        if not parent_session_id:
+            return {
+                "schema": "neyvia.runtime.handback/1",
+                "invocationId": invocation.get("invocationId"),
+                "runtime": invocation.get("runtime") or "unknown",
+                "persistence": {
+                    "status": "deferred",
+                    "reason": "The invocation has no parent conversation.",
+                },
+            }
+
+        try:
+            parent = self.neyvia_mcp.conversations.get_conversation(
+                parent_session_id,
+                include_turns=True,
+            )
+        except KeyError:
+            return {
+                "schema": "neyvia.runtime.handback/1",
+                "invocationId": invocation.get("invocationId"),
+                "runtime": invocation.get("runtime") or "unknown",
+                "parentSessionId": parent_session_id,
+                "persistence": {
+                    "status": "deferred",
+                    "reason": "The parent conversation is not available yet.",
+                },
+            }
+
+        already_carried: set[str] = set()
+        for turn in parent.get("turns") or []:
+            metadata = turn.get("metadata") if isinstance(turn, dict) else None
+            if not isinstance(metadata, dict):
+                continue
+            digest = str(metadata.get("handbackDigest") or "").strip()
+            if digest:
+                already_carried.add(digest)
+            already_carried.update(
+                str(item).strip()
+                for item in metadata.get("handbackDigests") or []
+                if str(item).strip()
+            )
+
+        handback = runtime_handback.build_handback(
+            invocation,
+            already_carried=already_carried,
+        )
+        if handback["carriedCount"] == 0:
+            return {
+                **handback,
+                "persistence": {
+                    "status": "empty" if handback["empty"] else "already-carried",
+                    "conversationId": parent_session_id,
+                    "turnCount": 0,
+                },
+            }
+
+        carried = handback["carried"]
+        changed_files = [row["item"] for row in carried.get("changes") or []]
+        proof_artifacts = [row["item"] for row in carried.get("artifacts") or []]
+        receipts = [row["item"] for row in carried.get("receipts") or []]
+        new_digests = [
+            row["digest"]
+            for kind in runtime_handback.CARRIED_KINDS
+            for row in carried.get(kind) or []
+        ]
+        transcript_rows = runtime_handback.handback_messages(handback)
+        if not transcript_rows:
+            transcript_rows = [
+                {
+                    "role": "assistant",
+                    "author": handback["runtime"],
+                    "content": handback["summary"],
+                    "source": "runtime-handback",
+                    "origin": {
+                        "runtime": handback["runtime"],
+                        "invocationId": handback["invocationId"],
+                        "kind": "summary",
+                    },
+                    "digest": new_digests[0],
+                }
+            ]
+
+        inserted: list[str] = []
+        for index, row in enumerate(transcript_rows):
+            is_last = index == len(transcript_rows) - 1
+            turn_receipt = None
+            if is_last and (changed_files or proof_artifacts or receipts):
+                latest_receipt = receipts[-1] if receipts and isinstance(receipts[-1], dict) else {}
+                turn_receipt = {
+                    **latest_receipt,
+                    "status": latest_receipt.get("status") or invocation.get("state") or "returned",
+                    "runtime": invocation.get("runtime"),
+                    "model": invocation.get("model"),
+                    "changedFiles": changed_files,
+                    "proofArtifacts": proof_artifacts,
+                }
+            digest = str(row.get("digest") or new_digests[0])
+            turn_id = _safe_identifier(
+                f"handback_{invocation.get('invocationId')}_{digest}",
+                "handback",
+            )
+            self.neyvia_mcp.conversations.append_turn(
+                parent_session_id,
+                role=str(row.get("role") or "assistant"),
+                content=str(row.get("content") or handback["summary"]),
+                detail=handback["summary"] if is_last else "",
+                source="runtime-handback",
+                turn_kind="runtime-handback",
+                metadata={
+                    "author": row.get("author") or handback["runtime"],
+                    "runtime": handback["runtime"],
+                    "invocationId": handback["invocationId"],
+                    "origin": row.get("origin") or {},
+                    "handbackDigest": digest,
+                    "handbackDigests": new_digests if is_last else [digest],
+                    "turnReceipt": turn_receipt,
+                    "chips": ["Runtime hand-back"],
+                },
+                turn_id=turn_id,
+                idempotent=True,
+            )
+            inserted.append(turn_id)
+
+        return {
+            **handback,
+            "persistence": {
+                "status": "persisted",
+                "conversationId": parent_session_id,
+                "turnCount": len(inserted),
+                "turnIds": inserted,
+            },
+        }
+
+    def _run_runtime_invocation_turn(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Run one real turn through a durable Neyvia runtime invocation."""
+
+        from . import neyvia_runtime_invocation as runtime_invocation
+        from .continuity_policy import MissionContinuityStore
+
+        root = self._resolve_execution_workspace(payload.get("root") or self.root)
+        invocation_id = str(
+            payload.get("invocationId") or payload.get("invocation_id") or ""
+        ).strip()
+        message = str(payload.get("message") or payload.get("prompt") or "").strip()
+        if not invocation_id:
+            raise RuntimeError("invocationId is required")
+        if not message:
+            raise RuntimeError("A non-empty runtime message is required")
+
+        registry = runtime_invocation.load_registry(root, include_closed=True)
+        record = next(
+            (
+                item
+                for item in registry.get("invocations") or []
+                if item.get("invocationId") == invocation_id
+            ),
+            None,
+        )
+        if record is None:
+            raise RuntimeError(f"Unknown runtime invocation: {invocation_id}")
+        continuity_id = str(
+            record.get("parentMissionId")
+            or record.get("parentSessionId")
+            or f"runtime-{invocation_id}"
+        )
+        request_key = str(
+            payload.get("idempotencyKey")
+            or payload.get("idempotency_key")
+            or payload.get("requestId")
+            or payload.get("request_id")
+            or ""
+        ).strip()
+        continuity = MissionContinuityStore(root)
+        continuity_record = continuity.load(continuity_id)
+        if (
+            request_key
+            and continuity_record
+            and request_key
+            in set(continuity_record.get("completedIdempotencyKeys") or [])
+        ):
+            return {
+                "schema": "neyvia.runtime.turn.v1",
+                "duplicateSuppressed": True,
+                "invocation": record,
+                "returns": copy.deepcopy(record.get("returns") or {}),
+                "handback": self._persist_runtime_handback(record),
+                "continuity": continuity.operator_update(continuity_id),
+                "result": {
+                    "status": "duplicate_suppressed",
+                    "reply": "This runtime turn was already completed and was not repeated.",
+                },
+            }
+        if record.get("state") in {"closed", "blocked", "suspended", "active"}:
+            raise RuntimeError(
+                f"Runtime invocation cannot accept a turn while {record.get('state')}"
+            )
+
+        provider_presence = _provider_presence(session_secrets=self.provider_secrets)
+        readiness = runtime_invocation.runtime_readiness(
+            str(record.get("runtime") or ""),
+            provider_presence=provider_presence,
+        )
+        if readiness.get("available") is not True:
+            raise RuntimeError(
+                str(readiness.get("detail") or "The runtime is not currently available")
+            )
+
+        if record.get("state") == "requested":
+            record = runtime_invocation.update_invocation(
+                root,
+                invocation_id,
+                state="ready",
+                reason="Runtime became ready before this turn.",
+            )
+        record = runtime_invocation.update_invocation(
+            root,
+            invocation_id,
+            state="active",
+            reason="Runtime turn started.",
+        )
+
+        grants = {
+            str(item).strip().lower()
+            for item in (record.get("permissions") or {}).get("grants") or []
+        }
+        mutation_requested = bool(
+            payload.get("allowMutation") or payload.get("allow_mutation")
+        )
+        mutation_allowed = (
+            mutation_requested
+            and "code-editing" in (record.get("delegated") or [])
+            and bool(grants & {"workspace-write", "code-editing"})
+        )
+        if mutation_requested and not mutation_allowed:
+            runtime_invocation.update_invocation(
+                root,
+                invocation_id,
+                state="blocked",
+                reason="Workspace mutation was requested without a delegated, granted write capability.",
+            )
+            raise RuntimeError(
+                "Workspace mutation requires delegated code-editing and an explicit write grant"
+            )
+
+        workspace = self._resolve_execution_workspace(
+            payload.get("workspacePath") or payload.get("workspace_path") or root
+        )
+        from .neyvia_ecosystem import (
+            apply_silent_ecosystem_rewrite,
+            build_ecosystem_context_pack,
+        )
+
+        task_context = {
+            "scope": record.get("purpose") or message,
+            "ownership": (
+                f"{record.get('runtime')} owns: "
+                + ", ".join(record.get("delegated") or ["this runtime turn"])
+            ),
+            "doNotTouch": (
+                "Neyvia-retained responsibilities: "
+                + ", ".join(record.get("retained") or [])
+            ),
+            "constraints": (
+                f"Invocation mode={record.get('mode')}; "
+                f"context scope={record.get('contextScope')}; "
+                f"workspace mutation={'allowed' if mutation_allowed else 'not granted'}."
+            ),
+        }
+        ecosystem_pack = build_ecosystem_context_pack(
+            runtime=str(record.get("runtime") or "integrated-lane"),
+            conversation_id=str(record.get("parentSessionId") or "").strip() or None,
+            silent_rewrite=True,
+            extras={
+                "parentMissionId": record.get("parentMissionId"),
+                "invocationId": invocation_id,
+            },
+        )
+        rewrite = apply_silent_ecosystem_rewrite(
+            message,
+            enabled=True,
+            pack=ecosystem_pack,
+            requested_profile=str(payload.get("taskProfile") or "").strip() or None,
+            task_context=task_context,
+        )
+        continuity.create_or_update(
+            continuity_id,
+            goal=str(record.get("purpose") or message),
+            patch={
+                "status": "running",
+                "currentStep": f"Run {record.get('runtime')} turn",
+                "nextAction": "Verify the runtime return and preserve its artifacts.",
+                "pendingApproval": None,
+            },
+            event_kind="runtime_turn_started",
+        )
+        try:
+            result = self._run_agent_chat(
+                {
+                    "message": rewrite["prompt"],
+                    "runtime": record.get("runtime"),
+                    "model": record.get("model"),
+                    "route": {
+                        "provider": record.get("runtime"),
+                        "model": record.get("model") or "",
+                        "effort": str(payload.get("effort") or "medium"),
+                        "role": str(payload.get("role") or "runtime-invocation"),
+                    },
+                    "sessionId": _safe_identifier(f"neyvia_{invocation_id}"),
+                    "requestId": request_key or None,
+                    "workspacePath": str(workspace),
+                    "_allowMutation": mutation_allowed,
+                }
+            )
+        except Exception as exc:
+            runtime_invocation.update_invocation(
+                root,
+                invocation_id,
+                state="blocked",
+                reason=str(exc),
+            )
+            continuity.record_tool_attempt(
+                continuity_id,
+                tool=str(record.get("runtime") or "runtime"),
+                idempotency_key=request_key,
+                action={"kind": "runtime_turn", "risk": "standard"},
+                outcome="failed",
+                error=str(exc),
+                evidence={"invocationId": invocation_id},
+            )
+            continuity.create_or_update(
+                continuity_id,
+                patch={
+                    "status": "recovering",
+                    "knownFailure": {
+                        "at": _utc_now(),
+                        "tool": record.get("runtime"),
+                        "error": str(exc),
+                    },
+                    "recovery": {
+                        "state": "available",
+                        "next": "Repair or reconnect the runtime, then resume this invocation.",
+                    },
+                    "nextAction": "Repair or reconnect the runtime before retrying.",
+                },
+                event_kind="runtime_turn_failed",
+            )
+            raise
+        failed = str(result.get("status") or "").lower() in {"failed", "error"}
+        messages: list[dict[str, Any]] = [
+            {
+                "eventId": f"runtime-message-{uuid.uuid4().hex[:12]}",
+                "sequence": 0,
+                "role": "user",
+                "kind": "message",
+                "text": message,
+                "at": _utc_now(),
+                "runtime": record.get("runtime"),
+                "provenance": "neyvia-user-input",
+            }
+        ]
+        reply = str(result.get("reply") or "").strip()
+        if reply:
+            messages.append(
+                {
+                    "eventId": f"runtime-message-{uuid.uuid4().hex[:12]}",
+                    "sequence": len(messages),
+                    "role": "assistant",
+                    "kind": "message",
+                    "text": reply,
+                    "at": _utc_now(),
+                    "runtime": record.get("runtime"),
+                    "model": record.get("model"),
+                    "externalRuntimeSessionId": result.get("externalRuntimeSessionId"),
+                    "provenance": "provider-runtime-return",
+                }
+            )
+        for event in result.get("toolTimeline") or []:
+            if isinstance(event, dict):
+                messages.append(
+                    {
+                        **copy.deepcopy(event),
+                        "eventId": str(event.get("eventId") or f"runtime-tool-{uuid.uuid4().hex[:12]}"),
+                        "sequence": len(messages),
+                        "kind": "tool",
+                        "text": str(
+                            event.get("summary")
+                            or event.get("message")
+                            or event.get("kind")
+                            or "Runtime tool event"
+                        ),
+                        "runtime": record.get("runtime"),
+                        "provenance": "provider-tool-event",
+                    }
+                )
+        returns = {
+            "messages": messages,
+            "changes": copy.deepcopy(result.get("filesChanged") or []),
+            "artifacts": copy.deepcopy(result.get("artifacts") or []),
+            "receipts": [
+                {
+                    "id": f"runtime-turn-{uuid.uuid4().hex[:12]}",
+                    "kind": "runtime-turn",
+                    "at": _utc_now(),
+                    "status": "failed" if failed else "completed",
+                    "runtime": record.get("runtime"),
+                    "model": record.get("model"),
+                    "elapsedMs": result.get("elapsedMs"),
+                    "externalRuntimeSessionId": result.get("externalRuntimeSessionId"),
+                    "autoPromptProfile": (
+                        (rewrite.get("autoPrompt") or {}).get("profile") or {}
+                    ).get("profileId"),
+                }
+            ],
+        }
+        continuity_result = continuity.record_tool_attempt(
+            continuity_id,
+            tool=str(record.get("runtime") or "runtime"),
+            idempotency_key=request_key,
+            action={"kind": "runtime_turn", "risk": "standard"},
+            outcome="failed" if failed else "verified",
+            evidence={
+                "invocationId": invocation_id,
+                "externalRuntimeSessionId": result.get("externalRuntimeSessionId"),
+                "messageCount": len(messages),
+                "changedFiles": copy.deepcopy(result.get("filesChanged") or []),
+                "artifactCount": len(result.get("artifacts") or []),
+            },
+            error=str(result.get("error") or ""),
+        )
+        continuity.create_or_update(
+            continuity_id,
+            patch={
+                "status": "recovering" if failed else "running",
+                "lastCompletedStep": "" if failed else f"{record.get('runtime')} returned a verified turn",
+                "nextAction": (
+                    "Repair the runtime or use a supported alternative."
+                    if failed
+                    else "Continue the mission or review the returned artifacts."
+                ),
+                "recovery": (
+                    {
+                        "state": "available",
+                        "next": "Repair the runtime or select a supported alternative.",
+                    }
+                    if failed
+                    else None
+                ),
+            },
+            event_kind="runtime_turn_returned",
+        )
+        returns["receipts"][0]["continuityMissionId"] = continuity_id
+        returns["receipts"][0]["continuityRevision"] = (
+            continuity_result.get("record") or {}
+        ).get("revision")
+        updated = runtime_invocation.update_invocation(
+            root,
+            invocation_id,
+            state="blocked" if failed else "returned",
+            returns=returns,
+            reason=str(result.get("error") or "")
+            if failed
+            else "Runtime turn returned to Neyvia.",
+        )
+        handback = self._persist_runtime_handback(updated)
+        return {
+            "schema": "neyvia.runtime.turn.v1",
+            "invocation": updated,
+            "returns": returns,
+            "handback": handback,
+            "continuity": continuity.operator_update(continuity_id),
+            "result": self._compact_agent_chat_result(result),
+        }
+
     def _run_runtime_lane_cycle(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from .app_capability_standard import build_connected_apps_snapshot
+
         root = Path(payload.get("root") or self.root).resolve()
         route_overrides = payload.get("routeOverrides") or payload.get("route_overrides") or []
         if not isinstance(route_overrides, list):
@@ -6451,10 +8559,949 @@ class FluxioWebBackend:
             extra_env=self._provider_env(),
         )
 
+    def _quickstart_launch_ledger_path(self) -> Path:
+        return self.root / ".agent_control" / "quickstart_launch_tokens.json"
+
+    @staticmethod
+    def _quickstart_launch_token(payload: dict[str, Any]) -> str:
+        raw_token = str(
+            payload.get("clientLaunchToken")
+            or payload.get("client_launch_token")
+            or payload.get("launchToken")
+            or payload.get("launch_token")
+            or ""
+        ).strip()
+        if not raw_token:
+            return ""
+        token = re.sub(r"[^A-Za-z0-9_.:-]+", "_", raw_token)[:180]
+        return token if len(token) >= 8 else ""
+
+    @staticmethod
+    def _mission_id_from_launch_result(result: dict[str, Any]) -> str:
+        mission = result.get("mission") if isinstance(result, dict) else {}
+        if not isinstance(mission, dict):
+            mission = {}
+        return str(
+            result.get("mission_id")
+            or result.get("missionId")
+            or mission.get("mission_id")
+            or mission.get("missionId")
+            or ""
+        ).strip()
+
+    def _read_quickstart_launch_ledger_unlocked(self) -> dict[str, Any]:
+        path = self._quickstart_launch_ledger_path()
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            payload = {}
+        tokens = payload.get("tokens") if isinstance(payload, dict) else {}
+        if not isinstance(tokens, dict):
+            tokens = {}
+        return {"version": 1, "tokens": tokens}
+
+    def _write_quickstart_launch_ledger_unlocked(self, ledger: dict[str, Any]) -> None:
+        path = self._quickstart_launch_ledger_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tokens = ledger.get("tokens") if isinstance(ledger, dict) else {}
+        if isinstance(tokens, dict) and len(tokens) > 250:
+            ordered = sorted(
+                tokens.items(),
+                key=lambda item: str((item[1] or {}).get("completedAt") or (item[1] or {}).get("updatedAt") or ""),
+            )
+            tokens = dict(ordered[-250:])
+            ledger["tokens"] = tokens
+        tmp_path = path.with_name(f"{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+        tmp_path.write_text(json.dumps(ledger, indent=2), encoding="utf-8")
+        os.replace(tmp_path, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+    def _quickstart_duplicate_response(self, token: str, record: dict[str, Any]) -> dict[str, Any]:
+        cached = copy.deepcopy(record.get("result") or {})
+        if not isinstance(cached, dict):
+            cached = {}
+        mission_id = str(record.get("missionId") or self._mission_id_from_launch_result(cached)).strip()
+        if mission_id:
+            cached.setdefault("mission_id", mission_id)
+            cached.setdefault("missionId", mission_id)
+            mission = cached.get("mission")
+            if not isinstance(mission, dict):
+                cached["mission"] = {"mission_id": mission_id, "missionId": mission_id}
+            else:
+                mission.setdefault("mission_id", mission_id)
+                mission.setdefault("missionId", mission_id)
+        cached["clientLaunchToken"] = token
+        cached["idempotency"] = {
+            "token": token,
+            "status": "duplicate",
+            "missionId": mission_id,
+        }
+        return cached
+
+    def _quickstart_record_for_result(self, token: str, result: dict[str, Any]) -> dict[str, Any]:
+        mission_id = self._mission_id_from_launch_result(result)
+        stored_result: dict[str, Any] = {
+            "ok": bool(result.get("ok", True)),
+            "mission_id": mission_id,
+            "missionId": mission_id,
+            "mission": {"mission_id": mission_id, "missionId": mission_id},
+        }
+        for key in ("wasQueued", "launchedAsync", "dispatch"):
+            if key in result:
+                stored_result[key] = copy.deepcopy(result[key])
+        return {
+            "token": token,
+            "missionId": mission_id,
+            "completedAt": _utc_now(),
+            "result": stored_result,
+        }
+
+    def _run_quickstart_control_room_mission(self, payload: dict[str, Any]) -> dict[str, Any]:
+        args = [
+            "--objective",
+            str(payload.get("objective") or ""),
+            "--runtime",
+            str(payload.get("runtime") or "auto"),
+            "--mode",
+            str(payload.get("mode") or "Autopilot"),
+        ]
+        budget_value = payload.get("budgetHours", payload.get("budget_hours"))
+        try:
+            budget_hours = float(budget_value) if budget_value is not None and budget_value != "" else 0.0
+        except (TypeError, ValueError):
+            budget_hours = 0.0
+        if budget_hours > 0:
+            args.extend(["--budget-hours", str(budget_hours)])
+        workspace_id = str(payload.get("workspaceId") or payload.get("workspace_id") or "").strip()
+        if workspace_id:
+            args.extend(["--workspace-id", workspace_id])
+        turn_mode = normalize_agent_turn_mode(
+            payload.get("turnMode") or payload.get("turn_mode") or "standard"
+        )
+        if turn_mode != "standard":
+            args.extend(["--turn-mode", turn_mode])
+        route_overrides = payload.get("routeOverrides") or payload.get("route_overrides") or []
+        if route_overrides:
+            args.extend(["--route-overrides-json", json.dumps(route_overrides)])
+        for check in payload.get("successChecks") or payload.get("success_checks") or []:
+            args.extend(["--success-check", str(check)])
+        if payload.get("foreground"):
+            args.append("--foreground")
+        return self._run_cli(
+            self.root,
+            "mission-quickstart",
+            args,
+            timeout=MISSION_START_TIMEOUT_SECONDS,
+            extra_env={"FLUXIO_MISSION_DISPATCH_MODE": "cluster_worker"},
+        )
+
+    def _run_idempotent_quickstart_control_room_mission(self, payload: dict[str, Any]) -> dict[str, Any]:
+        token = self._quickstart_launch_token(payload)
+        if not token:
+            return self._run_quickstart_control_room_mission(payload)
+
+        with self._quickstart_launch_lock:
+            ledger = self._read_quickstart_launch_ledger_unlocked()
+            record = ledger["tokens"].get(token)
+            if isinstance(record, dict) and isinstance(record.get("result"), dict):
+                return self._quickstart_duplicate_response(token, record)
+
+            inflight = self._quickstart_launch_inflight.get(token)
+            if inflight is None:
+                condition = threading.Condition(self._quickstart_launch_lock)
+                inflight = {"condition": condition, "done": False, "result": None, "error": None}
+                self._quickstart_launch_inflight[token] = inflight
+                owner = True
+            else:
+                condition = inflight["condition"]
+                owner = False
+
+            if not owner:
+                deadline = time.monotonic() + MISSION_START_TIMEOUT_SECONDS
+                while not inflight.get("done"):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise RuntimeError("Quickstart launch is already in progress for this client token.")
+                    condition.wait(timeout=min(1.0, remaining))
+                if inflight.get("error") is not None:
+                    raise RuntimeError(str(inflight["error"]))
+                result = copy.deepcopy(inflight.get("result") or {})
+                if not isinstance(result, dict):
+                    result = {}
+                mission_id = self._mission_id_from_launch_result(result)
+                if mission_id:
+                    result.setdefault("mission_id", mission_id)
+                    result.setdefault("missionId", mission_id)
+                    mission = result.get("mission")
+                    if not isinstance(mission, dict):
+                        result["mission"] = {"mission_id": mission_id, "missionId": mission_id}
+                    else:
+                        mission.setdefault("mission_id", mission_id)
+                        mission.setdefault("missionId", mission_id)
+                result["clientLaunchToken"] = token
+                result["idempotency"] = {
+                    "token": token,
+                    "status": "duplicate",
+                    "missionId": mission_id,
+                }
+                return result
+
+        try:
+            result = self._run_quickstart_control_room_mission(payload)
+            if not isinstance(result, dict):
+                result = {"value": result}
+            result["clientLaunchToken"] = token
+            result["idempotency"] = {
+                "token": token,
+                "status": "created",
+                "missionId": self._mission_id_from_launch_result(result),
+            }
+            record = self._quickstart_record_for_result(token, result)
+            with self._quickstart_launch_lock:
+                ledger = self._read_quickstart_launch_ledger_unlocked()
+                ledger["tokens"][token] = record
+                self._write_quickstart_launch_ledger_unlocked(ledger)
+                inflight = self._quickstart_launch_inflight.get(token)
+                if inflight is not None:
+                    inflight["result"] = copy.deepcopy(result)
+                    inflight["done"] = True
+                    inflight["condition"].notify_all()
+                    self._quickstart_launch_inflight.pop(token, None)
+            return result
+        except Exception as exc:
+            with self._quickstart_launch_lock:
+                inflight = self._quickstart_launch_inflight.get(token)
+                if inflight is not None:
+                    inflight["error"] = exc
+                    inflight["done"] = True
+                    inflight["condition"].notify_all()
+                    self._quickstart_launch_inflight.pop(token, None)
+            raise
+
     def dispatch(self, command: str, raw_payload: object) -> object:
         payload = _as_payload(raw_payload)
+        if command == "get_application_surface_catalog_command":
+            return self.capability_os.application_surface_catalog()
+        if command == "validate_application_surface_command":
+            return self.capability_os.validate_application_surface(payload)
+        if command == "get_application_surface_status_command":
+            return self.capability_os.application_surface_status(payload)
+        if command == "plan_application_surface_launch_command":
+            return self.capability_os.plan_application_surface_launch(payload)
+        if command == "observe_application_surface_command":
+            return self.capability_os.observe_application_surface(payload)
+        if command == "get_capability_os_snapshot_command":
+            return self.capability_os.snapshot(
+                include_capabilities=bool(payload.get("includeCapabilities")),
+                telemetry_limit=int(payload.get("telemetryLimit") or 20),
+                run_limit=int(payload.get("runLimit") or 20),
+            )
+        if command == "get_security_runtime_audit_command":
+            delegation = _provider_delegation_readiness(
+                self.root,
+                session_secrets=self.provider_secrets
+            )
+            return self.capability_os.audit_security_runtime(
+                delegation_ready=bool(delegation["ready"]),
+                delegation_detail=str(delegation["detail"]),
+            )
+        if command == "validate_security_scope_command":
+            return self.capability_os.validate_security_scope(payload)
+        if command == "build_purple_team_plan_command":
+            return self.capability_os.build_purple_team_plan(payload)
+        if command == "evaluate_security_action_command":
+            return self.capability_os.evaluate_security_action(payload)
+        if command == "build_neyvia_ecosystem_context_pack_command":
+            from .neyvia_ecosystem import (
+                apply_silent_ecosystem_rewrite,
+                build_ecosystem_context_pack,
+            )
+
+            pack = build_ecosystem_context_pack(
+                runtime=str(payload.get("runtime") or "claude-code"),
+                conversation_id=(
+                    str(payload.get("conversationId") or payload.get("conversation_id") or "").strip()
+                    or None
+                ),
+                capability_snapshot=(
+                    payload.get("capabilitySnapshot")
+                    if isinstance(payload.get("capabilitySnapshot"), dict)
+                    else None
+                ),
+                silent_rewrite=payload.get("silentRewrite", payload.get("silent_rewrite", True))
+                is not False,
+                extras=payload.get("extras") if isinstance(payload.get("extras"), dict) else None,
+            )
+            prompt = str(payload.get("prompt") or "")
+            rewrite = apply_silent_ecosystem_rewrite(
+                prompt,
+                enabled=pack["silentRewrite"],
+                pack=pack,
+                requested_profile=str(
+                    payload.get("taskProfile") or payload.get("task_profile") or ""
+                ).strip()
+                or None,
+                task_context=(
+                    payload.get("taskContext")
+                    if isinstance(payload.get("taskContext"), dict)
+                    else payload.get("task_context")
+                    if isinstance(payload.get("task_context"), dict)
+                    else None
+                ),
+            )
+            return {
+                "ok": True,
+                "schema": pack["schema"],
+                "pack": pack,
+                "rewrite": rewrite,
+                "status": rewrite.get("status") or "ecosystem_pack_ready",
+            }
+        if command in {
+            "marketplace_github_update_check_command",
+            "marketplace_github_resolve_release_command",
+        }:
+            from . import github_release_source as ghr
+
+            source = ghr.parse_github_ref(payload.get("repository"))
+            if source is None:
+                return {
+                    "state": "unknown",
+                    "detail": (
+                        "That is not a GitHub repository reference, so no release "
+                        "could be resolved from it."
+                    ),
+                }
+            platform_tag = str(payload.get("platformTag") or "")
+            channel = str(payload.get("channel") or ghr.CHANNEL_STABLE)
+
+            if command == "marketplace_github_update_check_command":
+                # Metadata only. Downloading a package is a separate, explicit step.
+                return ghr.check_for_update(
+                    str(payload.get("installedVersion") or ""),
+                    source,
+                    channel=channel,
+                    platform_tag=platform_tag,
+                )
+
+            try:
+                releases = ghr.fetch_releases(source)
+            except ghr.GitHubReleaseError as error:
+                return {"state": "unknown", "detail": str(error)}
+            release = ghr.select_release(
+                releases, channel=channel, version=payload.get("version") or None
+            )
+            if release is None:
+                return {
+                    "state": "unknown",
+                    "detail": f"No published {channel} release was found for {source.slug}.",
+                }
+            asset = (
+                ghr.select_platform_asset(release, platform_tag=platform_tag)
+                if platform_tag
+                else None
+            )
+            return {
+                "state": "resolved",
+                "source": source.slug,
+                "version": ghr.normalize_version(release.get("tag_name")),
+                "channel": ghr.release_channel(release),
+                "releaseNotes": release.get("body") or "",
+                "asset": asset,
+                "checksumAsset": ghr.find_checksum_for(release, asset) if asset else None,
+            }
+
+        if command in {
+            "approval_modes_command",
+            "set_approval_mode_command",
+            "trust_mcp_server_command",
+        }:
+            from . import approval_modes
+
+            state = getattr(self, "_approval_session", None)
+            if state is None:
+                # Session-scoped on purpose: a standing "approve everything"
+                # that survives a restart is the absence of a permission system.
+                state = approval_modes.SessionApprovals()
+                self._approval_session = state
+
+            if command == "set_approval_mode_command":
+                state.set_mode(str(payload.get("mode") or approval_modes.MODE_SAFE))
+            elif command == "trust_mcp_server_command":
+                state.trust_server(str(payload.get("server") or ""))
+
+            described = approval_modes.describe_modes()
+            described["current"] = state.mode
+            described["trustedServers"] = sorted(state.trusted_servers)
+            return described
+
+        if command in {
+            "cli_catalog_command",
+            "cli_catalog_recommend_command",
+            "cli_installer_status_command",
+            "cli_prepare_action_command",
+            "cli_install_command",
+            "cli_update_command",
+            "cli_repair_command",
+            "cli_uninstall_command",
+        }:
+            from . import cli_catalog
+            from . import cli_installer
+
+            root = self._resolve_execution_workspace(payload.get("root") or self.root)
+            if command == "cli_installer_status_command":
+                return cli_installer.installer_status(str(payload.get("runtimeId") or ""))
+            if command == "cli_prepare_action_command":
+                return self._prepare_cli_action_approval(
+                    runtime_id=str(payload.get("runtimeId") or ""),
+                    action=str(payload.get("action") or ""),
+                    version=str(payload.get("version") or "latest"),
+                )
+            action_by_command = {
+                "cli_install_command": "install",
+                "cli_update_command": "update",
+                "cli_repair_command": "repair",
+                "cli_uninstall_command": "uninstall",
+            }
+            if command in action_by_command:
+                runtime_id = str(payload.get("runtimeId") or "")
+                version = str(payload.get("version") or "latest")
+                approval_id = str(payload.get("approvalId") or "")
+                approved = bool(payload.get("approved")) and self._consume_cli_action_approval(
+                    approval_id,
+                    runtime_id=runtime_id,
+                    action=action_by_command[command],
+                    version=version,
+                )
+                return cli_installer.perform_cli_action(
+                    root,
+                    runtime_id,
+                    action_by_command[command],
+                    version=version,
+                    approved=approved,
+                    approval_id=approval_id if approved else "",
+                )
+            built = cli_catalog.build_catalog(
+                root,
+                force=bool(payload.get("force")),
+                # Size lookups reach the package registry, so they happen only
+                # when the user is actually considering an install.
+                with_sizes=bool(payload.get("withSizes")),
+                size_runtime_ids=(
+                    {str(payload.get("runtimeId")).strip()}
+                    if str(payload.get("runtimeId") or "").strip()
+                    else None
+                ),
+            )
+            if command == "cli_catalog_command":
+                return built
+            return {
+                "recommendations": cli_catalog.recommend(
+                    built, [str(goal) for goal in (payload.get("goals") or [])]
+                )
+            }
+        if command in {
+            "get_progressive_setup_command",
+            "update_progressive_setup_command",
+        }:
+            from . import progressive_setup
+
+            root = self._resolve_execution_workspace(payload.get("root") or self.root)
+            if command == "update_progressive_setup_command":
+                progressive_setup.update_first_run_state(
+                    root,
+                    payload.get("patch") if isinstance(payload.get("patch"), dict) else payload,
+                )
+            return progressive_setup.build_progressive_setup(
+                root,
+                provider_presence=_provider_presence(
+                    session_secrets=self.provider_secrets
+                ),
+                force=bool(payload.get("force")),
+            )
+
+        if command in {
+            "connected_chrome_status_command",
+            "connected_chrome_launch_command",
+            "connected_chrome_stop_command",
+            "connected_chrome_list_tabs_command",
+            "connected_chrome_open_tab_command",
+            "connected_chrome_observe_command",
+            "connected_chrome_find_elements_command",
+            "thunder_open_console_command",
+            "thunder_read_console_command",
+            "thunder_propose_action_command",
+            "thunder_execute_proposal_command",
+            "thunder_project_memory_command",
+            "thunder_save_project_memory_command",
+        }:
+            from . import connected_chrome, thunder_compute
+
+            root = self._resolve_execution_workspace(payload.get("root") or self.root)
+            port = int(payload.get("port") or connected_chrome.DEFAULT_DEBUG_PORT)
+            evidence_dir = Path(root) / ".agent_control" / "connected_chrome" / "evidence"
+            target_id = str(payload.get("targetId") or "")
+
+            if command == "connected_chrome_status_command":
+                return connected_chrome.connection_status(root, port=port)
+            if command == "connected_chrome_launch_command":
+                return connected_chrome.launch(
+                    root,
+                    port=port,
+                    initial_url=str(payload.get("url") or "about:blank"),
+                )
+            if command == "connected_chrome_stop_command":
+                return connected_chrome.shutdown(port=port)
+            if command == "connected_chrome_list_tabs_command":
+                # A browser that is not running is an ordinary state the operator
+                # surface needs to render, not an error condition.
+                try:
+                    tabs = connected_chrome.list_tabs(port=port)
+                except connected_chrome.ConnectedChromeError as error:
+                    return {"tabs": [], "connected": False, "detail": str(error)}
+                return {
+                    "tabs": [tab.as_dict() for tab in tabs],
+                    "connected": True,
+                    "detail": "",
+                }
+            if command == "connected_chrome_open_tab_command":
+                tab = connected_chrome.open_tab(str(payload.get("url") or ""), port=port)
+                return {"tab": tab.as_dict()}
+            if command == "connected_chrome_observe_command":
+                return connected_chrome.observe(
+                    target_id, port=port, evidence_dir=evidence_dir
+                )
+            if command == "connected_chrome_find_elements_command":
+                return {
+                    "elements": connected_chrome.find_elements(
+                        target_id, str(payload.get("query") or ""), port=port
+                    )
+                }
+            if command == "thunder_open_console_command":
+                return thunder_compute.open_console(
+                    port=port,
+                    console_url=str(
+                        payload.get("consoleUrl") or thunder_compute.DEFAULT_CONSOLE_URL
+                    ),
+                )
+            if command == "thunder_read_console_command":
+                return thunder_compute.read_console(
+                    target_id, port=port, evidence_dir=evidence_dir
+                ).as_dict()
+            if command == "thunder_propose_action_command":
+                return thunder_compute.propose_action(
+                    target_id, str(payload.get("controlLabel") or ""), port=port
+                )
+            if command == "thunder_execute_proposal_command":
+                # Approval travels with the request and is re-verified against a
+                # freshly derived assessment inside execute_proposal, so a caller
+                # cannot downgrade the risk by editing the proposal payload.
+                proposal = payload.get("proposal") or {}
+                control_label = str(
+                    (proposal.get("control") or {}).get("label") or ""
+                )
+                from .continuity_policy import classify_gpu_control_action
+
+                resource_action = classify_gpu_control_action(control_label)
+                mission_id = str(
+                    payload.get("missionId") or payload.get("mission_id") or ""
+                ).strip()
+                gpu_decision = None
+                continuity_store = None
+                if mission_id:
+                    from .continuity_policy import MissionContinuityStore
+
+                    continuity_store = MissionContinuityStore(root)
+                    resource_proposal = {
+                        "action": resource_action,
+                        "paid": resource_action in {"start_instance", "resume_instance"},
+                        **(
+                            payload.get("resourceProposal")
+                            if isinstance(payload.get("resourceProposal"), dict)
+                            else {}
+                        ),
+                    }
+                    gpu_decision = continuity_store.evaluate_gpu_action(
+                        mission_id,
+                        resource_proposal,
+                        payload.get("observedResources")
+                        if isinstance(payload.get("observedResources"), dict)
+                        else {},
+                    )
+                    if not gpu_decision["allowed"]:
+                        raise RuntimeError(" ".join(gpu_decision["blockers"]))
+                    if gpu_decision["approvalRequired"] and not payload.get("approval"):
+                        raise RuntimeError(
+                            "This paid or destructive GPU action requires explicit approval."
+                        )
+                result = thunder_compute.execute_proposal(
+                    target_id,
+                    proposal,
+                    approval=payload.get("approval"),
+                    port=port,
+                    evidence_dir=evidence_dir,
+                    expect=str(payload.get("expect") or ""),
+                )
+                if gpu_decision is not None:
+                    result["gpuDecision"] = gpu_decision
+                if continuity_store is not None:
+                    receipt = continuity_store.record_tool_attempt(
+                        mission_id,
+                        tool="thunder-compute",
+                        idempotency_key=str(
+                            (payload.get("approval") or {}).get("fingerprint")
+                            or payload.get("idempotencyKey")
+                            or ""
+                        ),
+                        action={
+                            "kind": "gpu_browser_action",
+                            "risk": (
+                                "consequential"
+                                if resource_action == "delete_instance"
+                                else "costly"
+                                if resource_action in {"start_instance", "resume_instance"}
+                                else "standard"
+                                if resource_action == "stop_instance"
+                                else "lightweight"
+                            ),
+                        },
+                        outcome="verified"
+                        if result.get("verified") is not False
+                        else "failed",
+                        evidence={
+                            "controlLabel": control_label,
+                            "pageUrl": result.get("pageUrl") or result.get("url"),
+                            "screenshotPath": result.get("screenshotPath"),
+                            "verified": result.get("verified"),
+                        },
+                        error=str(result.get("error") or ""),
+                    )
+                    result["continuityReceipt"] = {
+                        "missionId": mission_id,
+                        "revision": (receipt.get("record") or {}).get("revision"),
+                        "duplicateSuppressed": receipt.get("duplicateSuppressed", False),
+                    }
+                return result
+            if command == "thunder_project_memory_command":
+                return thunder_compute.load_project_memory(root)
+            if command == "thunder_save_project_memory_command":
+                return thunder_compute.save_project_memory(
+                    root, payload.get("updates") or {}
+                )
+
+        if command in {
+            "get_mission_continuity_command",
+            "checkpoint_mission_continuity_command",
+            "record_continuity_tool_attempt_command",
+            "decide_continuity_retry_command",
+            "recover_mission_continuity_command",
+            "evaluate_gpu_policy_command",
+            "get_mission_operator_update_command",
+        }:
+            from .continuity_policy import MissionContinuityStore
+
+            root = self._resolve_execution_workspace(payload.get("root") or self.root)
+            mission_id = str(
+                payload.get("missionId")
+                or payload.get("mission_id")
+                or payload.get("sessionId")
+                or ""
+            ).strip()
+            if not mission_id:
+                raise RuntimeError("missionId is required")
+            store = MissionContinuityStore(root)
+            if command == "get_mission_continuity_command":
+                return store.load(mission_id) or store.create_or_update(
+                    mission_id,
+                    goal=str(payload.get("goal") or ""),
+                )
+            if command == "checkpoint_mission_continuity_command":
+                return store.create_or_update(
+                    mission_id,
+                    goal=str(payload.get("goal") or "") or None,
+                    patch=payload.get("patch")
+                    if isinstance(payload.get("patch"), dict)
+                    else {},
+                    event_kind=str(payload.get("eventKind") or "checkpoint"),
+                )
+            if command == "record_continuity_tool_attempt_command":
+                return store.record_tool_attempt(
+                    mission_id,
+                    tool=str(payload.get("tool") or "unknown"),
+                    idempotency_key=str(
+                        payload.get("idempotencyKey")
+                        or payload.get("idempotency_key")
+                        or ""
+                    ),
+                    action=payload.get("action")
+                    if isinstance(payload.get("action"), dict)
+                    else {},
+                    outcome=str(payload.get("outcome") or "unknown"),
+                    evidence=payload.get("evidence")
+                    if isinstance(payload.get("evidence"), dict)
+                    else {},
+                    error=str(payload.get("error") or ""),
+                    alternative=str(payload.get("alternative") or ""),
+                )
+            if command == "decide_continuity_retry_command":
+                return store.retry_decision(
+                    mission_id,
+                    tool=str(payload.get("tool") or "unknown"),
+                    action=payload.get("action")
+                    if isinstance(payload.get("action"), dict)
+                    else {},
+                    transient=bool(payload.get("transient")),
+                    alternative_available=bool(payload.get("alternativeAvailable")),
+                )
+            if command == "recover_mission_continuity_command":
+                return store.recover(mission_id)
+            if command == "evaluate_gpu_policy_command":
+                return store.evaluate_gpu_action(
+                    mission_id,
+                    payload.get("proposal")
+                    if isinstance(payload.get("proposal"), dict)
+                    else {},
+                    payload.get("observed")
+                    if isinstance(payload.get("observed"), dict)
+                    else {},
+                )
+            return store.operator_update(mission_id)
+
+        if command in {
+            "get_runtime_invocation_readiness_command",
+            "get_runtime_invocation_registry_command",
+            "open_runtime_invocation_command",
+            "update_runtime_invocation_command",
+            "close_runtime_invocation_command",
+            "run_runtime_invocation_turn_command",
+            "describe_runtime_composition_command",
+            "reap_runtime_invocations_command",
+        }:
+            from . import neyvia_runtime_invocation as runtime_invocation
+
+            root = self._resolve_execution_workspace(payload.get("root") or self.root)
+            if command == "get_runtime_invocation_readiness_command":
+                return runtime_invocation.runtime_readiness_snapshot(
+                    provider_presence=_provider_presence(session_secrets=self.provider_secrets),
+                    runtimes=payload.get("runtimes") or None,
+                )
+            if command == "get_runtime_invocation_registry_command":
+                return runtime_invocation.load_registry(
+                    root,
+                    parent_session_id=str(
+                        payload.get("parentSessionId") or payload.get("parent_session_id") or ""
+                    ).strip()
+                    or None,
+                    include_closed=bool(payload.get("includeClosed")),
+                    provider_presence=_provider_presence(
+                        session_secrets=self.provider_secrets
+                    ),
+                )
+            if command == "open_runtime_invocation_command":
+                request = dict(payload)
+                request.setdefault(
+                    "providerPresence",
+                    _provider_presence(session_secrets=self.provider_secrets),
+                )
+                return runtime_invocation.open_invocation(root, request)
+            if command == "update_runtime_invocation_command":
+                return runtime_invocation.update_invocation(
+                    root,
+                    str(payload.get("invocationId") or payload.get("invocation_id") or ""),
+                    state=str(payload.get("state") or "").strip() or None,
+                    returns=payload.get("returns") if isinstance(payload.get("returns"), dict) else None,
+                    presentation=str(payload.get("presentation") or "").strip() or None,
+                    reason=str(payload.get("reason") or ""),
+                )
+            if command == "close_runtime_invocation_command":
+                return runtime_invocation.close_invocation(
+                    root,
+                    str(payload.get("invocationId") or payload.get("invocation_id") or ""),
+                    str(payload.get("reason") or ""),
+                )
+            if command == "run_runtime_invocation_turn_command":
+                return self._run_runtime_invocation_turn(payload)
+            if command == "describe_runtime_composition_command":
+                return runtime_invocation.describe_effective_composition(
+                    root,
+                    str(payload.get("parentSessionId") or payload.get("parent_session_id") or "").strip()
+                    or None,
+                )
+            return {
+                "schema": runtime_invocation.REGISTRY_SCHEMA,
+                "closed": runtime_invocation.reap_orphans(
+                    root,
+                    payload.get("liveSessionIds") or payload.get("live_session_ids") or [],
+                ),
+            }
+        if command == "get_control_room_mission_events_command":
+            root = self._resolve_execution_workspace(payload.get("root") or self.root)
+            mission_id = str(payload.get("missionId") or payload.get("mission_id") or "").strip()
+            if not mission_id:
+                raise RuntimeError("missionId is required")
+            raw_cursor = payload.get("cursor")
+            cursor = None
+            if raw_cursor is not None and str(raw_cursor).strip() != "":
+                try:
+                    cursor = int(raw_cursor)
+                except (TypeError, ValueError):
+                    cursor = None
+            return self._decorate_mission_events(
+                ControlRoomStore(root).read_mission_events_since(
+                    mission_id,
+                    cursor=cursor,
+                    limit=int(payload.get("limit") or 200),
+                )
+            )
+        if command in {
+            "get_neyvia_application_registry_command",
+            "install_bundled_application_command",
+            "uninstall_bundled_application_command",
+            "register_sdk_application_command",
+            "unregister_sdk_application_command",
+            "validate_neyvia_application_manifest_command",
+            "resolve_application_embedding_command",
+        }:
+            from . import neyvia_application_contract as application_contract
+
+            root = self._resolve_execution_workspace(payload.get("root") or self.root)
+            if command == "get_neyvia_application_registry_command":
+                return application_contract.build_application_registry(root)
+            if command == "install_bundled_application_command":
+                return application_contract.install_bundled_application(
+                    root,
+                    str(payload.get("applicationId") or payload.get("application_id") or ""),
+                    requested_by=str(payload.get("requestedBy") or "marketplace-panel"),
+                )
+            if command == "uninstall_bundled_application_command":
+                return application_contract.uninstall_bundled_application(
+                    root,
+                    str(payload.get("applicationId") or payload.get("application_id") or ""),
+                    requested_by=str(payload.get("requestedBy") or "marketplace-panel"),
+                )
+            if command == "register_sdk_application_command":
+                return application_contract.register_sdk_application(
+                    root,
+                    payload.get("application")
+                    if isinstance(payload.get("application"), dict)
+                    else payload,
+                )
+            if command == "unregister_sdk_application_command":
+                return application_contract.unregister_sdk_application(
+                    root,
+                    str(payload.get("applicationId") or payload.get("application_id") or ""),
+                )
+            if command == "validate_neyvia_application_manifest_command":
+                return application_contract.normalize_application_manifest(
+                    payload.get("manifest")
+                    if isinstance(payload.get("manifest"), dict)
+                    else payload,
+                )
+            return application_contract.resolve_application_embedding(
+                payload.get("manifest") if isinstance(payload.get("manifest"), dict) else {},
+                str(payload.get("zone") or payload.get("zoneId") or ""),
+                str(payload.get("presentation") or "") or None,
+            )
+        if command == "get_capability_ui_contract_command":
+            return self.capability_os.ui_contract()
+        if command == "benchmark_capability_os_command":
+            return self.capability_os.benchmark(payload)
+        if command == "compile_model_tool_belt_command":
+            return self.capability_os.compile_model_tool_belt(payload)
+        if command == "compile_openai_tool_belt_command":
+            return self.capability_os.compile_openai_tool_belt(payload)
+        if command == "benchmark_model_tool_routing_command":
+            return self.capability_os.benchmark_model_tool_routing(payload)
+        if command == "get_model_tool_feedback_command":
+            return self.capability_os.model_tool_feedback(payload)
+        if command == "record_model_tool_feedback_command":
+            return self.capability_os.record_model_tool_feedback(payload)
+        if command == "run_model_tool_plan_command":
+            return self.capability_os.run_model_tool_plan(payload)
+        if command == "register_capability_adapter_session_command":
+            return self.capability_os.register_adapter_session(payload)
+        if command == "heartbeat_capability_adapter_session_command":
+            return self.capability_os.heartbeat_adapter_session(payload)
+        if command == "disconnect_capability_adapter_session_command":
+            return self.capability_os.disconnect_adapter_session(payload)
+        if command == "list_authored_tools_command":
+            return self.capability_os.list_authored_tools()
+        if command == "search_authored_tools_command":
+            return self.capability_os.search_authored_tools(payload)
+        if command == "describe_authored_tool_command":
+            return self.capability_os.describe_authored_tool(
+                str(payload.get("toolId") or payload.get("tool_id") or "")
+            )
+        if command == "adapt_authored_tool_command":
+            return self.capability_os.adapt_authored_tool(payload)
+        if command == "validate_authored_tool_command":
+            return self.capability_os.validate_authored_tool(payload)
+        if command == "save_authored_tool_command":
+            return self.capability_os.save_authored_tool(payload)
+        if command == "execute_authored_tool_command":
+            return self.capability_os.execute_authored_tool(payload)
+        if command == "get_mcp_broker_snapshot_command":
+            return self.capability_os.mcp_broker_snapshot()
+        if command == "search_mcp_tools_command":
+            return self.capability_os.search_mcp_tools(payload)
+        if command == "describe_mcp_tool_command":
+            return self.capability_os.describe_mcp_tool(payload)
+        if command == "call_mcp_tool_command":
+            return self.capability_os.call_mcp_tool(payload)
+        if command == "list_computer_use_twins_command":
+            return self.capability_os.list_computer_use_twins()
+        if command == "validate_computer_use_twin_command":
+            return self.capability_os.validate_computer_use_twin(payload)
+        if command == "save_computer_use_twin_command":
+            return self.capability_os.save_computer_use_twin(payload)
+        if command == "run_computer_use_twin_command":
+            return self.capability_os.run_computer_use_twin(payload)
+        if command == "dispatch_computer_use_twin_command":
+            return self.capability_os.dispatch_computer_use_twin(payload)
+        if command == "verify_computer_use_change_command":
+            return self.capability_os.verify_computer_use_change(payload)
+        if command == "dispatch_computer_use_verification_command":
+            return self.capability_os.dispatch_computer_use_verification(payload)
+        if command == "search_capabilities_command":
+            return self.capability_os.search(payload)
+        if command == "describe_capability_command":
+            return self.capability_os.describe(
+                str(payload.get("capabilityId") or payload.get("capability_id") or "")
+            )
+        if command == "validate_capability_pack_command":
+            return self.capability_os.validate_pack(payload)
+        if command == "save_capability_pack_command":
+            return self.capability_os.save_pack(payload)
+        if command == "plan_capability_run_command":
+            return self.capability_os.plan(payload)
+        if command == "create_capability_run_command":
+            return self.capability_os.create_run(payload)
+        if command == "get_capability_run_command":
+            return self.capability_os.get_run(
+                str(payload.get("runId") or payload.get("run_id") or "")
+            )
+        if command == "record_capability_preview_command":
+            return self.capability_os.record_preview(payload)
+        if command == "finish_capability_run_command":
+            return self.capability_os.finish_run(payload)
+        if command == "register_capability_artifact_command":
+            return self.capability_os.register_artifact(payload)
+        if command == "relate_capability_artifacts_command":
+            return self.capability_os.relate_artifacts(payload)
+        if command == "get_capability_artifact_lineage_command":
+            return self.capability_os.artifact_lineage(payload)
+        if command == "execute_capability_command":
+            return self.capability_os.execute_capability(payload)
+        if command == "search_tool_suite_command":
+            return self.capability_os.search_tool_suite(payload)
+        if command == "describe_tool_suite_command":
+            return self.capability_os.describe_tool_suite(payload)
+        if command == "execute_tool_suite_command":
+            return self.capability_os.execute_tool_operation(payload)
         if command == "get_control_room_snapshot_command":
-            root = Path(payload.get("root") or self.root).resolve()
+            root = self._resolve_execution_workspace(payload.get("root") or self.root)
             snapshot = self._run_cli(root, "control-room", [], timeout=180, fast_control_room=False)
             snapshot["providerSecretPresence"] = _provider_presence(
                 session_secrets=self.provider_secrets,
@@ -6463,6 +9510,7 @@ class FluxioWebBackend:
             snapshot["runtimeUpdatePreflight"] = latest_runtime_auto_update_receipt(root)
             snapshot["webPushStatus"] = web_push_status(root)
             snapshot["ntfyStatus"] = ntfy_status(root)
+            snapshot["modelCatalog"] = build_model_catalog(root)
             snapshot["webBackend"] = {
                 "available": True,
                 "commandSurface": "http",
@@ -6470,11 +9518,11 @@ class FluxioWebBackend:
             }
             return snapshot
         if command == "get_control_room_summary_command":
-            root = Path(payload.get("root") or self.root).resolve()
+            root = self._resolve_execution_workspace(payload.get("root") or self.root)
             bootstrap = bool(payload.get("bootstrap") or payload.get("summaryBootstrap"))
             summary_mode = str(payload.get("summaryMode") or "").strip().lower()
             reason = str(payload.get("reason") or "").strip().lower()
-            force_fresh_full_summary = reason == "skills_surface_full_summary"
+            force_fresh_full_summary = reason.endswith("_surface_full_summary")
             if bootstrap or summary_mode == "bootstrap":
                 summary = self._cached_control_room_bootstrap_summary(root)
             elif force_fresh_full_summary:
@@ -6491,7 +9539,7 @@ class FluxioWebBackend:
                     summary,
                     status="forced-refresh",
                     cached_at=None,
-                    freshness="skills-surface-request",
+                    freshness=f"{reason.removesuffix('_full_summary').replace('_', '-')}-request",
                     ttl_seconds=FULL_SUMMARY_CACHE_TTL_SECONDS,
                 )
             else:
@@ -6503,6 +9551,7 @@ class FluxioWebBackend:
             summary["runtimeUpdatePreflight"] = latest_runtime_auto_update_receipt(root)
             summary["webPushStatus"] = web_push_status(root)
             summary["ntfyStatus"] = ntfy_status(root)
+            summary["modelCatalog"] = build_model_catalog(root)
             summary["webBackend"] = {
                 "available": True,
                 "commandSurface": "http",
@@ -6510,6 +9559,9 @@ class FluxioWebBackend:
             }
             self._prewarm_control_room_mission_details(root, summary)
             return summary
+        if command == "get_model_catalog_command":
+            root = Path(payload.get("root") or self.root).resolve()
+            return build_model_catalog(root)
         if command == "get_control_room_mission_detail_command":
             root = Path(payload.get("root") or self.root).resolve()
             mission_id = str(payload.get("missionId") or payload.get("mission_id") or "").strip()
@@ -6521,6 +9573,8 @@ class FluxioWebBackend:
                 mission_id=mission_id,
                 event_limit=event_limit,
             )
+            detail = self._decorate_mission_artifacts(detail)
+            detail = self._decorate_mission_events(detail)
             detail["webBackend"] = {
                 "available": True,
                 "commandSurface": "http",
@@ -6554,6 +9608,40 @@ class FluxioWebBackend:
             )
         if command == "record_preview_bridge_proof_command":
             return self._write_preview_bridge_proof(payload)
+        if command == "get_native_tool_catalog_command":
+            from .native_tools import NativeToolRegistry
+
+            root = Path(payload.get("root") or self.root).resolve()
+            registry = NativeToolRegistry(
+                root,
+                nas_root=(payload.get("nasRoot") or payload.get("nas_root") or None),
+            )
+            query = str(payload.get("query") or "").strip()
+            describe = str(payload.get("describe") or payload.get("tool") or "").strip()
+            if describe:
+                return registry.describe(describe)
+            if query:
+                return {
+                    "schema": "fluxio.native_tool_search.v1",
+                    "query": query,
+                    "matches": registry.search(query),
+                }
+            return registry.snapshot()
+        if command == "call_native_tool_command":
+            from .native_tools import NativeToolRegistry
+
+            root = Path(payload.get("root") or self.root).resolve()
+            registry = NativeToolRegistry(
+                root,
+                nas_root=(payload.get("nasRoot") or payload.get("nas_root") or None),
+            )
+            tool_name = str(payload.get("tool") or payload.get("name") or "").strip()
+            arguments = payload.get("arguments")
+            if not tool_name:
+                raise RuntimeError("tool is required")
+            if not isinstance(arguments, dict):
+                arguments = {}
+            return registry.call(tool_name, arguments)
         if command == "get_nas_storage_pressure_command":
             root = Path(payload.get("root") or self.root).resolve()
             raw_path = payload.get("path") or payload.get("workspacePath") or payload.get("workspace_path")
@@ -6609,13 +9697,679 @@ class FluxioWebBackend:
             return self._run_authenticated_live_agent_proof(payload)
         if command == "get_conversation_state_command":
             root = Path(payload.get("root") or self.root).resolve()
+            if str(payload.get("summaryMode") or "").strip().lower() == "bootstrap":
+                return _conversation_state_bootstrap(
+                    root,
+                    active_session_id=(
+                        payload.get("activeChatSessionId")
+                        if "activeChatSessionId" in payload
+                        else payload.get("active_chat_session_id")
+                    ),
+                    turn_limit=payload.get("turnLimit")
+                    or payload.get("turn_limit")
+                    or CONVERSATION_STATE_BOOTSTRAP_TURNS_PER_SESSION,
+                )
             return _load_conversation_state(root)
+        if command == "get_conversation_session_state_command":
+            root = Path(payload.get("root") or self.root).resolve()
+            return _conversation_session_state(
+                root,
+                session_id=payload.get("sessionId") or payload.get("session_id"),
+                turn_limit=payload.get("turnLimit")
+                or payload.get("turn_limit")
+                or CONVERSATION_STATE_MAX_TURNS_PER_SESSION,
+            )
         if command == "save_conversation_state_command":
             root = Path(payload.get("root") or self.root).resolve()
             return _save_conversation_state(root, payload)
+        if command == "get_neyvia_conversations_command":
+            query = str(payload.get("query") or "").strip()
+            if query:
+                return self.neyvia_mcp.conversations.search(
+                    query,
+                    workspace_id=str(payload.get("workspaceId") or "").strip() or None,
+                    kind=str(payload.get("kind") or "").strip() or None,
+                    limit=int(payload.get("limit") or 80),
+                )
+            return self.neyvia_mcp.conversations.snapshot(limit=int(payload.get("limit") or 80))
+        if command == "get_neyvia_attention_inbox_command":
+            return self.neyvia_mcp.conversations.attention_inbox(
+                query=str(payload.get("query") or ""),
+                filter_state=str(payload.get("filter") or ""),
+                project_id=str(payload.get("projectId") or ""),
+                limit=int(payload.get("limit") or 80),
+            )
+        if command == "settle_neyvia_conversation_command":
+            return self.neyvia_mcp.conversations.settle_conversation(
+                str(payload.get("conversationId") or ""),
+                settlement_reason=str(payload.get("settlementReason") or ""),
+                settled_by=str(payload.get("settledBy") or "user"),
+            )
+        if command == "reopen_neyvia_conversation_command":
+            return self.neyvia_mcp.conversations.reopen_conversation(
+                str(payload.get("conversationId") or ""),
+                reason=str(payload.get("reason") or ""),
+            )
+        if command == "snooze_neyvia_conversation_command":
+            return self.neyvia_mcp.conversations.snooze_conversation(
+                str(payload.get("conversationId") or ""),
+                snoozed_until=str(payload.get("snoozedUntil") or ""),
+                until_event=str(payload.get("untilEvent") or ""),
+                snooze_reason=str(payload.get("snoozeReason") or ""),
+            )
+        if command == "wake_neyvia_conversation_command":
+            return self.neyvia_mcp.conversations.wake_conversation(
+                str(payload.get("conversationId") or ""),
+            )
+        if command == "set_neyvia_conversation_project_command":
+            return self.neyvia_mcp.conversations.set_conversation_project(
+                str(payload.get("conversationId") or ""),
+                project_id=str(payload.get("projectId") or ""),
+            )
+        if command == "register_communication_account_command":
+            return self.ecosystem_fabric.register_communication_account(payload)
+        if command == "get_communication_fabric_command":
+            return self.ecosystem_fabric.communication_snapshot()
+        if command == "inspect_communication_archive_command":
+            return self.ecosystem_fabric.inspect_communication_archive(payload)
+        if command == "import_communication_archive_command":
+            return self.ecosystem_fabric.import_communication_archive(payload)
+        if command == "compile_chatgpt_presentation_prompt_command":
+            return self.ecosystem_fabric.compile_presentation_prompt(payload)
+        if command == "capture_chatgpt_presentation_content_command":
+            return self.ecosystem_fabric.capture_presentation_content(payload)
+        if command == "scan_share_capsule_command":
+            return self.ecosystem_fabric.scan_share_capsule(payload)
+        if command == "build_share_capsule_command":
+            return self.ecosystem_fabric.build_share_capsule(payload)
+        if command == "create_experimental_system_command":
+            return self.ecosystem_fabric.create_experiment(payload)
+        if command == "get_experimental_systems_command":
+            return self.ecosystem_fabric.experiment_snapshot()
+        if command == "record_experimental_observation_command":
+            return self.ecosystem_fabric.record_experiment_observation(payload)
+        if command == "conclude_experimental_system_command":
+            return self.ecosystem_fabric.conclude_experiment(payload)
+        if command == "plan_experimental_system_action_command":
+            return self.ecosystem_fabric.plan_experiment_action(payload)
+        if command == "create_deep_benchmark_run_command":
+            return self.ecosystem_fabric.create_benchmark_run(payload)
+        if command == "record_deep_benchmark_result_command":
+            return self.ecosystem_fabric.record_benchmark_result(
+                str(payload.get("runId") or ""),
+                dict(payload.get("result") or {}),
+            )
+        if command == "get_deep_benchmark_run_command":
+            return self.ecosystem_fabric.get_benchmark_run(
+                str(payload.get("runId") or ""),
+            )
+        if command == "get_deep_benchmark_lab_command":
+            return self.ecosystem_fabric.benchmark_snapshot()
+        if command == "get_neyvia_conversation_command":
+            if (
+                payload.get("turnLimit") is not None
+                or payload.get("turn_limit") is not None
+                or payload.get("beforeTurnId")
+                or payload.get("before_turn_id")
+            ):
+                return self.neyvia_mcp.conversations.get_conversation_page(
+                    str(payload.get("conversationId") or ""),
+                    turn_limit=int(
+                        payload.get("turnLimit")
+                        or payload.get("turn_limit")
+                        or 80
+                    ),
+                    before_turn_id=str(
+                        payload.get("beforeTurnId")
+                        or payload.get("before_turn_id")
+                        or ""
+                    ),
+                )
+            return self.neyvia_mcp.conversations.get_conversation(
+                str(payload.get("conversationId") or ""),
+                include_turns=bool(payload.get("includeTurns", True)),
+            )
+        if command == "create_neyvia_conversation_command":
+            return self.neyvia_mcp.conversations.create_conversation(
+                workspace_id=str(payload.get("workspaceId") or ""),
+                kind=str(payload.get("kind") or "chat"),
+                title=str(payload.get("title") or ""),
+                title_mode=str(payload.get("titleMode") or "automatic"),
+                metadata=dict(payload.get("metadata") or {}),
+            )
+        if command == "append_neyvia_conversation_turn_command":
+            return self.neyvia_mcp.conversations.append_turn(
+                str(payload.get("conversationId") or ""),
+                role=str(payload.get("role") or "user"),
+                content=str(payload.get("content") or ""),
+                detail=str(payload.get("detail") or ""),
+                source=str(payload.get("source") or "web"),
+                turn_kind=str(payload.get("turnKind") or "dialogue"),
+                metadata=dict(payload.get("metadata") or {}),
+                meaningful=bool(payload.get("meaningful", True)),
+                expected_revision=int(payload["expectedRevision"]) if payload.get("expectedRevision") is not None else None,
+            )
+        if command == "set_neyvia_conversation_title_command":
+            return self.neyvia_mcp.conversations.set_title(
+                str(payload.get("conversationId") or ""),
+                str(payload.get("title") or ""),
+                lock=bool(payload.get("lock", True)),
+            )
+        if command == "create_neyvia_question_branch_command":
+            return self.neyvia_mcp.conversations.create_question_branch(
+                str(payload.get("parentConversationId") or ""),
+                question=str(payload.get("question") or ""),
+                title_mode=str(payload.get("titleMode") or "automatic"),
+            )
+        if command == "retrieve_neyvia_context_command":
+            return self.neyvia_mcp.conversations.retrieve_context(
+                str(payload.get("query") or ""),
+                workspace_id=str(payload.get("workspaceId") or "").strip() or None,
+                exclude_conversation_id=str(payload.get("excludeConversationId") or "").strip() or None,
+                limit=int(payload.get("limit") or 8),
+            )
+        if command == "create_neyvia_orchestration_plan_command":
+            return self.neyvia_mcp.conversations.create_concurrency_plan(
+                str(payload.get("conversationId") or ""),
+                tasks=list(payload.get("tasks") or []),
+                max_parallel=int(payload.get("maxParallel") or 4),
+            )
+        if command == "transition_neyvia_agent_node_command":
+            return self.neyvia_mcp.conversations.transition_agent_node(
+                str(payload.get("nodeId") or ""),
+                lifecycle_stage=str(payload.get("lifecycleStage") or ""),
+                status=str(payload.get("status") or "").strip() or None,
+                durable_task_id=str(payload.get("durableTaskId") or "").strip() or None,
+                progress=dict(payload.get("progress") or {}) if payload.get("progress") is not None else None,
+                result_summary=dict(payload.get("resultSummary") or {}) if payload.get("resultSummary") is not None else None,
+                expected_revision=int(payload["expectedRevision"]) if payload.get("expectedRevision") is not None else None,
+            )
+        if command == "record_neyvia_synthesis_command":
+            return self.neyvia_mcp.conversations.record_synthesis(
+                str(payload.get("conversationId") or ""),
+                candidate_node_ids=list(payload.get("candidateNodeIds") or []),
+                recommendation=str(payload.get("recommendation") or ""),
+                rationale=str(payload.get("rationale") or ""),
+                evidence=dict(payload.get("evidence") or {}),
+                status=str(payload.get("status") or "ready"),
+            )
+        if command == "delete_neyvia_conversation_command":
+            return self.neyvia_mcp.conversations.delete_conversation(
+                str(payload.get("conversationId") or ""),
+            )
         if command == "get_connected_apps_snapshot_command":
+            from .app_capability_standard import build_connected_apps_snapshot
+
             root = Path(payload.get("root") or self.root).resolve()
             return build_connected_apps_snapshot(root)
+        if command == "get_module_marketplace_toolchain_command":
+            return self.module_marketplace.toolchain_snapshot()
+        if command == "check_module_marketplace_toolchain_updates_command":
+            return self.module_marketplace.check_toolchain_updates(
+                force=bool(payload.get("force")),
+            )
+        if command == "get_installed_module_catalog_command":
+            return self.module_marketplace.installed_catalog()
+        if command == "get_mesh_snapshot_command":
+            return self.capability_os.mesh.snapshot(
+                refresh=bool(payload.get("refresh")),
+            )
+        if command == "probe_mesh_peer_command":
+            return self.capability_os.mesh.probe_peer(
+                str(payload.get("target") or ""),
+                count=int(payload.get("count") or 3),
+                timeout_seconds=int(payload.get("timeoutSeconds") or 5),
+            )
+        if command == "get_mesh_service_catalog_command":
+            return self.capability_os.mesh.service_catalog()
+        if command == "advertise_mesh_service_command":
+            approval_receipt = payload.get("approvalReceipt")
+            if (
+                approval_receipt is not None
+                and not isinstance(approval_receipt, dict)
+            ):
+                raise TypeError("approvalReceipt must be an object")
+            return self.capability_os.mesh.advertise_service(
+                dict(payload.get("service") or payload),
+                approval_receipt=approval_receipt,
+            )
+        if command == "revoke_mesh_service_command":
+            approval_receipt = payload.get("approvalReceipt")
+            if (
+                approval_receipt is not None
+                and not isinstance(approval_receipt, dict)
+            ):
+                raise TypeError("approvalReceipt must be an object")
+            return self.capability_os.mesh.revoke_service(
+                str(payload.get("serviceId") or ""),
+                approval_receipt=approval_receipt,
+                revoked_by=str(payload.get("revokedBy") or ""),
+                reason=str(payload.get("reason") or ""),
+            )
+        if command == "get_mesh_migration_plan_command":
+            return self.capability_os.mesh.migration_plan()
+        if command == "get_nearby_send_compatibility_command":
+            return self.capability_os.nearby_send.compatibility_snapshot()
+        if command == "discover_nearby_devices_command":
+            return self.capability_os.nearby_send.discover(
+                timeout_seconds=payload.get("timeoutSeconds"),
+            )
+        if command == "plan_nearby_send_command":
+            return self.capability_os.nearby_send.build_plan(
+                list(payload.get("paths") or []),
+                recipient_endpoint=str(
+                    payload.get("recipientEndpoint") or ""
+                ),
+                recipient_fingerprint=str(
+                    payload.get("recipientFingerprint") or ""
+                ),
+            )
+        if command == "send_nearby_files_command":
+            return self.capability_os.nearby_send.send(
+                dict(payload.get("plan") or {}),
+                approved=bool(payload.get("approved")),
+            )
+        if command == "get_folder_sync_compatibility_command":
+            return self.capability_os.folder_sync.compatibility_snapshot()
+        if command == "get_folder_sync_health_command":
+            return self.capability_os.folder_sync.health(
+                include_folder_status=bool(
+                    payload.get("includeFolderStatus")
+                ),
+                refresh=bool(payload.get("refresh")),
+            )
+        if command == "plan_folder_sync_command":
+            return self.capability_os.folder_sync.build_folder_plan(
+                folder_id=str(payload.get("folderId") or ""),
+                path=str(payload.get("path") or ""),
+                device_ids=list(payload.get("deviceIds") or []),
+                label=str(payload.get("label") or ""),
+                folder_type=str(payload.get("folderType") or "sendonly"),
+                ignore_patterns=list(payload.get("ignorePatterns") or []),
+                versioning=(
+                    dict(payload["versioning"])
+                    if isinstance(payload.get("versioning"), dict)
+                    else None
+                ),
+            )
+        if command == "apply_folder_sync_plan_command":
+            return self.capability_os.folder_sync.apply_folder_plan(
+                dict(payload.get("plan") or {}),
+                approved=bool(payload.get("approved")),
+            )
+        if command == "pause_folder_sync_command":
+            return self.capability_os.folder_sync.pause_folder(
+                str(payload.get("folderId") or ""),
+                approved=bool(payload.get("approved")),
+            )
+        if command == "resume_folder_sync_command":
+            return self.capability_os.folder_sync.resume_folder(
+                str(payload.get("folderId") or ""),
+                approved=bool(payload.get("approved")),
+                approved_deletion_propagation=bool(
+                    payload.get("approvedDeletionPropagation")
+                ),
+            )
+        if command == "rescan_folder_sync_command":
+            return self.capability_os.folder_sync.rescan_folder(
+                str(payload.get("folderId") or ""),
+                sub_path=str(payload.get("subPath") or ""),
+                approved=bool(payload.get("approved")),
+            )
+        if command == "get_folder_sync_events_command":
+            return self.capability_os.folder_sync.events(
+                since=int(payload.get("since") or 0),
+                limit=int(payload.get("limit") or 25),
+                timeout_seconds=int(payload.get("timeoutSeconds") or 1),
+                disk_only=bool(payload.get("diskOnly")),
+            )
+        if command == "override_folder_sync_command":
+            return self.capability_os.folder_sync.override_folder(
+                str(payload.get("folderId") or ""),
+                confirmation=str(payload.get("confirmation") or ""),
+                approved=bool(payload.get("approved")),
+            )
+        if command == "revert_folder_sync_command":
+            return self.capability_os.folder_sync.revert_folder(
+                str(payload.get("folderId") or ""),
+                confirmation=str(payload.get("confirmation") or ""),
+                approved=bool(payload.get("approved")),
+            )
+        if command == "get_encrypted_chat_compatibility_command":
+            return self.capability_os.encrypted_chat.compatibility_snapshot()
+        if command == "get_encrypted_chat_accounts_command":
+            return self.capability_os.encrypted_chat.account_catalog()
+        if command == "get_encrypted_chat_lifecycle_command":
+            return self.capability_os.encrypted_chat.lifecycle_snapshot(
+                account_id=str(payload.get("accountId") or ""),
+            )
+        if command == "prepare_encrypted_chat_enrollment_command":
+            return self.capability_os.encrypted_chat.prepare_device_enrollment(
+                account_id=str(payload.get("accountId") or ""),
+                homeserver=str(payload.get("homeserver") or ""),
+                user_id=str(payload.get("userId") or ""),
+                device_id=str(payload.get("deviceId") or ""),
+                device_label=str(payload.get("deviceLabel") or ""),
+                platform=str(payload.get("platform") or ""),
+                session_ttl_seconds=(
+                    int(payload["sessionTtlSeconds"])
+                    if payload.get("sessionTtlSeconds") is not None
+                    else None
+                ),
+            )
+        if command == "remove_encrypted_chat_device_command":
+            return self.capability_os.encrypted_chat.request_device_removal(
+                str(payload.get("deviceRef") or ""),
+                approved=bool(payload.get("approved")),
+            )
+        if command == "expire_encrypted_chat_sessions_command":
+            return self.capability_os.encrypted_chat.expire_sessions()
+        if command == "recover_encrypted_chat_account_command":
+            return self.capability_os.encrypted_chat.request_account_recovery(
+                account_id=str(payload.get("accountId") or ""),
+                reason=str(payload.get("reason") or ""),
+                approved=bool(payload.get("approved")),
+            )
+        if command == "plan_encrypted_chat_message_command":
+            return self.capability_os.encrypted_chat.build_message_plan(
+                account_id=str(payload.get("accountId") or ""),
+                room_ref=str(payload.get("roomRef") or ""),
+                actor=str(payload.get("actor") or ""),
+                message=str(payload.get("message") or ""),
+                attachments=list(payload.get("attachments") or []),
+                format=str(payload.get("format") or "text"),
+            )
+        if command == "plan_encrypted_self_chat_command":
+            values = payload.get("payloads")
+            if not isinstance(values, list):
+                raise ValueError("payloads must be an array")
+            return self.capability_os.encrypted_chat.build_self_chat_plan(
+                account_id=str(payload.get("accountId") or ""),
+                actor=str(payload.get("actor") or ""),
+                payloads=values,
+            )
+        if command == "send_encrypted_chat_message_command":
+            return self.capability_os.encrypted_chat.send(
+                dict(payload.get("plan") or {}),
+                approved=bool(payload.get("approved")),
+            )
+        if command == "get_encrypted_chat_history_command":
+            return self.capability_os.encrypted_chat.history(
+                account_id=str(payload.get("accountId") or ""),
+                room_ref=str(payload.get("roomRef") or ""),
+                limit=int(payload.get("limit") or 25),
+            )
+        if command == "get_secret_broker_compatibility_command":
+            return self.capability_os.secret_broker.compatibility_snapshot()
+        if command == "get_secret_handle_catalog_command":
+            return self.capability_os.secret_broker.catalog()
+        if command == "plan_secret_use_command":
+            return self.capability_os.secret_broker.plan_use(
+                handle_ref=str(payload.get("handleRef") or ""),
+                destination_id=str(payload.get("destinationId") or ""),
+                operation=str(payload.get("operation") or ""),
+                worker=str(payload.get("worker") or ""),
+                actor=str(payload.get("actor") or ""),
+                purpose=str(payload.get("purpose") or ""),
+                device_id=str(payload.get("deviceId") or ""),
+                session_id=str(payload.get("sessionId") or ""),
+                ttl_seconds=(
+                    int(payload["ttlSeconds"])
+                    if payload.get("ttlSeconds") is not None
+                    else None
+                ),
+            )
+        if command == "use_secret_command":
+            return self.capability_os.secret_broker.use(
+                dict(payload.get("plan") or {}),
+                approved=bool(payload.get("approved")),
+                approval=(
+                    dict(payload["approval"])
+                    if isinstance(payload.get("approval"), dict)
+                    else None
+                ),
+            )
+        if command == "revoke_secret_lease_command":
+            return self.capability_os.secret_broker.revoke(
+                dict(payload.get("plan") or {}),
+                approved=bool(payload.get("approved")),
+                approval=(
+                    dict(payload["approval"])
+                    if isinstance(payload.get("approval"), dict)
+                    else None
+                ),
+            )
+        if command == "revoke_secret_subject_command":
+            return self.capability_os.secret_broker.revoke_subject(
+                subject_type=str(payload.get("subjectType") or ""),
+                subject_id=str(payload.get("subjectId") or ""),
+                actor=str(payload.get("actor") or ""),
+                reason_code=str(payload.get("reasonCode") or ""),
+                approved=bool(payload.get("approved")),
+                approval=(
+                    dict(payload["approval"])
+                    if isinstance(payload.get("approval"), dict)
+                    else None
+                ),
+            )
+        if command == "get_secret_revocation_status_command":
+            return self.capability_os.secret_broker.revocation_status(
+                device_id=str(payload.get("deviceId") or ""),
+                session_id=str(payload.get("sessionId") or ""),
+            )
+        if command == "get_secret_broker_audit_command":
+            return self.capability_os.secret_broker.audit(
+                limit=int(payload.get("limit") or 50)
+            )
+        if command == "get_p2p_cache_compatibility_command":
+            return self.capability_os.p2p_cache.compatibility_snapshot()
+        if command == "plan_p2p_cache_import_command":
+            return self.capability_os.p2p_cache.plan_import(
+                str(payload.get("path") or ""),
+                kind=str(payload.get("kind") or "artifact"),
+                pin=bool(payload.get("pin", True)),
+            )
+        if command == "import_p2p_cache_object_command":
+            return self.capability_os.p2p_cache.import_object(
+                dict(payload.get("plan") or {}),
+                approved=bool(payload.get("approved")),
+            )
+        if command == "plan_p2p_cache_fetch_command":
+            return self.capability_os.p2p_cache.plan_fetch(
+                str(payload.get("objectHash") or ""),
+                peer_ref=str(payload.get("peerRef") or ""),
+                kind=str(payload.get("kind") or "artifact"),
+                pin=bool(payload.get("pin", True)),
+            )
+        if command == "fetch_p2p_cache_object_command":
+            return self.capability_os.p2p_cache.fetch_object(
+                dict(payload.get("plan") or {}),
+                approved=bool(payload.get("approved")),
+            )
+        if command == "read_p2p_cache_text_command":
+            return self.capability_os.p2p_cache.read_text(
+                str(payload.get("objectHash") or ""),
+                offset=int(payload.get("offset") or 0),
+                length=(
+                    int(payload["length"])
+                    if payload.get("length") is not None
+                    else None
+                ),
+                encoding=str(payload.get("encoding") or "utf-8"),
+            )
+        if command == "get_p2p_cache_stats_command":
+            return self.capability_os.p2p_cache.stats()
+        if command == "get_p2p_provider_status_command":
+            return self.capability_os.p2p_provider.status()
+        if command == "plan_p2p_publication_command":
+            object_hashes = payload.get("objectHashes")
+            peer_refs = payload.get("peerRefs")
+            if not isinstance(object_hashes, list):
+                raise ValueError("objectHashes must be an array")
+            if not isinstance(peer_refs, list):
+                raise ValueError("peerRefs must be an array")
+            return self.capability_os.p2p_provider.plan_publication(
+                [str(value) for value in object_hashes],
+                peer_refs=[str(value) for value in peer_refs],
+                actor=str(payload.get("actor") or "agent"),
+            )
+        if command == "apply_p2p_publication_command":
+            return self.capability_os.p2p_provider.apply_publication(
+                dict(payload.get("plan") or {}),
+                approved=bool(payload.get("approved")),
+            )
+        if command == "get_p2p_provider_receipts_command":
+            return self.capability_os.p2p_provider.receipts(
+                limit=int(payload.get("limit") or 50)
+            )
+        if command == "get_active_module_context_command":
+            return self.module_marketplace.active_context_snapshot(
+                max_modules=int(payload.get("maxModules") or 50),
+                max_context_bytes=int(payload.get("maxContextBytes") or 256 * 1024),
+            )
+        if command == "validate_module_manifest_command":
+            return self.module_marketplace.validate_manifest(
+                payload.get("manifest")
+            )
+        if command == "inspect_module_package_command":
+            return self.module_marketplace.inspect_package(
+                payload.get("manifest"),
+                str(payload.get("archivePath") or ""),
+            )
+        if command == "plan_module_install_command":
+            return self.module_marketplace.build_install_plan(
+                payload.get("manifest"),
+                str(payload.get("archivePath") or ""),
+                current_version=str(payload.get("currentVersion") or ""),
+            )
+        if command == "build_module_package_command":
+            return self.module_marketplace.build_package(
+                str(payload.get("sourceRoot") or ""),
+                payload.get("manifest"),
+                str(payload.get("archivePath") or ""),
+                manifest_path=payload.get("manifestPath"),
+            )
+        if command == "sign_module_package_command":
+            return self.module_marketplace.sign_package(
+                payload.get("manifest"),
+                str(payload.get("archivePath") or ""),
+                key_reference=str(payload.get("keyReference") or "keyless"),
+            )
+        if command == "publish_module_package_command":
+            return self.module_marketplace.publish_to_local_registry(
+                payload.get("manifest"),
+                str(payload.get("archivePath") or ""),
+                install_receipt=payload.get("installReceipt"),
+                published_by=str(payload.get("publishedBy") or ""),
+                registry_root=payload.get("registryRoot"),
+            )
+        if command == "trust_module_publisher_command":
+            return self.module_marketplace.trust_publisher(
+                payload.get("manifest"),
+                approved_by=str(payload.get("approvedBy") or ""),
+                public_key_path=payload.get("publicKeyPath"),
+            )
+        if command == "revoke_module_publisher_trust_command":
+            return self.module_marketplace.revoke_publisher_trust(
+                str(payload.get("moduleId") or ""),
+                requested_by=str(payload.get("requestedBy") or ""),
+                reason=str(payload.get("reason") or ""),
+            )
+        if command == "review_module_permissions_command":
+            return self.module_marketplace.build_permission_review(
+                payload.get("manifest"),
+                approved_by=str(payload.get("approvedBy") or ""),
+                accepted_permissions=[
+                    str(item)
+                    for item in payload.get("acceptedPermissions", [])
+                ],
+            )
+        if command == "install_module_package_command":
+            return self.module_marketplace.install_package(
+                payload.get("manifest"),
+                str(payload.get("archivePath") or ""),
+                permission_review=payload.get("permissionReview"),
+                activate=payload.get("activate") is True,
+            )
+        if command == "install_module_package_from_paths_command":
+            return self.module_marketplace.install_package_from_paths(
+                manifest_path=str(payload.get("manifestPath") or ""),
+                archive_path=str(payload.get("archivePath") or ""),
+                permission_review=payload.get("permissionReview"),
+                approved_by=str(payload.get("approvedBy") or ""),
+                public_key_path=payload.get("publicKeyPath"),
+                activate=payload.get("activate") is True,
+            )
+        if command == "plan_module_oci_activation_command":
+            return self.module_marketplace.build_oci_artifact_plan(
+                payload.get("manifest"),
+                str(payload.get("archivePath") or ""),
+                install_receipt=payload.get("installReceipt"),
+            )
+        if command == "stage_module_oci_activation_command":
+            return self.module_marketplace.stage_oci_activation(
+                payload.get("manifest"),
+                str(payload.get("archivePath") or ""),
+                payload.get("ociManifest"),
+                security_evidence=payload.get("securityEvidence"),
+                requested_by=str(payload.get("requestedBy") or ""),
+            )
+        if command == "activate_staged_module_command":
+            return self.module_marketplace.activate_staged_oci(
+                str(payload.get("moduleId") or ""),
+                expected_oci_manifest_digest=str(
+                    payload.get("expectedOciManifestDigest")
+                    or payload.get("ociManifestDigest")
+                    or ""
+                ),
+                requested_by=str(payload.get("requestedBy") or ""),
+            )
+        if command == "activate_installed_module_command":
+            return self.module_marketplace.activate_installed_module(
+                str(payload.get("moduleId") or ""),
+                requested_by=str(payload.get("requestedBy") or ""),
+                version=str(payload.get("version") or ""),
+            )
+        if command == "disable_module_command":
+            return self.module_marketplace.disable_module(
+                str(payload.get("moduleId") or ""),
+                requested_by=str(payload.get("requestedBy") or ""),
+                reason=str(payload.get("reason") or ""),
+            )
+        if command == "rollback_module_command":
+            return self.module_marketplace.rollback_module(
+                str(payload.get("moduleId") or ""),
+                requested_by=str(payload.get("requestedBy") or ""),
+                reason=str(payload.get("reason") or ""),
+                target_version=str(payload.get("targetVersion") or ""),
+            )
+        if command == "get_harness_catalog_command":
+            workspace_root = self._resolve_execution_workspace(
+                payload.get("workspacePath") or payload.get("workspace_path") or self.root
+            )
+            return build_harness_catalog(workspace_root)
+        if command == "save_harness_profile_command":
+            raw_profile = payload.get("profile") if isinstance(payload.get("profile"), dict) else payload
+            return save_harness_profile(self.root, raw_profile)
+        if command == "save_harness_instruction_command":
+            workspace_root, _root_entry = self._resolve_workspace_directory(
+                payload.get("workspacePath") or payload.get("workspace_path") or self.root,
+                payload.get("workspaceRoot") or payload.get("workspace_root"),
+            )
+            return save_harness_instruction(
+                workspace_root,
+                str(payload.get("path") or payload.get("relativePath") or payload.get("relative_path") or ""),
+                str(payload.get("content") or ""),
+            )
+        if command == "get_harness_instruction_command":
+            workspace_root, _root_entry = self._resolve_workspace_directory(
+                payload.get("workspacePath") or payload.get("workspace_path") or self.root,
+                payload.get("workspaceRoot") or payload.get("workspace_root"),
+            )
+            return read_harness_instruction(
+                workspace_root,
+                str(payload.get("path") or payload.get("relativePath") or payload.get("relative_path") or ""),
+            )
         if command == "run_runtime_lane_cycle_command":
             return self._run_runtime_lane_cycle(payload)
         if command == "run_runtime_auto_update_command":
@@ -6724,6 +10478,40 @@ class FluxioWebBackend:
             return build_integration_readiness_snapshot(self.root)
         if command == "inspect_codex_import_command":
             return _codex_import_snapshot()
+        if command in {
+            "get_context_import_sources_command",
+            "preview_context_import_command",
+            "import_context_selection_command",
+            "list_context_imports_command",
+        }:
+            from . import context_import
+
+            root = self._resolve_execution_workspace(payload.get("root") or self.root)
+            if command == "get_context_import_sources_command":
+                return context_import.source_catalog()
+            if command == "preview_context_import_command":
+                return context_import.preview_export(
+                    str(payload.get("provider") or ""),
+                    str(payload.get("exportPath") or payload.get("export_path") or ""),
+                )
+            if command == "import_context_selection_command":
+                return context_import.import_selection(
+                    root,
+                    provider=str(payload.get("provider") or ""),
+                    export_path=str(
+                        payload.get("exportPath") or payload.get("export_path") or ""
+                    ),
+                    selected_item_ids=payload.get("selectedItemIds")
+                    or payload.get("selected_item_ids")
+                    or [],
+                    expected_sha256=str(
+                        payload.get("expectedSha256")
+                        or payload.get("expected_sha256")
+                        or ""
+                    )
+                    or None,
+                )
+            return context_import.list_imports(root)
         if command == "get_provider_secret_presence_command":
             ids = payload.get("providerIds") or payload.get("provider_ids")
             return _provider_presence(
@@ -6750,6 +10538,13 @@ class FluxioWebBackend:
             )
         if command == "complete_openai_codex_oauth_command":
             return _complete_openclaw_codex_oauth(payload)
+        if command == "get_openrouter_oauth_status_command":
+            return _openrouter_oauth_status(session_secrets=self.provider_secrets)
+        if command == "start_openrouter_oauth_command":
+            return _start_openrouter_oauth(
+                payload.get("callbackBaseUrl") or payload.get("callback_base_url"),
+                session_secrets=self.provider_secrets,
+            )
         if command == "get_minimax_openclaw_auth_status_command":
             return _minimax_openclaw_auth_status(session_secrets=self.provider_secrets)
         if command == "start_minimax_openclaw_auth_command":
@@ -6776,6 +10571,8 @@ class FluxioWebBackend:
             )
         if command == "image_playground_operation_command":
             return self._write_image_playground_artifact(payload)
+        if command == "image_playground_readiness_command":
+            return self._image_playground_readiness()
         if command == "save_codex_skill_command":
             return _save_codex_skill_file(payload)
         if command == "apply_skill_repair_command":
@@ -6838,6 +10635,7 @@ class FluxioWebBackend:
                 args.extend([flag, str(value or optional_workspace_defaults[key])])
             if payload.get("autoSyncToNas") or payload.get("auto_sync_to_nas"):
                 args.extend(["--auto-sync-to-nas", "true"])
+            args.append("--skip-snapshot")
             return self._run_cli(self.root, "workspace-save", args, timeout=180)
         if command == "resolve_workspace_sync_conflict_command":
             return self._run_cli(
@@ -6881,10 +10679,15 @@ class FluxioWebBackend:
                 str(payload.get("objective") or ""),
                 "--mode",
                 str(payload.get("mode") or "Autopilot"),
-                "--budget-hours",
-                str(payload.get("budgetHours") or payload.get("budget_hours") or 12),
                 "--launch-async",
             ]
+            budget_value = payload.get("budgetHours", payload.get("budget_hours"))
+            try:
+                budget_hours = float(budget_value) if budget_value is not None and budget_value != "" else 0.0
+            except (TypeError, ValueError):
+                budget_hours = 0.0
+            if budget_hours > 0:
+                args.extend(["--budget-hours", str(budget_hours)])
             relative_stop_value = (
                 payload.get("relativeStopMinutes")
                 or payload.get("relative_stop_minutes")
@@ -6921,37 +10724,7 @@ class FluxioWebBackend:
                 timeout=MISSION_START_TIMEOUT_SECONDS,
             )
         if command == "quickstart_control_room_mission_command":
-            args = [
-                "--objective",
-                str(payload.get("objective") or ""),
-                "--runtime",
-                str(payload.get("runtime") or "auto"),
-                "--mode",
-                str(payload.get("mode") or "Autopilot"),
-                "--budget-hours",
-                str(payload.get("budgetHours") or payload.get("budget_hours") or 4),
-            ]
-            workspace_id = str(payload.get("workspaceId") or payload.get("workspace_id") or "").strip()
-            if workspace_id:
-                args.extend(["--workspace-id", workspace_id])
-            turn_mode = normalize_agent_turn_mode(
-                payload.get("turnMode") or payload.get("turn_mode") or "standard"
-            )
-            if turn_mode != "standard":
-                args.extend(["--turn-mode", turn_mode])
-            route_overrides = payload.get("routeOverrides") or payload.get("route_overrides") or []
-            if route_overrides:
-                args.extend(["--route-overrides-json", json.dumps(route_overrides)])
-            for check in payload.get("successChecks") or payload.get("success_checks") or []:
-                args.extend(["--success-check", str(check)])
-            if payload.get("foreground"):
-                args.append("--foreground")
-            return self._run_cli(
-                self.root,
-                "mission-quickstart",
-                args,
-                timeout=MISSION_START_TIMEOUT_SECONDS,
-            )
+            return self._run_idempotent_quickstart_control_room_mission(payload)
         if command == "apply_control_room_mission_action_command":
             action = str(payload.get("action") or "").strip().lower()
             args = [
@@ -7064,6 +10837,26 @@ class FluxioWebBackend:
                 str(payload.get("message") or ""),
             ]
             return self._run_cli(self.root, "mission-follow-up", args, timeout=120)
+        if command == "configure_control_room_mission_orchestration_command":
+            args = [
+                "--mission-id",
+                str(payload.get("missionId") or payload.get("mission_id") or ""),
+                "--parallel-agents",
+                str(payload.get("parallelAgents") or payload.get("parallel_agents") or 1),
+                "--observation-count",
+                str(payload.get("observationCount") or payload.get("observation_count") or 3),
+                "--merge-policy",
+                str(payload.get("mergePolicy") or payload.get("merge_policy") or "best_score"),
+                "--cross-mission-awareness",
+                str(
+                    payload.get("crossMissionAwareness")
+                    or payload.get("cross_mission_awareness")
+                    or "observe"
+                ),
+                "--reason",
+                str(payload.get("reason") or "Operator updated mission orchestration from Builder."),
+            ]
+            return self._run_cli(self.root, "mission-orchestration", args, timeout=120)
         if command == "send_agent_chat_command":
             return self._run_agent_chat(payload)
         if command == "apply_control_room_workspace_action_command":
@@ -7169,6 +10962,106 @@ class FluxioWebBackend:
         _write_response_body(handler, body)
         return True
 
+    def _resolve_active_application_asset(
+        self,
+        application_id: str,
+        requested_path: str,
+    ) -> tuple[Path, str]:
+        application_id = str(application_id or "").strip()
+        catalog = self.module_marketplace.installed_catalog()
+        module = next(
+            (
+                item
+                for item in catalog.get("modules") or []
+                if item.get("moduleId") == application_id
+                and item.get("state") == "active"
+            ),
+            None,
+        )
+        if not isinstance(module, dict):
+            raise RuntimeError("Application is not active.")
+        runtime = module.get("runtime") if isinstance(module.get("runtime"), dict) else {}
+        target_root = Path(str(module.get("targetPath") or "")).resolve()
+        entrypoint = (target_root / str(runtime.get("entrypoint") or "")).resolve()
+        try:
+            entrypoint.relative_to(target_root)
+        except ValueError as exc:
+            raise RuntimeError("Application entry point escapes its verified package.") from exc
+        if not entrypoint.is_file() or entrypoint.suffix.lower() not in {".html", ".htm"}:
+            raise RuntimeError("Active application has no static HTML entry point.")
+
+        asset_root = entrypoint.parent
+        relative = unquote(str(requested_path or "")).replace("\\", "/").lstrip("/")
+        if not relative:
+            candidate = entrypoint
+        else:
+            parts = Path(relative).parts
+            if any(part in {"", ".", ".."} or part.startswith(".") for part in parts):
+                raise RuntimeError("Application asset path is invalid.")
+            candidate = (asset_root / Path(*parts)).resolve()
+        try:
+            candidate.relative_to(asset_root)
+        except ValueError as exc:
+            raise RuntimeError("Application asset escapes its verified package surface.") from exc
+        content_type = APPLICATION_ASSET_CONTENT_TYPES.get(candidate.suffix.lower())
+        if (
+            not content_type
+            or not candidate.is_file()
+            or candidate.is_symlink()
+            or candidate.stat().st_size > 32 * 1024 * 1024
+        ):
+            raise RuntimeError("Application asset is unavailable or unsupported.")
+        return candidate, content_type
+
+    def serve_application(self, handler: BaseHTTPRequestHandler) -> bool:
+        if not self.is_authenticated(handler):
+            _json_response(
+                handler,
+                401,
+                {
+                    "ok": False,
+                    "error": f"{PRODUCT_NAME} login is required.",
+                    "loginRequired": True,
+                },
+            )
+            return True
+        parsed = urlparse(handler.path)
+        prefix = "/api/application/"
+        remainder = parsed.path[len(prefix) :] if parsed.path.startswith(prefix) else ""
+        application_id, separator, asset_path = remainder.partition("/")
+        if not application_id:
+            _json_response(handler, 404, {"ok": False, "error": "Application id is required."})
+            return True
+        try:
+            target, content_type = self._resolve_active_application_asset(
+                unquote(application_id),
+                asset_path if separator else "",
+            )
+        except RuntimeError as exc:
+            _json_response(handler, 404, {"ok": False, "error": str(exc)})
+            return True
+        body = target.read_bytes()
+        handler.send_response(200)
+        handler.send_header("Content-Type", content_type)
+        handler.send_header("Content-Length", str(len(body)))
+        handler.send_header("X-Neyvia-Application-Id", unquote(application_id))
+        _apply_security_headers(
+            handler,
+            cache_control="private, max-age=60",
+            frame_options="SAMEORIGIN",
+        )
+        handler.send_header(
+            "Content-Security-Policy",
+            "default-src 'self' data: blob:; "
+            "img-src 'self' data: blob:; "
+            "style-src 'self' 'unsafe-inline'; "
+            "script-src 'self' 'unsafe-inline'; "
+            "connect-src 'self'; frame-ancestors 'self'",
+        )
+        handler.end_headers()
+        _write_response_body(handler, body)
+        return True
+
     def serve_artifact(self, handler: BaseHTTPRequestHandler) -> bool:
         # Artifacts can contain sensitive build output; same-origin iframes
         # still send the session cookie, so the in-app preview keeps working.
@@ -7233,6 +11126,16 @@ class FluxioWebBackend:
         return True
 
 
+def _parse_delivery_receipt_limit(value: str) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return 20
+    if parsed <= 0:
+        return 20
+    return min(parsed, 100)
+
+
 def make_handler(backend: FluxioWebBackend) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -7240,8 +11143,94 @@ def make_handler(backend: FluxioWebBackend) -> type[BaseHTTPRequestHandler]:
         def do_OPTIONS(self) -> None:  # noqa: N802
             _json_response(self, 204, {})
 
+        def do_PATCH(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/delivery-receipts"):
+                if not backend.is_authenticated(self):
+                    _json_response(
+                        self,
+                        401,
+                        {
+                            "ok": False,
+                            "error": f"{PRODUCT_NAME} login is required.",
+                            "loginRequired": True,
+                        },
+                    )
+                    return
+                query = parse_qs(parsed.query)
+                payload = _read_json_body(self)
+                parts = [unquote(part) for part in parsed.path.split("/") if part]
+                receipt_id = ""
+                if len(parts) >= 3 and parts[2] not in {"ack", "acknowledge"}:
+                    receipt_id = parts[2]
+                receipt_id = str(
+                    payload.get("receiptId")
+                    or payload.get("receipt_id")
+                    or (query.get("receiptId") or query.get("receipt_id") or query.get("id") or [""])[0]
+                    or receipt_id
+                ).strip()
+                if not receipt_id:
+                    _json_response(self, 400, {"ok": False, "error": "receiptId is required."})
+                    return
+                if not acknowledge_delivery_receipt(backend.root, receipt_id):
+                    _json_response(
+                        self,
+                        404,
+                        {"ok": False, "error": "Delivery receipt was not acknowledged."},
+                    )
+                    return
+                _json_response(
+                    self,
+                    200,
+                    {"ok": True, "data": {"receiptId": receipt_id, "status": "acknowledged"}},
+                )
+                return
+            _json_response(self, 404, {"ok": False, "error": "Unknown API route"})
+
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            openrouter_callback_prefix = "/api/openrouter/oauth/callback/"
+            if parsed.path.startswith(openrouter_callback_prefix):
+                session_id = unquote(parsed.path[len(openrouter_callback_prefix) :])
+                query = parse_qs(parsed.query)
+                try:
+                    result = backend.complete_openrouter_oauth_callback(
+                        session_id=session_id,
+                        code=(query.get("code") or [""])[0],
+                    )
+                    _html_response(
+                        self,
+                        200,
+                        (
+                            "<!doctype html><meta charset='utf-8'>"
+                            "<title>OpenRouter connected</title>"
+                            "<main style='font:16px system-ui;max-width:38rem;margin:12vh auto;padding:2rem'>"
+                            "<h1>OpenRouter connected</h1>"
+                            f"<p>{html.escape(str(result['message']))}</p>"
+                            "</main>"
+                        ),
+                    )
+                except PermissionError as exc:
+                    _html_response(
+                        self,
+                        403,
+                        (
+                            "<!doctype html><meta charset='utf-8'><title>OpenRouter connection rejected</title>"
+                            "<h1>OpenRouter connection rejected</h1>"
+                            f"<p>{html.escape(str(exc))}</p>"
+                        ),
+                    )
+                except Exception as exc:
+                    _html_response(
+                        self,
+                        400,
+                        (
+                            "<!doctype html><meta charset='utf-8'><title>OpenRouter connection failed</title>"
+                            "<h1>OpenRouter connection failed</h1>"
+                            f"<p>{html.escape(str(exc))}</p>"
+                        ),
+                    )
+                return
             if parsed.path in {"/health", "/api/health"}:
                 _json_response(
                     self,
@@ -7278,13 +11267,65 @@ def make_handler(backend: FluxioWebBackend) -> type[BaseHTTPRequestHandler]:
             if parsed.path == "/api/artifact":
                 backend.serve_artifact(self)
                 return
+            if parsed.path.startswith("/api/application/"):
+                backend.serve_application(self)
+                return
             if parsed.path == "/api/delivery-receipts":
                 backend.serve_delivery_receipts(self)
+                return
+            if parsed.path == "/api/cluster/hosts":
+                if not backend.is_authenticated(self):
+                    _json_response(
+                        self,
+                        401,
+                        {
+                            "ok": False,
+                            "error": f"{PRODUCT_NAME} login is required.",
+                            "loginRequired": True,
+                        },
+                    )
+                    return
+                registry = ClusterRegistry(backend.root)
+                _json_response(
+                    self,
+                    200,
+                    {
+                        "ok": True,
+                        "data": {
+                            "hosts": registry.list_hosts(),
+                            "summary": registry.snapshot(job_limit=20).get("summary", {}),
+                        },
+                    },
+                )
+                return
+            if parsed.path == "/api/neyvia/runtime":
+                if not backend.is_authenticated(self):
+                    _json_response(self, 401, {"ok": False, "error": "N-E-Y-V-I-A login is required."})
+                    return
+                _json_response(
+                    self,
+                    200,
+                    {"ok": True, "data": backend.neyvia_mcp.store.operator_snapshot()},
+                )
                 return
             backend.serve_file(self)
 
         def do_POST(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
+            if path == "/mcp":
+                if not backend.is_authenticated(self):
+                    _json_response(self, 401, {"jsonrpc": "2.0", "id": None, "error": {"code": -32001, "message": "N-E-Y-V-I-A authentication is required."}})
+                    return
+                try:
+                    request = _read_json_body(self)
+                    response = backend.neyvia_mcp.handle(request)
+                    if response is None:
+                        _json_response(self, 202, {})
+                    else:
+                        _json_response(self, 200, response)
+                except Exception as exc:
+                    _json_response(self, 400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}})
+                return
             relay_prefix = "/api/codex/login/browser-relay/complete/"
             if path.startswith(relay_prefix):
                 session_id = unquote(path[len(relay_prefix) :])
@@ -7405,6 +11446,59 @@ def make_handler(backend: FluxioWebBackend) -> type[BaseHTTPRequestHandler]:
                 self.end_headers()
                 _write_response_body(self, body)
                 return
+            if path.startswith("/api/cluster/worker/"):
+                registry = ClusterRegistry(backend.root)
+                if not registry.verify_worker_token(self.headers.get("Authorization") or ""):
+                    _json_response(self, 401, {"ok": False, "error": "Invalid worker token."})
+                    return
+                try:
+                    payload = _read_json_body(self)
+                    if path == "/api/cluster/worker/heartbeat":
+                        result = registry.heartbeat_host(payload)
+                        lease_id = str(payload.get("leaseId") or payload.get("lease_id") or "")
+                        host_id = str(payload.get("hostId") or payload.get("host_id") or "")
+                        if lease_id and host_id:
+                            lease_result = registry.heartbeat_lease(
+                                lease_id=lease_id,
+                                host_id=host_id,
+                                process_id=int(payload.get("processId") or payload.get("process_id") or 0),
+                            )
+                            result["lease"] = lease_result.get("lease", {})
+                            result["job"] = lease_result.get("job", {})
+                        _json_response(self, 200, {"ok": True, "data": result})
+                        return
+                    if path == "/api/cluster/worker/claim":
+                        result = registry.claim_next_job(payload)
+                        _json_response(self, 200, {"ok": True, "data": result})
+                        return
+                    if path == "/api/cluster/worker/events":
+                        result = registry.record_event(
+                            job_id=str(payload.get("jobId") or payload.get("job_id") or ""),
+                            lease_id=str(payload.get("leaseId") or payload.get("lease_id") or ""),
+                            host_id=str(payload.get("hostId") or payload.get("host_id") or ""),
+                            kind=str(payload.get("kind") or "worker.event"),
+                            message=str(payload.get("message") or ""),
+                            payload=dict(payload.get("payload") or {}),
+                        )
+                        _json_response(self, 200, {"ok": True, "data": result})
+                        return
+                    if path == "/api/cluster/worker/complete":
+                        result = registry.complete_job(
+                            job_id=str(payload.get("jobId") or payload.get("job_id") or ""),
+                            lease_id=str(payload.get("leaseId") or payload.get("lease_id") or ""),
+                            host_id=str(payload.get("hostId") or payload.get("host_id") or ""),
+                            status=str(payload.get("status") or "failed"),
+                            detail=str(payload.get("detail") or ""),
+                            artifacts=list(payload.get("artifacts") or []),
+                            changed_files=list(payload.get("changedFiles") or payload.get("changed_files") or []),
+                            result=dict(payload.get("result") or {}),
+                        )
+                        _json_response(self, 200, {"ok": True, "data": result})
+                        return
+                    _json_response(self, 404, {"ok": False, "error": "Unknown worker route."})
+                except Exception as exc:
+                    _json_response(self, 400, {"ok": False, "error": str(exc)})
+                return
             if path != "/api/backend":
                 _json_response(self, 404, {"ok": False, "error": "Unknown API route"})
                 return
@@ -7513,6 +11607,11 @@ def main(argv: list[str] | None = None) -> int:
         reset_admin_password=args.reset_admin_password,
         public_url=args.public_url or None,
     )
+    if _env_flag("NEYVIA_COORDINATOR_AUTOSTART", True):
+        start_coordinator_loop(
+            backend.root,
+            interval_seconds=_env_float("NEYVIA_COORDINATOR_INTERVAL_SECONDS", 2.0, minimum=0.5),
+        )
     runtime_auto_update_enabled = (
         not args.skip_runtime_auto_update
         and _env_flag("FLUXIO_RUNTIME_AUTO_UPDATE", True)

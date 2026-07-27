@@ -2,7 +2,24 @@ from __future__ import annotations
 
 import os
 import subprocess
+from pathlib import Path
 from typing import Any
+
+
+def stable_working_path(path: str | os.PathLike[str]) -> Path:
+    """Return an absolute cwd without replacing a Windows mapped drive by UNC.
+
+    ``Path.resolve()`` expands mapped NAS drives such as ``Y:`` into a UNC path.
+    Windows ``cmd.exe`` cannot use a UNC current directory and silently falls back
+    to the Windows directory, so shell-based package commands then run in the
+    wrong project.  Drive-letter paths are already unambiguous and should remain
+    drive-letter paths; other platforms keep their canonical resolved behavior.
+    """
+
+    candidate = Path(path).expanduser()
+    if os.name == "nt" and candidate.drive and not str(candidate).startswith("\\\\"):
+        return candidate.absolute()
+    return candidate.resolve()
 
 
 def hidden_windows_subprocess_kwargs(
@@ -34,3 +51,4 @@ def background_creationflags() -> int:
         "CREATE_NO_WINDOW",
         0,
     )
+

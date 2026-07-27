@@ -5,7 +5,15 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 
-EXCLUDED_DIRS = {".git", ".agent_runs", ".agent_runs_test", "__pycache__", ".venv", "venv"}
+EXCLUDED_DIRS = {
+    ".git",
+    ".agent_control",
+    ".agent_runs",
+    ".agent_runs_test",
+    "__pycache__",
+    ".venv",
+    "venv",
+}
 
 
 @dataclass

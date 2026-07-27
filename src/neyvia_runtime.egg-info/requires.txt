@@ -1,0 +1,10 @@
+blake3<2,>=1.0.9
+cryptography<50,>=49.0.0
+ddgs<10,>=9.14
+jsonschema<5,>=4.23
+openai-agents==0.18.3
+
+[ci]
+pillow<13,>=11
+playwright<2,>=1.61
+pytest<9,>=8.3

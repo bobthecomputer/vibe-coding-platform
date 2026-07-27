@@ -16,6 +16,7 @@ from urllib.parse import quote, urlparse
 from .models import DeliveryReceipt, MissionEvent, utc_now_iso
 
 RECEIPTS_FILENAME = "delivery_receipts.jsonl"
+MAX_RECEIPTS_TO_KEEP = 500
 WEB_PUSH_SUBSCRIPTIONS_FILENAME = "web_push_subscriptions.jsonl"
 WEB_PUSH_VAPID_FILENAME = "web_push_vapid.json"
 NTFY_SETTINGS_FILENAME = "ntfy_settings.json"
@@ -25,6 +26,18 @@ def delivery_receipts_path(root: str | Path) -> Path:
     path = Path(root) / ".agent_control" / RECEIPTS_FILENAME
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _receipts_path(root: str | Path) -> Path:
+    return delivery_receipts_path(root)
+
+
+def _resolve_receipts_path(path_or_root: str | Path) -> Path:
+    candidate = Path(path_or_root)
+    if candidate.suffix == ".jsonl" or candidate.name == RECEIPTS_FILENAME:
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        return candidate
+    return delivery_receipts_path(candidate)
 
 
 def web_push_subscriptions_path(root: str | Path) -> Path:
@@ -450,9 +463,16 @@ def _read_telegram_destination(root: str | Path) -> str:
     return str(payload.get("destination") or "").strip()
 
 
-def _append_receipt(root: str | Path, receipt: DeliveryReceipt) -> DeliveryReceipt:
-    with delivery_receipts_path(root).open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(asdict(receipt), ensure_ascii=True) + "\n")
+def _append_receipt(path_or_root: str | Path, receipt: DeliveryReceipt) -> DeliveryReceipt:
+    path = _resolve_receipts_path(path_or_root)
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    lines.append(json.dumps(asdict(receipt), ensure_ascii=True))
+    if len(lines) > MAX_RECEIPTS_TO_KEEP:
+        lines = lines[-MAX_RECEIPTS_TO_KEEP:]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return receipt
 
 
@@ -467,7 +487,42 @@ def _update_receipt(root: str | Path, receipt: DeliveryReceipt) -> DeliveryRecei
         lines[-1] = encoded
     else:
         lines.append(encoded)
+    if len(lines) > MAX_RECEIPTS_TO_KEEP:
+        lines = lines[-MAX_RECEIPTS_TO_KEEP:]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return receipt
+
+
+def _update_last_receipt(path_or_root: str | Path, receipt: DeliveryReceipt) -> DeliveryReceipt:
+    """Update a receipt by id in place; append when missing, while preserving retention."""
+    path = _resolve_receipts_path(path_or_root)
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    encoded = json.dumps(asdict(receipt), ensure_ascii=True)
+    target_id = str(receipt.receipt_id or "").strip()
+    updated = False
+    next_lines: list[str] = []
+    for line in lines:
+        if not line.strip():
+            next_lines.append(line)
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            next_lines.append(line)
+            continue
+        if isinstance(payload, dict) and target_id and str(payload.get("receipt_id") or "") == target_id:
+            next_lines.append(encoded)
+            updated = True
+        else:
+            next_lines.append(line)
+    if not updated:
+        next_lines.append(encoded)
+    if len(next_lines) > MAX_RECEIPTS_TO_KEEP:
+        next_lines = next_lines[-MAX_RECEIPTS_TO_KEEP:]
+    path.write_text("\n".join(next_lines) + "\n", encoding="utf-8")
     return receipt
 
 
@@ -487,6 +542,43 @@ def load_delivery_receipts(root: str | Path, limit: int = 50) -> list[DeliveryRe
             rows.append(DeliveryReceipt(**{key: value for key, value in payload.items() if key in allowed}))
         except (TypeError, json.JSONDecodeError):
             continue
+    return rows
+
+
+def load_receipts(
+    root: str | Path,
+    *,
+    limit: int = 50,
+    mission_id: str = "",
+) -> list[DeliveryReceipt]:
+    """Load receipts newest-last, optionally filtered by mission before applying limit."""
+    path = delivery_receipts_path(root)
+    if not path.exists():
+        return []
+    try:
+        raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    target_mission = str(mission_id or "").strip()
+    rows: list[DeliveryReceipt] = []
+    for line in raw_lines:
+        if not line.strip():
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        if target_mission and str(payload.get("mission_id") or "") != target_mission:
+            continue
+        allowed = DeliveryReceipt.__dataclass_fields__.keys()
+        try:
+            rows.append(DeliveryReceipt(**{key: value for key, value in payload.items() if key in allowed}))
+        except TypeError:
+            continue
+    if limit > 0:
+        rows = rows[-limit:]
     return rows
 
 
@@ -512,46 +604,47 @@ def _tail_text_lines(path: Path, limit: int, *, chunk_size: int = 8192) -> list[
     return data.decode("utf-8", errors="replace").splitlines()[-limit:]
 
 
-def acknowledge_delivery_receipt(root: str | Path, receipt_id: str) -> DeliveryReceipt | None:
+def acknowledge_delivery_receipt(root: str | Path, receipt_id: str) -> bool:
     target = str(receipt_id or "").strip()
     if not target:
-        return None
+        return False
     path = delivery_receipts_path(root)
     if not path.exists():
-        return None
+        return False
     try:
         raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return None
-    rows: list[dict[str, Any]] = []
-    matched: DeliveryReceipt | None = None
+        return False
+    next_lines: list[str] = []
+    matched = False
     for raw_line in raw_lines:
         if not raw_line.strip():
+            next_lines.append(raw_line)
             continue
         try:
             row = json.loads(raw_line)
         except json.JSONDecodeError:
+            next_lines.append(raw_line)
             continue
         if not isinstance(row, dict):
+            next_lines.append(raw_line)
             continue
         if str(row.get("receipt_id") or "") == target:
+            current_status = str(row.get("status") or "").strip().lower()
+            if current_status == "error":
+                # Do not clobber terminal delivery errors with browser ack.
+                next_lines.append(raw_line)
+                continue
             row["status"] = "acknowledged"
             row["acknowledged_at"] = utc_now_iso()
-            try:
-                allowed = DeliveryReceipt.__dataclass_fields__.keys()
-                matched = DeliveryReceipt(**{key: value for key, value in row.items() if key in allowed})
-            except (TypeError, ValueError):
-                matched = None
-        rows.append(row)
-    if matched is None:
-        return None
-    tmp_path = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
-    tmp_path.write_text(
-        "\n".join(json.dumps(row, ensure_ascii=True, separators=(",", ":")) for row in rows) + "\n",
-        encoding="utf-8",
-    )
-    tmp_path.replace(path)
-    return matched
+            next_lines.append(json.dumps(row, ensure_ascii=True))
+            matched = True
+        else:
+            next_lines.append(raw_line)
+    if not matched:
+        return False
+    path.write_text("\n".join(next_lines) + "\n", encoding="utf-8")
+    return True
 
 
 def delivery_receipt_from_event(
@@ -640,28 +733,85 @@ def record_delivery_receipt(
     )
 
 
+def record_browser_delivery_receipt(
+    event: MissionEvent,
+    *,
+    root: str | Path,
+) -> DeliveryReceipt:
+    receipt = delivery_receipt_from_event(
+        event,
+        channel="browser",
+        destination="control-room",
+        transport_provider="browser",
+        producer="browser_progress",
+    )
+    receipt.status = "delivered"
+    return _append_receipt(root, receipt)
+
+
 def _format_telegram_message(event: MissionEvent) -> str:
+    mission_id = escape(str(event.mission_id or ""))
+    message = escape(str(event.message or ""))
+    metadata = event.metadata if isinstance(event.metadata, dict) else {}
+    note = escape(str(metadata.get("note") or ""))
     lines = [
-        "<b>Fluxio mission event</b>",
-        f"<b>Mission:</b> {escape(event.mission_id)}",
-        f"<b>Event:</b> {escape(event.kind)}",
-        f"<b>Message:</b> {escape(event.message)}",
+        f"<b>Neyvia approval</b>",
+        f"Mission: <code>{mission_id}</code>",
+        message,
     ]
-    for key, value in list(event.metadata.items())[:5]:
-        if key.lower() in {"destination", "token"}:
-            continue
-        lines.append(f"<b>{escape(key)}:</b> {escape(str(value)[:160])}")
-    runtime = str(event.metadata.get("originRuntime") or event.metadata.get("runtimeId") or "").strip()
-    provider = str(event.metadata.get("originProvider") or event.metadata.get("provider") or "").strip()
-    model = str(event.metadata.get("originModel") or event.metadata.get("model") or "").strip()
-    transport = str(event.metadata.get("transportProvider") or "").strip()
-    if runtime:
-        lines.append(f"<b>Runtime:</b> {escape(runtime)}")
-    if provider or model:
-        lines.append(f"<b>Provider/model:</b> {escape(' / '.join(part for part in (provider, model) if part))}")
-    if transport:
-        lines.append(f"<b>Transport:</b> {escape(transport)}")
+    if note:
+        lines.append(f"Note: {note}")
     return "\n".join(lines)
+
+
+def _send_telegram_message_once(token: str, destination: str, text: str) -> tuple[str, str | None]:
+    request = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        data=json.dumps(
+            {
+                "chat_id": destination,
+                "text": text,
+                "parse_mode": "HTML",
+            }
+        ).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            payload = json.loads(response.read().decode("utf-8", errors="replace"))
+        if payload.get("ok"):
+            return "delivered", None
+        return "error", str(payload.get("description") or "unknown_telegram_error")
+    except urllib.error.HTTPError as exc:
+        return "error", f"telegram_http_{exc.code}: {exc.reason}"
+    except Exception as exc:  # noqa: BLE001
+        return "error", str(exc)
+
+
+def _send_telegram_message(token: str, destination: str, text: str) -> tuple[str, str | None]:
+    """Send one Telegram message with retry only for transient transport failures."""
+    last_error = ""
+    for attempt in range(3):
+        status, error = _send_telegram_message_once(token, destination, text)
+        if status == "delivered":
+            return "delivered", None
+        last_error = error or "unknown_telegram_error"
+        code = 0
+        if last_error.startswith("telegram_http_"):
+            try:
+                code = int(last_error.split(":", 1)[0].rsplit("_", 1)[-1])
+            except ValueError:
+                code = 0
+        if code not in {408, 425, 429, 500, 502, 503, 504} or attempt >= 2:
+            return "error", last_error
+        time.sleep(2**attempt)
+    return "error", last_error or "unknown_telegram_error"
+
+
+def _read_token(root: str | Path | None = None) -> str:
+    """Compatibility alias used by tests and older callers."""
+    return _read_telegram_token(root)
 
 
 def _format_ntfy_body(event: MissionEvent) -> str:
@@ -791,6 +941,10 @@ def send_telegram_delivery_receipt(
     dry_run: bool = False,
 ) -> DeliveryReceipt:
     token, token_source = _read_telegram_token_with_source(root)
+    if not token:
+        # Tests may patch `_read_token` as the compatibility token source.
+        token = _read_token(root)
+        token_source = "compat_token" if token else token_source
     transport_provider = (
         "telegram_via_openclaw_token"
         if token_source == "openclaw_telegram_token"
@@ -819,42 +973,31 @@ def send_telegram_delivery_receipt(
         receipt.error_message = "telegram_bot_token_not_configured"
         return _update_receipt(root, receipt)
 
-    payload: dict[str, Any] = {}
+    text = _format_telegram_message(event)
     last_error = ""
+    retry_count = 0
     for attempt in range(3):
-        request = urllib.request.Request(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            data=json.dumps(
-                {
-                    "chat_id": destination,
-                    "text": _format_telegram_message(event),
-                    "parse_mode": "HTML",
-                }
-            ).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                payload = json.loads(response.read().decode("utf-8", errors="replace"))
-            last_error = ""
+        status, error = _send_telegram_message_once(token, destination, text)
+        if status == "delivered":
+            receipt.retry_count = retry_count
+            receipt.status = "delivered"
+            receipt.delivery_url = "https://api.telegram.org/bot***/sendMessage"
+            receipt.error_message = ""
+            return _update_receipt(root, receipt)
+        last_error = error or "unknown_telegram_error"
+        retry_count = attempt + 1
+        code = 0
+        if last_error.startswith("telegram_http_"):
+            try:
+                code = int(last_error.split(":", 1)[0].rsplit("_", 1)[-1])
+            except ValueError:
+                code = 0
+        if code not in {408, 425, 429, 500, 502, 503, 504} or attempt >= 2:
             break
-        except Exception as exc:  # noqa: BLE001
-            last_error = str(exc)
-            receipt.retry_count = attempt + 1
-            if attempt < 2:
-                time.sleep(2**attempt)
-    if last_error:
-        receipt.status = "error"
-        receipt.error_message = last_error
-        return _update_receipt(root, receipt)
-
-    if payload.get("ok"):
-        receipt.status = "delivered"
-        receipt.delivery_url = "https://api.telegram.org/bot***/sendMessage"
-    else:
-        receipt.status = "error"
-        receipt.error_message = str(payload.get("description") or "unknown_telegram_error")
+        time.sleep(2**attempt)
+    receipt.retry_count = retry_count
+    receipt.status = "error"
+    receipt.error_message = last_error or "unknown_telegram_error"
     return _update_receipt(root, receipt)
 
 

@@ -6,8 +6,10 @@ import uuid
 from dataclasses import asdict
 from pathlib import Path
 
+from .codex_import import load_latest_codex_import_rows
 from .models import (
     LearnedSkill,
+    SkillBrief,
     SkillPack,
     SkillPromotionCandidate,
     SkillSource,
@@ -64,58 +66,65 @@ def _skill_description_from_markdown(text: str) -> str:
 def load_codex_home_skill_rows(control_dir: Path | None = None) -> list[dict]:
     if control_dir is not None and not (control_dir / "workspaces.json").exists():
         return []
-    skills_root = Path.home() / ".codex" / "skills"
-    if not skills_root.exists():
-        return []
+    skill_roots: list[tuple[Path, str, str]] = []
+    if control_dir is not None:
+        skill_roots.append((control_dir.parent / ".codex" / "skills", "workspace", "Project skill"))
+    skill_roots.append((Path.home() / ".codex" / "skills", "codex_home_skill", "Local Codex skill"))
     rows: list[dict] = []
-    for skill_dir in sorted(path for path in skills_root.iterdir() if path.is_dir()):
-        if skill_dir.name.startswith("."):
+    seen_skill_ids: set[str] = set()
+    for skills_root, source_kind, source_label in skill_roots:
+        if not skills_root.exists():
             continue
-        skill_path = skill_dir / "SKILL.md"
-        if not skill_path.exists():
-            continue
-        try:
-            text = skill_path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        name = _skill_frontmatter_value(text, "name") or skill_dir.name
-        description = _skill_description_from_markdown(text)
-        rows.append(
-            {
-                "skillId": skill_dir.name,
-                "label": name.replace("-", " ").title() if name == skill_dir.name else name,
-                "description": description,
-                "promptHint": description,
-                "instructions": text,
-                "originType": "user_authored",
-                "editableStatus": "active",
-                "testStatus": "untested",
-                "promotionState": "reviewed",
-                "source": {
-                    "kind": "codex_home_skill",
-                    "label": "Local Codex skill",
-                    "path": str(skill_path),
-                },
-                "usableByHarnesses": list(DEFAULT_SKILL_HARNESS_COMPATIBILITY),
-                "compatibleHarnesses": list(DEFAULT_SKILL_HARNESS_COMPATIBILITY),
-                "harnessCompatibility": {
-                    "schema": "fluxio.skill_harness_compatibility.v1",
-                    "source": "local-skill-md",
+        for skill_dir in sorted(path for path in skills_root.iterdir() if path.is_dir()):
+            if skill_dir.name.startswith(".") or skill_dir.name in seen_skill_ids:
+                continue
+            skill_path = skill_dir / "SKILL.md"
+            if not skill_path.exists():
+                continue
+            try:
+                text = skill_path.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            seen_skill_ids.add(skill_dir.name)
+            name = _skill_frontmatter_value(text, "name") or skill_dir.name
+            description = _skill_description_from_markdown(text)
+            load_mode = "project-skill-md" if source_kind == "workspace" else "local-skill-md"
+            rows.append(
+                {
+                    "skillId": skill_dir.name,
+                    "label": name.replace("-", " ").title() if name == skill_dir.name else name,
+                    "description": description,
+                    "promptHint": description,
+                    "instructions": text,
                     "originType": "user_authored",
+                    "editableStatus": "active",
+                    "testStatus": "untested",
+                    "promotionState": "reviewed",
+                    "source": {
+                        "kind": source_kind,
+                        "label": source_label,
+                        "path": str(skill_path),
+                    },
                     "usableByHarnesses": list(DEFAULT_SKILL_HARNESS_COMPATIBILITY),
-                    "crossHarness": True,
-                    "adapterRequired": False,
-                    "notes": "Local SKILL.md instructions are loaded as shared runtime context for Fluxio, Codex, OpenClaw, Hermes, and the legacy autonomous engine.",
-                },
-                "runtimeHints": {
                     "compatibleHarnesses": list(DEFAULT_SKILL_HARNESS_COMPATIBILITY),
-                    "skillFile": str(skill_path),
-                    "loadMode": "local-skill-md",
-                    "skillContract": "SKILL.md instructions are passed as runtime context, not assumed as a Codex-only feature.",
-                },
-                "tags": ["user-authored", "codex-skill", "multi-harness"],
-            }
-        )
+                    "harnessCompatibility": {
+                        "schema": "fluxio.skill_harness_compatibility.v1",
+                        "source": load_mode,
+                        "originType": "user_authored",
+                        "usableByHarnesses": list(DEFAULT_SKILL_HARNESS_COMPATIBILITY),
+                        "crossHarness": True,
+                        "adapterRequired": False,
+                        "notes": "SKILL.md instructions are loaded as shared runtime context for Fluxio, Codex, OpenClaw, Hermes, and the legacy autonomous engine.",
+                    },
+                    "runtimeHints": {
+                        "compatibleHarnesses": list(DEFAULT_SKILL_HARNESS_COMPATIBILITY),
+                        "skillFile": str(skill_path),
+                        "loadMode": load_mode,
+                        "skillContract": "SKILL.md instructions are passed as runtime context, not assumed as a Codex-only feature.",
+                    },
+                    "tags": ["user-authored", "codex-skill", "multi-harness"],
+                }
+            )
     return rows
 
 
@@ -138,6 +147,11 @@ class SkillLibrary:
             if isinstance(item, dict)
         }
         for item in load_codex_home_skill_rows(self.control_dir):
+            skill_id = str(item.get("skillId") or item.get("label") or "").strip()
+            if skill_id and skill_id not in existing_ids:
+                self.user_installed_skills.append(item)
+                existing_ids.add(skill_id)
+        for item in load_latest_codex_import_rows(self.control_dir):
             skill_id = str(item.get("skillId") or item.get("label") or "").strip()
             if skill_id and skill_id not in existing_ids:
                 self.user_installed_skills.append(item)
@@ -1009,6 +1023,227 @@ class SkillLibrary:
             ),
         }
 
+    def build_skill_brief(
+        self,
+        *,
+        task_brief: str,
+        mission_id: str = "",
+        top_k: int = 6,
+    ) -> SkillBrief:
+        task = task_brief.strip()
+        selected = self.retrieve(task, top_k=max(1, min(int(top_k or 1), 12)))
+        repo_specific = self._repo_specific_skill_rows(task)
+        allowed_tools = self._deduped_values(
+            value
+            for row in selected
+            for value in row.get("permissions", []) if isinstance(row.get("permissions"), list)
+        )[:16]
+        forbidden_areas = self._forbidden_areas_for_task(task)
+        relevant_examples = self._relevant_examples(selected, task)[:12]
+        constraints = self._skill_brief_constraints(selected, repo_specific)
+        known_failures = self._known_skill_failures(selected, task)[:8]
+        prior_successes = self._prior_successful_recipes(selected)[:8]
+        return SkillBrief(
+            brief_id=f"skill_brief_{uuid.uuid4().hex[:12]}",
+            mission_id=mission_id,
+            task_brief=self._compact_text(task, 500),
+            selected_skills=[self._brief_skill_row(item) for item in selected],
+            repo_specific_skills=repo_specific[:8],
+            allowed_tools=allowed_tools,
+            forbidden_areas=forbidden_areas,
+            relevant_examples=relevant_examples,
+            constraints=constraints,
+            known_failures=known_failures,
+            prior_successful_recipes=prior_successes,
+            skill_count=len(selected),
+        )
+
+    def _repo_specific_skill_rows(self, task_brief: str) -> list[dict]:
+        query_tokens = _tokenize(task_brief)
+        rows = self._normalized_user_installed_skills()
+        rows.extend(
+            self._enrich_catalog_row(
+                asdict(item),
+                default_origin_type="learned",
+                default_editable_status="disabled" if item.disabled else "active",
+                default_test_status="untested",
+                default_promotion_state="learning",
+            )
+            for item in self.learned_skills
+            if not item.disabled
+        )
+
+        def score(row: dict) -> tuple[int, int]:
+            source = row.get("source", {}) if isinstance(row.get("source"), dict) else {}
+            source_kind = str(row.get("sourceKind") or row.get("originType") or source.get("kind") or "")
+            repo_bonus = 1 if source_kind in {"workspace", "codex_home_skill", "user_authored", "learned"} else 0
+            text_tokens = _tokenize(
+                " ".join(
+                    [
+                        str(row.get("skillId") or row.get("skill_id") or ""),
+                        str(row.get("label") or ""),
+                        str(row.get("description") or ""),
+                        " ".join(str(value) for value in row.get("tags", []) or []),
+                    ]
+                )
+            )
+            return len(query_tokens & text_tokens), repo_bonus
+
+        ranked = sorted(rows, key=score, reverse=True)
+        output: list[dict] = []
+        for row in ranked:
+            skill_id = str(row.get("skillId") or row.get("skill_id") or row.get("id") or row.get("label") or "").strip()
+            if not skill_id:
+                continue
+            output.append(
+                {
+                    "skillId": self._compact_text(skill_id, 120),
+                    "label": self._compact_text(row.get("label") or skill_id, 120),
+                    "sourceKind": self._compact_text(row.get("sourceKind") or row.get("originType") or "repo_specific", 80),
+                    "description": self._compact_text(row.get("description") or row.get("prompt_hint") or "", 220),
+                    "path": self._compact_text(
+                        (row.get("source", {}) if isinstance(row.get("source"), dict) else {}).get("path") or "",
+                        240,
+                    ),
+                }
+            )
+            if len(output) >= 8:
+                break
+        return output
+
+    def _brief_skill_row(self, row: dict) -> dict:
+        skill_id = str(row.get("skillId") or row.get("skill_id") or row.get("label") or "skill")
+        feedback = row.get("feedbackSummary", {}) if isinstance(row.get("feedbackSummary"), dict) else {}
+        hold = row.get("systemLossHold", {}) if isinstance(row.get("systemLossHold"), dict) else {}
+        return {
+            "skillId": self._compact_text(skill_id, 120),
+            "label": self._compact_text(row.get("label") or skill_id, 120),
+            "sourceKind": self._compact_text(row.get("sourceKind") or "unknown", 80),
+            "description": self._compact_text(row.get("description") or "", 220),
+            "permissions": self._deduped_values(row.get("permissions", []) if isinstance(row.get("permissions"), list) else [])[:12],
+            "actionKinds": self._deduped_values(row.get("actionKinds", []) if isinstance(row.get("actionKinds"), list) else [])[:12],
+            "guidanceOnly": bool(row.get("guidanceOnly", False)),
+            "executionCapable": bool(row.get("executionCapable", False)),
+            "selectionReason": self._compact_text(feedback.get("nextAction") or "Selected by task relevance.", 220),
+            "knownFailureHold": bool(hold.get("held")),
+        }
+
+    def _forbidden_areas_for_task(self, task_brief: str) -> list[str]:
+        lowered = task_brief.lower()
+        areas = [
+            "Do not load every skill file blindly; use only selected skill summaries.",
+            "Do not commit secrets or local auth material.",
+            "Do not mark mission work complete without proof artifacts.",
+        ]
+        if "nas" in lowered or "sync" in lowered:
+            areas.append("Do not claim NAS sync without matching remote hashes.")
+        if "delete" not in lowered and "destructive" not in lowered:
+            areas.append("Avoid destructive filesystem actions unless the mission explicitly requires them.")
+        return areas[:8]
+
+    def _relevant_examples(self, selected: list[dict], task_brief: str) -> list[str]:
+        by_id = {str(item.get("skillId") or ""): item for item in selected}
+        examples: list[str] = []
+        for skill in self.registry.skills:
+            if skill.name not in by_id:
+                continue
+            for example in skill.examples:
+                examples.append(self._compact_text(example, 180))
+        query_tokens = _tokenize(task_brief)
+        examples.sort(
+            key=lambda value: len(query_tokens & _tokenize(value)),
+            reverse=True,
+        )
+        return self._deduped_values(examples)
+
+    def _skill_brief_constraints(self, selected: list[dict], repo_specific: list[dict]) -> list[str]:
+        constraints = [
+            f"Select from {len(selected)} ranked skill(s), not the full skill catalog.",
+            "Carry only skill ids and short summaries into planner/executor context.",
+        ]
+        if repo_specific:
+            constraints.append("Prefer repo-specific skills when their description matches the mission.")
+        if any(bool(row.get("systemLossHold", {}).get("held")) for row in selected if isinstance(row.get("systemLossHold"), dict)):
+            constraints.append("Held skills require repair or operator review before use.")
+        return constraints[:8]
+
+    def _known_skill_failures(self, selected: list[dict], task_brief: str) -> list[dict]:
+        selected_ids = {
+            str(item.get("skillId") or item.get("skill_id") or "")
+            for item in selected
+        }
+        task_tokens = _tokenize(task_brief)
+        registry_text_by_id = {
+            skill.name: " ".join([skill.name, skill.description, " ".join(skill.action_kinds)])
+            for skill in self.registry.skills
+        }
+        failures: list[dict] = []
+        for record in reversed(self.feedback_records):
+            skill_id = str(record.get("skillId") or record.get("skill_id") or "")
+            registry_text = registry_text_by_id.get(skill_id, "").lower()
+            matches_task = bool(task_tokens & _tokenize(registry_text)) or any(
+                len(token) >= 5 and token[:5] in registry_text
+                for token in task_tokens
+            )
+            if skill_id not in selected_ids and not matches_task:
+                continue
+            try:
+                loss = float(record.get("systemLoss", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                loss = 0.0
+            if loss < 0.55 and record.get("nextAction") != "repair":
+                continue
+            failures.append(
+                {
+                    "skillId": self._compact_text(skill_id, 120),
+                    "missionId": self._compact_text(record.get("missionId") or "", 120),
+                    "systemLoss": loss,
+                    "reason": self._compact_text("; ".join(str(item) for item in record.get("verificationFailures", [])[:3]), 240),
+                    "nextAction": self._compact_text(record.get("nextAction") or "review", 120),
+                }
+            )
+        return failures
+
+    def _prior_successful_recipes(self, selected: list[dict]) -> list[dict]:
+        selected_ids = {
+            str(item.get("skillId") or item.get("skill_id") or "")
+            for item in selected
+        }
+        recipes: list[dict] = []
+        for record in reversed(self.usage_records):
+            if not record.helped or record.skill_id not in selected_ids:
+                continue
+            recipes.append(
+                {
+                    "skillId": self._compact_text(record.skill_id, 120),
+                    "label": self._compact_text(record.label, 120),
+                    "missionId": self._compact_text(record.mission_id, 120),
+                    "stepId": self._compact_text(record.step_id, 120),
+                    "sourceKind": self._compact_text(record.source_kind, 80),
+                    "createdAt": record.created_at,
+                }
+            )
+        return recipes
+
+    @staticmethod
+    def _deduped_values(values) -> list[str]:
+        output: list[str] = []
+        seen: set[str] = set()
+        for value in values:
+            text = " ".join(str(value or "").split())
+            if not text or text in seen:
+                continue
+            seen.add(text)
+            output.append(text)
+        return output
+
+    @staticmethod
+    def _compact_text(value, limit: int) -> str:
+        text = " ".join(str(value or "").split())
+        if len(text) <= limit:
+            return text
+        return text[: max(0, limit - 3)].rstrip() + "..."
+
     def build_catalog(
         self,
         recommended_packs: list[SkillPack] | None = None,
@@ -1047,6 +1282,11 @@ class SkillLibrary:
         sections = [recommended, curated, user_installed, learned]
         feedback_loop = self._build_feedback_loop(sections)
         runtime_contract = self.build_runtime_contract()
+        codex_import_rows = [
+            item
+            for item in user_installed
+            if str(item.get("originType") or "") in {"codex_import", "codex_plugin_link"}
+        ]
         return {
             "curatedPacks": curated,
             "recommendedPacks": recommended,
@@ -1055,6 +1295,15 @@ class SkillLibrary:
             "managementSummary": self._management_summary(sections),
             "feedbackLoop": feedback_loop,
             "runtimeContract": runtime_contract,
+            "codexImportSummary": {
+                "personalSkillCount": sum(
+                    1 for item in codex_import_rows if item.get("originType") == "codex_import"
+                ),
+                "linkedPluginSkillCount": sum(
+                    1 for item in codex_import_rows if item.get("originType") == "codex_plugin_link"
+                ),
+                "progressiveDisclosure": True,
+            },
         }
 
     def _build_feedback_loop(self, sections: list[list[dict]]) -> dict:

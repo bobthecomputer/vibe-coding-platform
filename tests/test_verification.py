@@ -22,7 +22,8 @@ class VerificationTests(unittest.TestCase):
     def test_detect_default_commands(self) -> None:
         root = pathlib.Path(__file__).resolve().parents[1]
         commands = detect_default_verification_commands(root)
-        self.assertIn("python -m unittest discover -s tests", commands)
+        # Product contract prefers pytest when it is importable in the active interpreter.
+        self.assertIn("pytest tests -q", commands)
 
     def test_timeout_is_reported_instead_of_raising(self) -> None:
         runner = VerificationRunner(default_timeout_seconds=1)

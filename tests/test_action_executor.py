@@ -17,6 +17,7 @@ from grant_agent.action_executor import (
     execute_action,
     prepare_execution_scope,
 )
+from grant_agent.crashproof import CrashProofStore
 from grant_agent.models import ActionProposal, PlannedStep
 
 
@@ -29,6 +30,38 @@ def _init_git_repo(root: pathlib.Path) -> None:
 
 
 class ActionExecutorTests(unittest.TestCase):
+    def test_scoped_autonomy_lease_approves_repeated_in_scope_action_without_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            lease = CrashProofStore(root).create_autonomy_lease(
+                mission_id="mission_autonomy",
+                duration_seconds=600,
+                policy={
+                    "allowedActions": ["shell_command"],
+                    "allowedRoots": [str(root)],
+                    "destructiveAllowed": False,
+                    "publicCommunicationAllowed": False,
+                    "maxSpend": 0,
+                },
+            )
+            proposal = ActionProposal(
+                action_id="action_autonomy",
+                kind="shell_command",
+                title="Run an in-scope local proof command",
+                command=f'"{sys.executable}" -c "print(\'autonomy-ready\')"',
+                requires_approval=True,
+                policy_decision="requires_approval",
+                mutability_class="read",
+                risk_level="medium",
+            )
+
+            record = execute_action(proposal, root, autonomy_lease_id=lease["leaseId"])
+
+            self.assertTrue(record.result.ok)
+            self.assertEqual(record.gate.status, "approved")
+            self.assertEqual(record.gate.approved_by, f"autonomy:{lease['leaseId']}")
+            self.assertIn("autonomy-ready", record.result.stdout)
+
     def test_prepare_execution_scope_direct_marks_local_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)

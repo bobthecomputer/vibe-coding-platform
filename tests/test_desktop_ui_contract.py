@@ -12,7 +12,11 @@ FLUXIO_APP = ROOT / "web" / "src" / "fluxio" / "FluxioApp.tsx"
 FLUXIO_BRIDGE = ROOT / "web" / "src" / "fluxio" / "fluxioBridge.ts"
 FLUXIO_REFERENCE_SHELL = ROOT / "web" / "src" / "fluxio" / "FluxioReferenceShell.jsx"
 FLUXIO_SHELL = ROOT / "web" / "src" / "fluxio" / "FluxioShell.jsx"
-FLUXIO_STYLES = ROOT / "web" / "src" / "fluxio" / "styles.css"
+FLUXIO_STYLE_PATHS = (
+    ROOT / "web" / "src" / "fluxio" / "styles.css",
+    ROOT / "web" / "src" / "fluxio" / "stylesReference.css",
+    ROOT / "web" / "src" / "fluxio" / "stylesReferencePolish.css",
+)
 WORKSPACE_MODEL = ROOT / "web" / "src" / "fluxio" / "workspaceModel.js"
 HELPERS_JS = ROOT / "desktop-ui" / "fluxioHelpers.js"
 MISSION_CONTROL_MODEL = ROOT / "desktop-ui" / "missionControlModel.js"
@@ -48,13 +52,17 @@ CLI = ROOT / "src" / "grant_agent" / "cli.py"
 MODELS = ROOT / "src" / "grant_agent" / "models.py"
 
 
+def read_fluxio_styles() -> str:
+    return "\n".join(path.read_text(encoding="utf-8") for path in FLUXIO_STYLE_PATHS)
+
+
 class DesktopUiContractTests(unittest.TestCase):
     def test_agent_route_controls_stay_in_agent_and_surface_hermes_glm(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
         workspace_model = WORKSPACE_MODEL.read_text(encoding="utf-8")
 
-        self.assertIn('data-agent-route-quick-controls="true"', reference_shell)
+        self.assertIn('data-agent-route-quick-collapse="true"', reference_shell)
         self.assertIn('data-agent-route-control="runtime"', reference_shell)
         self.assertIn('data-agent-route-control="provider"', reference_shell)
         self.assertIn('data-agent-route-control="model"', reference_shell)
@@ -80,7 +88,7 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertNotIn('Models, accounts, runtime, and thinking options opened.', shell)
         self.assertIn('const handleMissionQuickstart = useCallback(async (objectiveOverride = "", formOverride = null) => {', shell)
         self.assertIn('const quickstartForm = formOverride && typeof formOverride === "object"', shell)
-        self.assertIn('void handleMissionQuickstart(objective, nextMissionForm);', shell)
+        self.assertIn('void handleMissionQuickstart(launchObjective, nextMissionForm);', shell)
         self.assertIn('New mission is ready. Write the goal in Agent Live, then press send to launch locally.', shell)
         self.assertIn('label: "GLM UI"', shell)
         self.assertIn('model: "opencode-go/glm-5.2"', shell)
@@ -120,7 +128,7 @@ class DesktopUiContractTests(unittest.TestCase):
     def test_agent_turn_receipts_surface_real_proof_artifacts(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn("proofArtifacts = normalizeTurnProofArtifacts", shell)
         self.assertIn("proofArtifacts,", shell)
@@ -186,7 +194,7 @@ class DesktopUiContractTests(unittest.TestCase):
     def test_fluxio_shell_exposes_real_in_app_update_control(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn("initialFluxioPwaStatus", shell)
         self.assertIn('window.addEventListener("fluxio:pwa-status"', shell)
@@ -218,7 +226,7 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn('data-settings-app-update="true"', reference_shell)
         self.assertIn('data-settings-app-update-action="check"', reference_shell)
         self.assertIn('data-settings-tab-button={section.id}', reference_shell)
-        self.assertIn('activeTab === "updates" ? null : renderSettingsRepairPath()', reference_shell)
+        self.assertIn('activeTab === "updates" ? null : renderSettingsAttention()', reference_shell)
         self.assertIn("Service worker", reference_shell)
         self.assertIn(".fluxos-app-update", styles)
         self.assertIn('[data-app-update-summary="rail"]', styles)
@@ -250,7 +258,7 @@ class DesktopUiContractTests(unittest.TestCase):
 
     def test_slim_reference_rail_has_accessible_cues(self) -> None:
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn('aria-label="Open Fluxio Agent"', reference_shell)
         self.assertIn('data-rail-tooltip="Fluxio Agent"', reference_shell)
@@ -264,29 +272,22 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("content: attr(data-rail-tooltip)", styles)
         self.assertIn("letter-spacing: 0", styles)
 
-    def test_authenticated_settings_verifier_captures_updates_surface(self) -> None:
+    def test_authenticated_settings_verifier_covers_optional_runtime_surface(self) -> None:
         package = json.loads(PACKAGE_JSON.read_text(encoding="utf-8"))
         verifier = AUTHENTICATED_SETTINGS_SURFACE.read_text(encoding="utf-8")
 
-        self.assertIn("fluxio.authenticated_settings_surface.v1", verifier)
-        self.assertIn("DEFAULT_URL = \"https://sysnology.tail602108.ts.net:47880/control?mode=builder&surface=settings\"", verifier)
-        self.assertIn('"updates"', verifier)
-        self.assertIn('page.locator(\'[data-settings-tab-button="updates"]\').first', verifier)
-        self.assertIn('[data-settings-tab-panel="updates"]', verifier)
-        self.assertIn('data-app-update-surface="settings"', verifier)
-        self.assertIn("TRANSIENT_UPDATE_STATES", verifier)
-        self.assertIn("settings-nav-line-list", verifier)
-        self.assertIn("mobile-rail-horizontal-usable", verifier)
-        self.assertIn("settings-tabs-paint-clipped", verifier)
-        self.assertIn("settings-tabs-snap-clean", verifier)
-        self.assertIn("settings-tabs-final-snap-clean", verifier)
-        self.assertIn("settings-notification-stack-compact", verifier)
-        self.assertIn("leadingFragments", verifier)
-        self.assertIn("full_page=not is_mobile", verifier)
-        self.assertIn("settings-update-action-finite", verifier)
-        self.assertIn("settings-update-card-first-viewport", verifier)
-        self.assertIn("desktopScreenshotPath", verifier)
-        self.assertIn("phoneScreenshotPath", verifier)
+        self.assertIn("neyvia.authenticated_settings_verification/1", verifier)
+        self.assertIn("surface=settings&settingsTab=runtimes", verifier)
+        self.assertIn('[data-settings-runtimes-panel="true"]', verifier)
+        self.assertIn('aria-label="Optional command-line runtimes"', verifier)
+        self.assertIn("[data-cli-runtime]", verifier)
+        self.assertIn('[data-cli-action="install"]:visible', verifier)
+        self.assertIn('[data-cli-installer-confirmation="true"]', verifier)
+        self.assertIn("SHA-512", verifier)
+        self.assertIn("horizontalOverflow", verifier)
+        self.assertIn('"mutationsPerformed": False', verifier)
+        self.assertIn('"desktop", "width": 1440', verifier)
+        self.assertIn('"phone", "width": 390', verifier)
         self.assertIn("scripts/verify_authenticated_settings_surface.py", package["files"])
         self.assertIn("verify:authenticated-settings", package["scripts"])
 
@@ -308,10 +309,14 @@ class DesktopUiContractTests(unittest.TestCase):
     def test_tauri_frontend_dist_points_at_web_build(self) -> None:
         tauri_conf = json.loads(TAURI_CONF.read_text(encoding="utf-8"))
         self.assertEqual(tauri_conf["build"]["frontendDist"], "../web/dist")
+        self.assertEqual(
+            tauri_conf["bundle"]["resources"]["../config"],
+            "backend/config",
+        )
 
     def test_web_shell_has_mobile_notification_summary_path(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
         workspace_model = (ROOT / "web" / "src" / "fluxio" / "workspaceModel.js").read_text(encoding="utf-8")
         package = json.loads(PACKAGE_JSON.read_text(encoding="utf-8"))
@@ -587,7 +592,7 @@ class DesktopUiContractTests(unittest.TestCase):
 
     def test_agent_review_keeps_runtime_messages_visible_and_defaults_to_high_effort(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
 
         self.assertIn("isAgentReviewTurn", shell)
@@ -621,6 +626,15 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("missionId: scopedMissionChatKey", shell)
         self.assertIn('markAction("composer:send-mission-chat")', shell)
         self.assertIn('"send_agent_chat_command"', shell)
+        self.assertIn("DESKTOP_PYTHON_BACKEND_COMMANDS", shell)
+        self.assertIn('invoke("dispatch_neyvia_backend_command"', shell)
+        self.assertNotIn("if (workspaces.length === 0 && !chatConversationActive)", shell)
+        self.assertIn('String(route.provider || "").toLowerCase() === "openai-codex"', shell)
+        self.assertIn("const scopedTranscriptRows = directTranscriptRows.filter", shell)
+        self.assertIn("runtimeId: result?.runtime || compartment.runtime || runtime", shell)
+        self.assertIn('item.role === "assistant" ? runtimeLabel(itemRuntime || "neyvia")', shell)
+        self.assertIn('"runtime-pending"', reference_shell)
+        self.assertIn('? "Neyvia"', reference_shell)
         self.assertIn("function cleanRuntimeReplyText", shell)
         self.assertIn("function cleanRuntimePayloadReply", shell)
         self.assertIn('"runtime.model_message"', shell)
@@ -912,8 +926,8 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("Ready for proof review.", shell)
         self.assertNotIn("No file changes recorded for this run.", reference_shell)
         self.assertNotIn("No file changes recorded for this run.", shell)
-        self.assertIn('data-agent-turn-receipt-route-row="true"] > span:not(:first-of-type)', FLUXIO_STYLES.read_text(encoding="utf-8"))
-        self.assertIn('.fluxos-turn-receipt-strip.compact .fluxos-turn-receipt-grid[data-agent-turn-receipt-route-row="true"]', FLUXIO_STYLES.read_text(encoding="utf-8"))
+        self.assertIn('data-agent-turn-receipt-route-row="true"] > span:not(:first-of-type)', read_fluxio_styles())
+        self.assertIn('.fluxos-turn-receipt-strip.compact .fluxos-turn-receipt-grid[data-agent-turn-receipt-route-row="true"]', read_fluxio_styles())
         self.assertIn("live-agent-turn-receipt-route-row-scannable", AUTHENTICATED_LIVE_AGENT.read_text(encoding="utf-8"))
         self.assertIn("const hasDuration = Number.isFinite(duration) && duration > 0", reference_shell)
         self.assertIn("const durationSummaryLabel = hasDuration", reference_shell)
@@ -986,7 +1000,7 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("base-composer-plus-details-copy-product-native", AUTHENTICATED_LIVE_AGENT.read_text(encoding="utf-8"))
         self.assertIn("base-composer-plus-tour-copy-product-native", AUTHENTICATED_LIVE_AGENT.read_text(encoding="utf-8"))
         self.assertIn('action: "agent:start-slash-goal"', reference_shell)
-        self.assertIn('action: "agent:launch-model-collection"', reference_shell)
+        self.assertIn('action: "agent:launch-watchdog-repair"', reference_shell)
         self.assertNotIn("What will we build today?", reference_shell)
         self.assertNotIn("Choose a mode to start", reference_shell)
         self.assertIn("Message Fluxio...", reference_shell)
@@ -1141,6 +1155,29 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn(".builder-artifact-entrypoints", styles)
         self.assertIn("@media (max-width: 720px)", styles)
 
+    def test_pending_runtime_copy_promises_continuity_without_claiming_one_runtime_will_finish(self) -> None:
+        shell = FLUXIO_SHELL.read_text(encoding="utf-8")
+
+        self.assertIn(
+            "Neyvia will continue through a compatible runtime if this path cannot finish.",
+            shell,
+        )
+        self.assertIn("Neyvia remains responsible for completing the turn.", shell)
+        self.assertNotIn("for a real model reply.", shell)
+
+    def test_home_composer_starts_plain_chat_without_requiring_a_project(self) -> None:
+        shell = FLUXIO_SHELL.read_text(encoding="utf-8")
+        start = shell.index("const handleAgentIdleSubmit = useCallback")
+        end = shell.index("const agentRuntimeHint", start)
+        submit_handler = shell[start:end]
+
+        self.assertNotIn("setShowWorkspaceDialog", submit_handler)
+        self.assertIn("void handleAgentIdleChat();", submit_handler)
+        self.assertLess(
+            submit_handler.index('surfaceToProductMode(surface) === "chat"'),
+            submit_handler.index("if (mission?.mission_id"),
+        )
+
     def test_package_json_exposes_desktop_verification_script(self) -> None:
         package = json.loads(PACKAGE_JSON.read_text(encoding="utf-8"))
         scripts = package.get("scripts", {})
@@ -1203,7 +1240,7 @@ class DesktopUiContractTests(unittest.TestCase):
     def test_agent_turn_receipts_and_executable_comments_are_visible(self) -> None:
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
         workspace_model = WORKSPACE_MODEL.read_text(encoding="utf-8")
 
         self.assertIn('data-executable-comment-target="true"', reference_shell)
@@ -1683,7 +1720,7 @@ class DesktopUiContractTests(unittest.TestCase):
     def test_connected_app_cards_can_seed_agent_and_skill_handoffs(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
         manifest = (ROOT / "config" / "connected_apps.json").read_text(encoding="utf-8")
         app_standard = (ROOT / "src" / "grant_agent" / "app_capability_standard.py").read_text(encoding="utf-8")
 
@@ -1834,7 +1871,7 @@ class DesktopUiContractTests(unittest.TestCase):
     def test_builder_surfaces_solantir_workspace_bridge_status(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn("bridgeRecommendation: bridgeSummary.recommendation", shell)
         self.assertIn("data-live-builder-bridge-strip", reference_shell)
@@ -1857,7 +1894,7 @@ class DesktopUiContractTests(unittest.TestCase):
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
         model = MISSION_CONTROL_MODEL.read_text(encoding="utf-8")
         skill_library = (ROOT / "src" / "grant_agent" / "skill_library.py").read_text(encoding="utf-8")
         authenticated_verifier = (ROOT / "scripts" / "verify_authenticated_live_control.py").read_text(encoding="utf-8")
@@ -1893,23 +1930,27 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("System gap routing", reference_shell)
         self.assertIn("Red-team escalation trend", reference_shell)
         self.assertIn("nextPressureIndex", reference_shell)
-        self.assertIn("finished-operator-ui", reference_shell)
-        self.assertIn("human-operator-product-ui", reference_shell)
-        self.assertIn("design-taste-frontend", reference_shell)
-        self.assertIn("active UI skill stack", reference_shell)
+        self.assertNotIn("active UI skill stack", reference_shell)
         self.assertIn("effectiveStudioState?.liveReady", reference_shell)
         self.assertIn("feedbackSkillRows", reference_shell)
         self.assertIn("Live mission-slice feedback marked this skill", reference_shell)
         self.assertIn("User skill library editor", reference_shell)
         self.assertIn("Save skill", reference_shell)
         self.assertIn("Send to Agent", reference_shell)
+        self.assertIn("Use in project", reference_shell)
+        self.assertIn('data-skill-project-context="true"', reference_shell)
+        self.assertIn('"skills:use-in-project"', reference_shell)
+        self.assertIn('normalizedAction === "skills:use-in-project"', shell)
         self.assertIn("save_codex_skill_command", reference_shell)
         self.assertIn("skills:modify-with-agent", reference_shell)
         self.assertIn("data-user-skill-library", reference_shell)
-        self.assertIn("your local SKILL.md files", reference_shell)
+        self.assertIn("installed SKILL.md files", reference_shell)
         self.assertNotIn("No writable local SKILL.md files were returned", reference_shell)
         self.assertIn("skillsSummaryRefreshRef", shell)
         self.assertIn("skills_surface_full_summary", shell)
+        self.assertIn("surfaceSummaryRefreshRef", shell)
+        self.assertIn('new Set(["builder", "settings", "images"])', shell)
+        self.assertIn('refreshAll(`${surface}-surface-full-summary`)', shell)
         self.assertIn("referenceSkillRowsFromCatalog(currentSkillLibrary).length > 0", shell)
         self.assertIn('{ root: null, reason: "skills_surface_full_summary" }', shell)
         self.assertNotIn('{ payload: { root: null, reason: "skills_surface_full_summary" } }', shell)
@@ -1922,21 +1963,24 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn('data-skills-focus-contract="user-skill-editor-first"', reference_shell)
         self.assertIn("const showSkillDiagnostics = false", reference_shell)
         self.assertIn("fluxio.skills.clarityMode", reference_shell)
-        self.assertIn('const skillSourceState = liveSkills.length > 0 ? "live-nas-registry" : "active-ui-stack"', reference_shell)
+        self.assertIn('const skillSourceState = liveSkills.length > 0 ? "live-nas-registry" : "live-registry-empty"', reference_shell)
         self.assertIn('data-active-skills-source-strip="true"', reference_shell)
         self.assertIn('data-active-skills-source-state={skillSourceState}', reference_shell)
         self.assertIn('data-active-skill-row="true"', reference_shell)
         self.assertIn('data-live-skill-row={skillSourceState === "live-nas-registry" ? "true" : "false"}', reference_shell)
-        self.assertIn("No live registry rows returned on this summary", reference_shell)
+        self.assertIn("The authenticated summary returned no installed SKILL.md rows", reference_shell)
         self.assertIn("data-skill-feedback-state", reference_shell)
         self.assertIn("live-skills-surface-uses-nas-skill-library", authenticated_verifier)
         self.assertIn("live-skills-surface-uses-nas-skill-library", authenticated_verifier)
-        self.assertIn("active_stack_fallback", authenticated_verifier)
         self.assertIn('page.locator(\'[data-active-skill-row="true"]\')', authenticated_verifier)
         self.assertIn('data-live-skill-source-state', authenticated_verifier)
         self.assertIn("skipped=not is_builder_surface", authenticated_verifier)
         self.assertIn("local SKILL.md", reference_shell)
         self.assertIn("No live repair proposal returned", reference_shell)
+        self.assertIn("fluxos-settings-attention", reference_shell)
+        self.assertNotIn("fluxos-settings-repair-grid", reference_shell)
+        self.assertIn('skillInvocation: {', (ROOT / "web" / "src" / "fluxio" / "imageProviderAdapters.js").read_text(encoding="utf-8"))
+        self.assertIn('skillId: "imagegen"', (ROOT / "web" / "src" / "fluxio" / "imageProviderAdapters.js").read_text(encoding="utf-8"))
         self.assertIn("feedbackSliceCount", shell)
         self.assertIn("feedbackLoop", shell)
         self.assertIn("routeTrustCoverage", model)
@@ -1984,7 +2028,7 @@ class DesktopUiContractTests(unittest.TestCase):
     def test_workbench_message_selection_does_not_reuse_stale_preview_frame(self) -> None:
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn("selectedWorkbenchMessageId", reference_shell)
         self.assertIn("manualWorkbenchMessageSelectionRef", reference_shell)
@@ -2054,7 +2098,7 @@ class DesktopUiContractTests(unittest.TestCase):
     def test_proof_drawer_surfaces_digest_and_honest_preview_state(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
         model = MISSION_CONTROL_MODEL.read_text(encoding="utf-8")
 
         self.assertIn("missionProofDigest", shell)
@@ -2080,11 +2124,75 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("previewSourceLabel", model)
         self.assertIn("Preview proof not captured", model)
 
+    def test_agent_live_composer_arrow_is_the_only_start_flow(self) -> None:
+        shell = FLUXIO_SHELL.read_text(encoding="utf-8")
+        reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
+
+        # The retired Agent Live start modal stays removed. The canonical
+        # mission launcher is allowed to collect structured mission inputs,
+        # while ordinary chat entry points still route to the composer.
+        self.assertNotIn('title="Agent Live start"', shell)
+        self.assertIn("setShowMissionDialog", shell)
+        self.assertIn("showMissionDialog", shell)
+        self.assertIn('data-mission-command-launcher="true"', shell)
+        self.assertIn("openAgentComposerEntry", shell)
+
+        # No second launch panel or launch-details dock may compete with the composer.
+        self.assertNotIn('data-agent-live-start="true"', shell)
+        self.assertNotIn('data-mission-launch-advanced="true"', shell)
+        self.assertNotIn('data-mission-launch-objective="quickstart"', shell)
+        self.assertNotIn("Agent Live starts here", shell)
+
+        # The composer arrow is the single mission start flow.
+        self.assertIn('data-agent-composer-submit="true"', reference_shell)
+        self.assertIn("void handleMissionQuickstart(text);", shell)
+        self.assertIn("quickstart_control_room_mission_command", shell)
+        self.assertIn("const selectedAgentRouteRef = useRef(null);", shell)
+        self.assertIn("const [agentRouteDraftByRole, setAgentRouteDraftByRole] = useState({});", shell)
+        self.assertIn("const draft = agentRouteDraftByRole[agentRouteRole] || {};", shell)
+        self.assertIn("requested.provider || draft.provider || effective.provider || explicit.provider", shell)
+        self.assertIn("mission?.effective_route_contract?.roles", shell)
+        self.assertIn("mission?.route_configs", shell)
+        self.assertIn("missionDetailSnapshot?.routeConfigs", shell)
+        self.assertIn('(!model || normalizedModel.includes("gpt-5.3-codex"))', shell)
+        self.assertIn('const resolvedEffort = ["default", ""].includes(effort) ? "high" : effort;', shell)
+        self.assertIn("const quickstartSelectedRoute = selectedAgentRouteRef.current ||", shell)
+        self.assertIn("selectedAgentRouteRef.current = selectedAgentRoute;", shell)
+        self.assertIn('const selectedMissionRouteOverrides = ["planner", "backend", "frontend", "executor", "verifier"].map', shell)
+        self.assertIn("mergeRouteOverridesByRole(", shell)
+        self.assertIn("function missionAcceptsRuntimeFollowUp(mission)", shell)
+        self.assertIn("mission?.mission_id && !missionAcceptsRuntimeFollowUp(mission)", shell)
+        self.assertIn('["launching", "running"]', shell)
+        self.assertIn('remainingSeconds <= 0', shell)
+        self.assertIn('data-agent-model-picker-trigger="true"', reference_shell)
+        self.assertIn('data-agent-reasoning-picker-trigger="true"', reference_shell)
+        self.assertIn('data-agent-model-option={value}', reference_shell)
+        self.assertIn('data-agent-reasoning-option={value}', reference_shell)
+        self.assertIn('Maximum reasoning with automatic delegation', reference_shell)
+        self.assertIn('.fluxos-route-picker-popover', styles)
+        self.assertIn('.fluxos-route-picker-popover.model', styles)
+        self.assertIn('result?.ok === false || ["failed", "error", "timeout"].includes(resultStatus)', shell)
+        self.assertIn('throw new Error(', shell)
+        self.assertIn('pushToast(`Mission chat failed: ${error}`, "error")', shell)
+
+        # Live transcript contract: grayed history, compact-to-final-message, suggestions strip.
+        self.assertIn('data-agent-thread-compact-toggle="true"', reference_shell)
+        self.assertIn("Collapse to final message", reference_shell)
+        self.assertIn('${messageKey === finalThreadEntryKey ? "final-message" : "history-step"}', reference_shell)
+        self.assertIn('data-agent-suggestion-strip="true"', reference_shell)
+        self.assertIn('data-agent-suggestion-chip="true"', reference_shell)
+        self.assertIn("Fluxio is spinning up suggestions", reference_shell)
+        self.assertIn(".fluxos-message.history-step", styles)
+        self.assertIn(".fluxos-thread-compact-toggle", styles)
+        self.assertIn(".fluxos-thread-suggestions", styles)
+        self.assertIn(".fluxos-suggestion-spinner", styles)
+
     def test_mission_launcher_has_copyable_url_and_command_shortcuts(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
         package = json.loads(PACKAGE_JSON.read_text(encoding="utf-8"))
-        model_collection_verifier = (ROOT / "scripts" / "verify_model_collection_harness_launch.py").read_text(encoding="utf-8")
+        mission_pack_verifier = (ROOT / "scripts" / "verify_mission_pack_launch.py").read_text(encoding="utf-8")
 
         self.assertIn("missionLaunchShortcuts", shell)
         self.assertIn("launchPrefillAppliedRef", shell)
@@ -2095,26 +2203,11 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("missionLaunchRecommendation", shell)
         self.assertIn("MISSION_STARTER_TEMPLATES", shell)
         self.assertIn("handleMissionTemplateApply", shell)
-        self.assertIn("handleMissionTemplateLaunch", shell)
         self.assertIn('data-mission-starter-templates="true"', shell)
         self.assertIn("F1 telemetry analytics", shell)
         self.assertIn("Model collection harness", shell)
         self.assertIn("Use the Hermes harness to collect model outputs", shell)
-        self.assertIn("haps-auv-simulator-upgrade", shell)
-        self.assertIn("Mission 3: HAPS/AUV simulator upgrade", shell)
-        self.assertIn('data-haps-auv-simulator="true"', shell)
-        self.assertIn('aria-label="HAPS altitude kilometers"', shell)
-        self.assertIn('aria-label="AUV depth meters"', shell)
-        self.assertIn("handleHapsAuvSimulatorKeyDown", shell)
-        self.assertIn('onKeyDown={event => handleHapsAuvSimulatorKeyDown("auvDepthM", event)}', shell)
-        self.assertIn('data-haps-auv-simulator-readout="true"', shell)
-        self.assertIn('data-haps-auv-simulator-reset="true"', shell)
-        self.assertIn("mission-template-launch", shell)
-        self.assertIn(".mission-template-simulator", styles)
-        self.assertIn(".haps-auv-simulator-controls", styles)
-        self.assertIn(".haps-auv-simulator-readout", styles)
-        self.assertIn('.modal-panel:has([data-agent-live-start="true"]) .modal-body', styles)
-        self.assertIn("position: static !important;", styles)
+        self.assertNotIn('.modal-panel:has([data-agent-live-start="true"])', styles)
         self.assertIn("scripts/verify_model_collection_harness_launch.py", package["files"])
         self.assertEqual(
             package["scripts"]["verify:model-collection-launch"],
@@ -2132,15 +2225,13 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("Copy trust command", shell)
         self.assertIn('data-beginner-guided-launch="true"', shell)
         self.assertIn("Write one objective", shell)
-        self.assertIn("Agent Live start", shell)
-        self.assertIn('data-agent-live-start="true"', shell)
-        self.assertIn("Agent Live starts here: Hermes launches the thread", shell)
+        self.assertNotIn("Agent Live start", shell)
+
+        self.assertNotIn('data-agent-live-start="true"', shell)
         self.assertIn("isStaleVerifierBlockedMission", shell)
-        self.assertIn('data-launch-mission-lane-status="true"', shell)
-        self.assertIn("Close stale verifier", shell)
-        self.assertIn("Clear for new Hermes launches", shell)
+        self.assertNotIn('data-launch-mission-lane-status="true"', shell)
         self.assertIn("Old verifier run exhausted its runtime budget", shell)
-        self.assertIn('data-live-launch-readiness="true"', shell)
+        self.assertNotIn('data-live-launch-readiness="true"', shell)
         self.assertIn("Provider auth", shell)
         self.assertIn("Browser notifications", shell)
         self.assertIn("routeDecisionRows", shell)
@@ -2217,20 +2308,12 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn(".mission-launch-recommendation", styles)
         self.assertIn(".mission-launch-route-trust", styles)
         self.assertIn(".mission-launch-route-trust-actions", styles)
-        self.assertIn('.modal-panel:has([data-agent-live-start="true"]) .modal-actions', styles)
-        self.assertIn("position: sticky !important", styles)
-        self.assertIn("overflow-y: auto !important", styles)
+        self.assertNotIn('.modal-panel:has([data-agent-live-start="true"])', styles)
         self.assertIn(".mission-route-selector-row", styles)
         self.assertIn("grid-template-columns: minmax(96px, 0.75fr)", styles)
         self.assertIn(".mission-launch-readiness", styles)
         self.assertIn(".mission-launch-readiness-action", styles)
-        self.assertIn(".mission-quickstart-actions .action-btn.primary", styles)
-        quickstart_css = styles[
-            styles.index(".mission-quickstart-actions {"):
-            styles.index(".mission-quickstart-actions span {")
-        ]
-        self.assertNotIn("214, 168, 79", quickstart_css)
-        self.assertNotIn("#d6a84f", quickstart_css)
+        self.assertNotIn(".mission-quickstart-actions", styles)
         self.assertIn(".mission-launch-blocked-note", styles)
         self.assertIn(".mission-launch-blocked-note button", styles)
         self.assertIn(".fluxos-provider-admission-truth", styles)
@@ -2239,10 +2322,33 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("display: none;", styles)
         self.assertIn(".mission-advanced-controls", styles)
 
+    def test_fluxio_does_not_embed_the_separate_auv_haps_project(self) -> None:
+        shell = FLUXIO_SHELL.read_text(encoding="utf-8")
+        reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
+        workspace_model = (ROOT / "web" / "src" / "fluxio" / "workspaceModel.js").read_text(encoding="utf-8")
+
+        self.assertNotIn("haps-auv-simulator-upgrade", shell)
+        self.assertNotIn("HapsAuvSimulator", reference_shell)
+        self.assertNotIn('props.surface === "simulator"', reference_shell)
+        self.assertNotIn('{ id: "simulator", label: "Simulator"', reference_shell)
+        self.assertNotIn('{ id: "simulator", label: "Simulator"', workspace_model)
+        self.assertFalse((ROOT / "web" / "src" / "fluxio" / "HapsAuvSimulator.jsx").exists())
+        self.assertFalse((ROOT / "src-tauri" / "tauri.neyvia.conf.json").exists())
+
+    def test_composer_arrow_uses_5_6_without_an_implicit_runtime_budget(self) -> None:
+        shell = FLUXIO_SHELL.read_text(encoding="utf-8")
+
+        self.assertIn('budgetHours: ""', shell)
+        self.assertIn('model: "gpt-5.6-sol"', shell)
+        self.assertIn('Number(quickstartForm.budgetHours) > 0', shell)
+        self.assertIn('{ budgetHours: Number(quickstartForm.budgetHours) }', shell)
+        self.assertNotIn('budgetHours: Number(quickstartForm.budgetHours || 4)', shell)
+        self.assertNotIn('model: quickstartForm.model || "gpt-5.5"', shell)
+
     def test_agent_live_plus_menu_exposes_real_codex_like_context_actions(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         for label in [
             "Add folder",
@@ -2273,7 +2379,7 @@ class DesktopUiContractTests(unittest.TestCase):
     def test_agent_surface_has_primary_mission_command_center(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn('data-agent-mission-command-center="true"', shell)
         self.assertIn("Mission command center", shell)
@@ -2297,6 +2403,7 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("deriveAgentGoalProgress", shell)
         self.assertIn("Runtime stopped at the hard proof gate; repair output and artifacts before continuing.", shell)
         self.assertIn("const hardBlocked = failed || failedCheckCount > 0 || Boolean(selectedMissionProofOverride);", shell)
+
         self.assertIn('data-agent-proof-repair-action={selectedMissionProofOverride ? "true" : "false"}', shell)
         self.assertIn('{selectedMissionProofOverride ? "Repair proof" : "Continue run"}', shell)
         self.assertIn('data-agent-goal-progress="true"', shell)
@@ -2371,7 +2478,7 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn(".fluxos-goal-progress-step", styles)
         self.assertIn(".fluxos-goal-progress-skill-layer", styles)
         self.assertIn(".agent-goal-progress-skill-layer", styles)
-        self.assertIn(".modal-panel:has(.mission-quickstart-panel)", styles)
+        self.assertNotIn(".modal-panel:has(.mission-quickstart-panel)", styles)
         self.assertIn('[data-goal-step-status="running"]', styles)
         self.assertIn(".agent-goal-progress-cues", styles)
         self.assertIn(".fluxos-goal-progress-cues", styles)
@@ -2379,9 +2486,54 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn(".agent-run-next-step", styles)
         self.assertIn(".fluxos-runtime-capability-strip", styles)
 
+    def test_agent_command_center_surfaces_current_phase_from_mission_run(self) -> None:
+        shell = FLUXIO_SHELL.read_text(encoding="utf-8")
+
+        self.assertIn("const agentCurrentPhase =", shell)
+        self.assertIn("mission?.missionRun?.flightRecorder?.currentPhase", shell)
+        self.assertIn("mission?.missionRun?.currentPhase", shell)
+        self.assertIn('data-agent-current-phase="true"', shell)
+        self.assertIn("data-agent-current-phase-source=", shell)
+        self.assertIn("Current phase", shell)
+
+    def test_agent_command_center_has_focused_task_navigator(self) -> None:
+        shell = FLUXIO_SHELL.read_text(encoding="utf-8")
+
+        self.assertIn("const agentFocusedTaskRows =", shell)
+        self.assertIn('data-agent-focused-task-navigator="true"', shell)
+        self.assertIn("data-agent-focused-task={task.id}", shell)
+        self.assertIn("agent:focused-task-navigator", shell)
+        self.assertIn("No focused task returned by the selected mission detail.", shell)
+
+    def test_agent_command_center_has_proof_timeline_from_receipts(self) -> None:
+        shell = FLUXIO_SHELL.read_text(encoding="utf-8")
+
+        self.assertIn("const agentProofTimelineRows =", shell)
+        self.assertIn("agentMissionRun?.receipts || agentMissionRun?.receiptRefs", shell)
+        self.assertIn('data-agent-proof-timeline="true"', shell)
+        self.assertIn("data-agent-proof-timeline-item={item.id}", shell)
+        self.assertIn("No mission-run receipts are attached yet.", shell)
+
+    def test_agent_command_center_has_capacity_and_proof_gap_rail(self) -> None:
+        shell = FLUXIO_SHELL.read_text(encoding="utf-8")
+
+        self.assertIn("const agentCapacityRows =", shell)
+        self.assertIn('data-agent-supervision-rail="true"', shell)
+        self.assertIn("data-agent-capacity-row={item.id}", shell)
+        self.assertIn("Proof gaps", shell)
+        self.assertIn("No proof gaps reported by the selected mission detail.", shell)
+
+    def test_agent_command_center_has_morning_digest_view(self) -> None:
+        shell = FLUXIO_SHELL.read_text(encoding="utf-8")
+
+        self.assertIn("const agentMorningDigestRows =", shell)
+        self.assertIn('data-agent-morning-digest="true"', shell)
+        self.assertIn("data-agent-morning-digest-row={item.id}", shell)
+        self.assertIn("visibleOvernightDigest", shell)
+
     def test_settings_is_global_rail_navigation_item(self) -> None:
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn('{ id: "settings", label: "Settings", Icon: Settings }', reference_shell)
         self.assertIn("Ready Tonight", reference_shell)
@@ -2396,7 +2548,7 @@ class DesktopUiContractTests(unittest.TestCase):
 
     def test_settings_models_accounts_card_opens_real_provider_panel(self) -> None:
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn('data-settings-active-tab={activeTab}', reference_shell)
         self.assertIn('data-settings-tab-button={section.id}', reference_shell)
@@ -2424,17 +2576,15 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn('data-settings-route-models="true"', reference_shell)
         self.assertIn("settingsRepairSteps", reference_shell)
         self.assertIn('data-settings-readiness-repair="true"', reference_shell)
-        self.assertIn('data-settings-repair-step={step.id}', reference_shell)
-        self.assertIn('data-settings-repair-action={step.id}', reference_shell)
-        self.assertIn("Readiness repair path", reference_shell)
+        self.assertIn('data-settings-repair-action={primarySettingsRepairStep.id}', reference_shell)
+        self.assertIn("Needs attention", reference_shell)
         self.assertIn("OpenCodeGo provider docs", reference_shell)
         self.assertIn("Save key", reference_shell)
         self.assertIn("Clear key", reference_shell)
         self.assertIn(".fluxos-settings-nav", styles)
         self.assertIn(".fluxos-settings-detail-panel", styles)
         self.assertIn(".fluxos-settings-section-body", styles)
-        self.assertIn(".fluxos-settings-repair-path", styles)
-        self.assertIn(".fluxos-settings-repair-grid", styles)
+        self.assertIn(".fluxos-settings-attention", styles)
         self.assertIn(".fluxos-settings-provider-grid", styles)
         self.assertIn(".fluxos-settings-provider-card", styles)
         self.assertIn('.notification-stack[data-notification-surface="settings"]', styles)
@@ -2480,7 +2630,7 @@ class DesktopUiContractTests(unittest.TestCase):
         )
 
     def test_selector_controls_use_polished_drawer_style(self) -> None:
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn(".agent-control-grid", styles)
         self.assertIn('content: "Route selector"', styles)
@@ -2503,6 +2653,9 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("complete_minimax_openclaw_auth_command", shell)
         self.assertIn("get_minimax_openclaw_auth_status_command", shell)
         self.assertIn("MiniMax broker OAuth", shell)
+        self.assertIn("Connect OpenRouter", shell)
+        self.assertIn("start_openrouter_oauth_command", shell)
+        self.assertIn("get_openrouter_oauth_status_command", shell)
         self.assertIn("Accounts used by OpenClaw", shell)
         self.assertIn("Connect model accounts", shell)
         self.assertIn("Connect model account", shell)
@@ -2533,9 +2686,49 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("quickAuth.disabled", reference_shell)
         self.assertIn("disabled={Boolean(provider.quickAuth.disabled)}", reference_shell)
 
+    def test_provider_readiness_uses_live_oauth_truth_and_keeps_extra_accounts_optional(self) -> None:
+        shell = FLUXIO_SHELL.read_text(encoding="utf-8")
+        reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
+        dividers = (ROOT / "web" / "src" / "fluxio" / "neyviaDividers.css").read_text(encoding="utf-8")
+
+        self.assertIn('"get_openai_codex_oauth_status_command"', shell)
+        self.assertIn('openAICodexOAuthStatus.authenticated ? { "openai-codex": true }', shell)
+        self.assertIn("Codex CLI · ChatGPT", shell)
+        self.assertIn("Codex OAuth · OpenClaw profile", shell)
+        self.assertIn("ready: readyProviderCount > 0", reference_shell)
+        self.assertIn("Additional providers stay optional.", reference_shell)
+        self.assertIn("border-left: 0 !important", dividers)
+        self.assertIn("border-right: 0 !important", dividers)
+
+    def test_product_mode_uses_the_bounded_tauri_backend_bridge(self) -> None:
+        product_mode = (
+            ROOT / "web" / "src" / "fluxio" / "NeyviaProductModePanels.jsx"
+        ).read_text(encoding="utf-8")
+        reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
+        shell = FLUXIO_SHELL.read_text(encoding="utf-8")
+        rust_shell = (ROOT / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
+        bridge = (ROOT / "src" / "grant_agent" / "desktop_bridge.py").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn('import { invoke, isTauri } from "@tauri-apps/api/core"', product_mode)
+        self.assertIn('location?.hostname === "tauri.localhost"', product_mode)
+        self.assertIn('invoke("dispatch_neyvia_backend_command"', product_mode)
+        self.assertIn('viewMode: "active"', product_mode)
+        self.assertIn('viewMode: "history"', product_mode)
+        self.assertIn('selectedNeyviaConversation?.viewMode !== "active"', reference_shell)
+        self.assertIn('invoke("dispatch_neyvia_backend_command"', reference_shell)
+        self.assertIn('onRequestAction?.("flow:new-conversation"', product_mode)
+        self.assertIn("sessionId: String(payload?.conversationId", shell)
+        self.assertIn("if (chatConversationActive)", shell)
+        self.assertIn("async fn dispatch_neyvia_backend_command(", rust_shell)
+        self.assertIn("dispatch_neyvia_backend_command", rust_shell)
+        self.assertIn('"send_agent_chat_command"', bridge)
+        self.assertIn("ALLOWED_DESKTOP_COMMANDS", bridge)
+
     def test_control_room_surfaces_live_agent_artifacts_compartments_and_deploy_readiness(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn("runtimeCompartments", shell)
         self.assertIn("hermesMissionEvidence", shell)
@@ -2599,10 +2792,38 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("Work engines and accounts", shell)
         self.assertIn("primaryRuntimeServices", shell)
 
+    def test_builder_live_summary_contract_fails_closed(self) -> None:
+        shell = FLUXIO_SHELL.read_text(encoding="utf-8")
+        reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
+
+        self.assertIn("function inspectLiveSummaryContract", shell)
+        self.assertIn('state: "mismatch"', shell)
+        self.assertIn('state: refreshing ? "loading" : "unavailable"', shell)
+        self.assertIn('summaryReady: liveSummaryContract.usable', shell)
+        self.assertIn('missionCount: liveSummaryContract.usable ? liveSummaryContract.reportedMissionCount : null', shell)
+        self.assertNotIn('? current.summary || null', shell)
+        self.assertIn('normalizedAction === "builder:refresh"', shell)
+        self.assertIn('void refreshAll("builder-recovery")', shell)
+        self.assertNotIn('await refreshAll("builder-surface-full-summary")', shell)
+        self.assertIn('data-live-summary-contract={liveDataState}', reference_shell)
+        self.assertIn('data-live-data-state={liveDataState}', reference_shell)
+        self.assertIn('title: "Mission counts are not trustworthy"', reference_shell)
+        self.assertIn('primaryLabel: "Refresh live data"', reference_shell)
+        self.assertIn('secondaryLabel: "Launch locked"', reference_shell)
+        self.assertIn('liveDataUntrusted ? "—"', reference_shell)
+        self.assertIn('liveSummaryContract.detail', reference_shell)
+        self.assertIn('data-live-summary-contract={liveDataState}', reference_shell)
+        self.assertIn('data-builder-timeline-action="launch" disabled={liveDataUntrusted}', reference_shell)
+        self.assertIn('.fluxos-builder-next-safe-action.state-unavailable', styles)
+        self.assertIn('.fluxos-builder[data-builder-clarity-mode="focus"] .neyvia-orchestration-board', styles)
+        self.assertIn('[data-live-data-state="mismatch"]', styles)
+        self.assertIn('[data-live-summary-contract="loading"]', styles)
+
     def test_builder_surfaces_project_health_and_subagent_lanes(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
         model = (ROOT / "desktop-ui" / "missionControlModel.js").read_text(encoding="utf-8")
         backend_models = MODELS.read_text(encoding="utf-8")
         mission_control = MISSION_CONTROL.read_text(encoding="utf-8")
@@ -2833,8 +3054,7 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn('.fluxos-builder-timeline-actions button[data-builder-timeline-action="verify"]', styles)
         self.assertIn('.fluxos-builder-timeline-actions button[data-builder-timeline-action="summarize"]', styles)
         self.assertIn('data-agent-composer-draft="true"', reference_shell)
-        self.assertIn('data-mission-launch-objective="quickstart"', shell)
-        self.assertIn('data-mission-launch-success-checks="true"', shell)
+        self.assertNotIn('data-mission-launch-objective="quickstart"', shell)
         self.assertIn('normalizedAction === "run:modify"', shell)
         self.assertIn('normalizedAction === "run:summarize"', shell)
         self.assertIn('data-agent-composer-draft="true"', shell)
@@ -3106,7 +3326,7 @@ class DesktopUiContractTests(unittest.TestCase):
 
     def test_reference_builder_timeline_is_virtualized(self) -> None:
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn("function useVirtualWindow", reference_shell)
         self.assertIn("FluxioBuilderSurface", reference_shell)
@@ -3120,7 +3340,7 @@ class DesktopUiContractTests(unittest.TestCase):
     def test_live_reference_builder_uses_real_nas_data_not_fixture_rows(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn("summaryMissions", shell)
         self.assertIn('previewMode === "live"\n      ? summaryMissions', shell)
@@ -3282,7 +3502,7 @@ class DesktopUiContractTests(unittest.TestCase):
         verifier = AUTHENTICATED_LIVE_AGENT.read_text(encoding="utf-8")
         package = json.loads(PACKAGE_JSON.read_text(encoding="utf-8"))
         audit = (ROOT / "src" / "grant_agent" / "system_audit.py").read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn("fluxio.authenticated_live_agent.v1", verifier)
         self.assertIn("/api/auth/login", verifier)
@@ -3381,7 +3601,7 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn("evidence attached", reference_shell)
         self.assertIn("evidence attached", shell := FLUXIO_SHELL.read_text(encoding="utf-8"))
         self.assertIn("Resume request sent to the mission lane.", shell)
-        self.assertIn('data-agent-notifications-open="true"', styles := FLUXIO_STYLES.read_text(encoding="utf-8"))
+        self.assertIn('data-agent-notifications-open="true"', styles := read_fluxio_styles())
         self.assertIn(".fluxos-agent-notification-rail .fluxos-thread-head span", styles)
         self.assertIn(".fluxos-agent-notification-actions {\n  display: flex;", styles)
         self.assertIn(".fluxos-agent-notification-actions button {\n  flex: 0 0 auto;", styles)
@@ -3477,7 +3697,7 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn('data-live-agent-first-view-path="true"', reference_shell)
         self.assertIn('data-live-agent-first-view-path-row={row.id}', reference_shell)
         self.assertIn('data-live-agent-first-view-next-action={row.id === "next" ? "true" : undefined}', reference_shell)
-        self.assertIn(".fluxos-agent-first-view-path span", styles := FLUXIO_STYLES.read_text(encoding="utf-8"))
+        self.assertIn(".fluxos-agent-first-view-path span", styles := read_fluxio_styles())
         self.assertIn("text-transform: none;", styles)
         self.assertIn("liveAgentFirstViewPathRows", reference_shell)
         self.assertIn("liveFirstViewNextAction", reference_shell)
@@ -3509,8 +3729,20 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn('data-agent-clarity-mode={normalizedAgentClarityMode}', reference_shell)
         self.assertIn('data-agent-clarity-switch="true"', reference_shell)
         self.assertIn('data-agent-focus-contract="agent-live-dialogue-first"', reference_shell)
+        self.assertIn('useState("focus")', reference_shell)
         self.assertIn("fluxio.agent.clarityMode", reference_shell)
         self.assertIn('window.localStorage?.setItem("fluxio.agent.clarityMode", nextMode)', reference_shell)
+        self.assertIn('data-agent-run-summary="true"', reference_shell)
+        self.assertIn('data-agent-run-details="true"', reference_shell)
+        self.assertIn("Current agent · ${currentAgentRole}", reference_shell)
+        self.assertIn("isReferenceInternalRuntimeMission", reference_shell)
+        self.assertIn(".filter(row => !isReferenceInternalRuntimeMission(row))", reference_shell)
+        self.assertIn("agentPreviewWindowOpen && (showMissionAgentChrome || showAgentStartPreviewAction)", reference_shell)
+        self.assertIn("showMissionAgentChrome && !agentFocusMode && connectedAppItems.length", reference_shell)
+        self.assertLess(
+            reference_shell.index("<FluxioComposer", reference_shell.index('data-live-agent-thread-router="true"')),
+            reference_shell.index('data-agent-advanced-drawer-kind="plan"'),
+        )
         self.assertIn("Mission evidence", reference_shell)
         self.assertIn("Live source unavailable; no cached proof is rendered.", reference_shell)
         self.assertIn("The selected mission detail did not return a next-action field; Fluxio leaves this as an explicit live-data gap.", reference_shell)
@@ -3730,7 +3962,7 @@ class DesktopUiContractTests(unittest.TestCase):
     def test_builder_surfaces_t3_gap_radar_from_live_snapshot(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
         mission_control = MISSION_CONTROL.read_text(encoding="utf-8")
 
         self.assertIn("fluxio.system_audit_digest.v1", mission_control)
@@ -4033,7 +4265,7 @@ class DesktopUiContractTests(unittest.TestCase):
 
     def test_long_history_chat_and_proof_lists_are_bounded(self) -> None:
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
         audit = (ROOT / "src" / "grant_agent" / "system_audit.py").read_text(encoding="utf-8")
 
         self.assertIn("visibleAgentMessages(compactMessages, 36, 8", reference_shell)
@@ -4332,7 +4564,7 @@ class DesktopUiContractTests(unittest.TestCase):
     def test_agent_live_exposes_real_runtime_proof_buttons_and_auto_refresh(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
         bridge = FLUXIO_BRIDGE.read_text(encoding="utf-8")
         web_backend = WEB_BACKEND.read_text(encoding="utf-8")
         real_agent_proof = REAL_AGENT_PROOF.read_text(encoding="utf-8")
@@ -4655,7 +4887,7 @@ class DesktopUiContractTests(unittest.TestCase):
         self.assertIn('data-agent-start-action-chips="true"', reference_shell)
         self.assertIn('data-agent-start-action={chip.id}', reference_shell)
         self.assertIn('id: "slash-goal"', reference_shell)
-        self.assertIn('id: "model-collection"', reference_shell)
+        self.assertIn('id: "watchdog-repair"', reference_shell)
         self.assertIn('id: "browser"', reference_shell)
         self.assertNotIn("agentStartReadinessChecks", reference_shell)
         self.assertNotIn('data-agent-start-readiness="true"', reference_shell)
@@ -4893,7 +5125,7 @@ class DesktopUiContractTests(unittest.TestCase):
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
         mission_control = MISSION_CONTROL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         # Backend extracts real executor output as sourced conversation turns.
         self.assertIn("def mission_runtime_dialogue_turns", mission_control)
@@ -4934,7 +5166,7 @@ class DesktopUiContractTests(unittest.TestCase):
     def test_feature_tour_is_first_run_replayable_and_invisible_to_verifiers(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
         reference_shell = FLUXIO_REFERENCE_SHELL.read_text(encoding="utf-8")
-        styles = FLUXIO_STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         # Tour overlay exists with explicit steps covering modes, storage, and Preview.
         self.assertIn('data-fluxio-tutorial="true"', shell)
@@ -4957,6 +5189,20 @@ class DesktopUiContractTests(unittest.TestCase):
         # Styling exists and respects reduced motion.
         self.assertIn(".fluxio-tutorial-overlay", styles)
         self.assertIn("prefers-reduced-motion", styles)
+
+    def test_builder_exposes_compact_real_mission_orchestration(self) -> None:
+        shell = FLUXIO_SHELL.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
+        backend = WEB_BACKEND.read_text(encoding="utf-8")
+
+        self.assertIn('data-mission-orchestration="true"', shell)
+        self.assertIn('aria-label="Parallel agents"', shell)
+        self.assertIn('aria-label="Mission observations"', shell)
+        self.assertIn('aria-label="Cross mission awareness"', shell)
+        self.assertIn("missionHasVisibleHistory", shell)
+        self.assertIn("isolated worktree", shell)
+        self.assertIn(".builder-orchestration-strip", styles)
+        self.assertIn("configure_control_room_mission_orchestration_command", backend)
 
 
 if __name__ == "__main__":

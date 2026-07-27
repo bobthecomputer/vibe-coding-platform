@@ -14,11 +14,13 @@ from collections import deque
 from pathlib import Path
 
 try:
-    from .subprocess_utils import background_creationflags
+    from .cluster import ClusterRegistry
+    from .subprocess_utils import background_creationflags, hidden_windows_subprocess_kwargs
     from .runtimes.base import runtime_subprocess_env
 except ImportError:  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from grant_agent.subprocess_utils import background_creationflags
+    from grant_agent.cluster import ClusterRegistry
+    from grant_agent.subprocess_utils import background_creationflags, hidden_windows_subprocess_kwargs
     from grant_agent.runtimes.base import runtime_subprocess_env
 
 STRUCTURED_EVENT_PREFIX = "FLUXIO_EVENT:"
@@ -45,6 +47,7 @@ SNAPSHOT_EXCLUDED_DIRS = {
 }
 SNAPSHOT_MAX_FILES = max(int(os.environ.get("FLUXIO_DELEGATED_SNAPSHOT_MAX_FILES", "8000")), 100)
 CHANGED_FILE_LIMIT = max(int(os.environ.get("FLUXIO_DELEGATED_CHANGED_FILE_LIMIT", "240")), 20)
+_STATE_LOCK = threading.RLock()
 
 
 def _load_state(path: Path) -> dict:
@@ -54,13 +57,25 @@ def _load_state(path: Path) -> dict:
 
 
 def _write_state(path: Path, updates: dict) -> dict:
-    payload = _load_state(path)
-    payload.update(updates)
-    _atomic_write_json(path, payload)
-    return payload
+    with _STATE_LOCK:
+        payload = _load_state(path)
+        payload.update(updates)
+        _atomic_write_json(path, payload)
+        return payload
 
 
 def _append_event(session_path: Path, *, kind: str, message: str, status: str = "", data: dict | None = None) -> dict:
+    with _STATE_LOCK:
+        return _append_event_locked(
+            session_path,
+            kind=kind,
+            message=message,
+            status=status,
+            data=data,
+        )
+
+
+def _append_event_locked(session_path: Path, *, kind: str, message: str, status: str = "", data: dict | None = None) -> dict:
     payload = _load_state(session_path)
     events_path = Path(payload.get("events_path", session_path.with_suffix(".events.jsonl"))).resolve()
     events_path.parent.mkdir(parents=True, exist_ok=True)
@@ -168,8 +183,81 @@ def _runtime_env(session_path: Path, cwd: Path) -> dict[str, str]:
     env["FLUXIO_LOG_FILE"] = str(Path(payload.get("log_path", session_path.with_suffix(".log"))).resolve())
     env["FLUXIO_APPROVAL_FILE"] = str(Path(payload.get("decision_path", session_path.with_suffix(".approval.json"))).resolve())
     env["FLUXIO_EXECUTION_ROOT"] = str(cwd.resolve())
+    env["FLUXIO_CLUSTER_JOB_ID"] = str(
+        payload.get("cluster_job_id") or env.get("FLUXIO_CLUSTER_JOB_ID", "")
+    )
+    env["FLUXIO_CLUSTER_LEASE_ID"] = str(
+        payload.get("host_lease_id") or env.get("FLUXIO_CLUSTER_LEASE_ID", "")
+    )
+    env["FLUXIO_CLUSTER_HOST_ID"] = str(
+        payload.get("assigned_host") or env.get("FLUXIO_CLUSTER_HOST_ID", "")
+    )
     env["PYTHONUNBUFFERED"] = "1"
     return env
+
+
+def _cluster_registry_for_session(payload: dict) -> ClusterRegistry | None:
+    job_id = str(payload.get("cluster_job_id") or os.environ.get("FLUXIO_CLUSTER_JOB_ID") or "")
+    lease_id = str(payload.get("host_lease_id") or os.environ.get("FLUXIO_CLUSTER_LEASE_ID") or "")
+    if not job_id or not lease_id:
+        return None
+    root = str(os.environ.get("FLUXIO_CLUSTER_ROOT") or "").strip()
+    if not root:
+        session_path = str(payload.get("session_path") or "").strip()
+        root = str(Path(session_path).resolve().parents[2]) if session_path else "."
+    try:
+        return ClusterRegistry(Path(root))
+    except Exception:
+        return None
+
+
+def _heartbeat_cluster_lease(session_path: Path, *, process_id: int = 0) -> None:
+    try:
+        payload = _load_state(session_path)
+        registry = _cluster_registry_for_session(payload)
+        if registry is None:
+            return
+        lease_id = str(payload.get("host_lease_id") or os.environ.get("FLUXIO_CLUSTER_LEASE_ID") or "")
+        host_id = str(payload.get("assigned_host") or os.environ.get("FLUXIO_CLUSTER_HOST_ID") or "")
+        if lease_id and host_id:
+            registry.heartbeat_lease(
+                lease_id=lease_id,
+                host_id=host_id,
+                process_id=process_id,
+            )
+    except Exception:
+        return
+
+
+def _complete_cluster_job(
+    session_path: Path,
+    *,
+    status: str,
+    detail: str,
+    return_code: int,
+    changed_files: list[str],
+) -> None:
+    try:
+        payload = _load_state(session_path)
+        registry = _cluster_registry_for_session(payload)
+        if registry is None:
+            return
+        job_id = str(payload.get("cluster_job_id") or os.environ.get("FLUXIO_CLUSTER_JOB_ID") or "")
+        lease_id = str(payload.get("host_lease_id") or os.environ.get("FLUXIO_CLUSTER_LEASE_ID") or "")
+        host_id = str(payload.get("assigned_host") or os.environ.get("FLUXIO_CLUSTER_HOST_ID") or "")
+        if not job_id or not lease_id or not host_id:
+            return
+        registry.complete_job(
+            job_id=job_id,
+            lease_id=lease_id,
+            host_id=host_id,
+            status=status,
+            detail=detail,
+            changed_files=changed_files,
+            result={"returnCode": return_code},
+        )
+    except Exception:
+        return
 
 
 def _runtime_path_entries(cwd: Path) -> list[str]:
@@ -295,6 +383,7 @@ def _heartbeat_loop(
             status=status,
             data={"phase": status},
         )
+        _heartbeat_cluster_lease(session_path, process_id=child.pid)
 
 
 def _no_output_watchdog_loop(
@@ -370,6 +459,7 @@ def run(session_path: Path, cwd: Path, command: str) -> int:
         message="Launching delegated runtime process.",
         status="launching",
     )
+    _heartbeat_cluster_lease(session_path, process_id=os.getpid())
 
     with log_path.open("a", encoding="utf-8") as handle:
         popen_command = _popen_command(command)
@@ -400,6 +490,7 @@ def run(session_path: Path, cwd: Path, command: str) -> int:
             message="Delegated runtime process is running.",
             status="running",
         )
+        _heartbeat_cluster_lease(session_path, process_id=child.pid)
         heartbeat_stop = threading.Event()
         heartbeat_thread = threading.Thread(
             target=_heartbeat_loop,
@@ -508,6 +599,18 @@ def run(session_path: Path, cwd: Path, command: str) -> int:
         final_status = "stopped"
     else:
         final_status = "completed" if return_code == 0 else "failed"
+    final_detail = summary or (
+        "Delegated runtime completed."
+        if final_status == "completed"
+        else str(existing.get("detail") or "Delegated runtime failed.")
+    )
+    _complete_cluster_job(
+        session_path,
+        status=final_status,
+        detail=final_detail,
+        return_code=return_code,
+        changed_files=changed_files,
+    )
     _write_state(
         session_path,
         {
@@ -585,13 +688,27 @@ def _terminate_child(child: subprocess.Popen) -> None:
     if child.poll() is not None:
         return
     if os.name == "nt":
-        subprocess.run(  # noqa: S603
+        completed = subprocess.run(  # noqa: S603
             ["taskkill", "/PID", str(child.pid), "/T", "/F"],
             capture_output=True,
             text=True,
             timeout=10,
             check=False,
+            **hidden_windows_subprocess_kwargs(),
         )
+        if completed.returncode != 0 and child.poll() is None:
+            try:
+                child.terminate()
+            except OSError:
+                pass
+        try:
+            child.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:
+                child.kill()
+                child.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         return
     try:
         child.send_signal(signal.SIGTERM)

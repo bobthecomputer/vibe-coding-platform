@@ -24,10 +24,15 @@ import {
   TerminalWindow,
 } from "@phosphor-icons/react";
 
-import { FluxioShellApp } from "./FluxioShell.jsx";
 import { buildLiveReviewWorkbench, getSnapshot } from "./fluxioBridge.ts";
 
-const PRODUCT_NAME = "Syntelos";
+const FluxioShellApp = React.lazy(() =>
+  import("./FluxioShell.jsx").then(module => ({
+    default: module.FluxioShellApp,
+  })),
+);
+
+const PRODUCT_NAME = "Neyvia";
 const PRODUCT_TAGLINE = "Turn AI agents into second brains.";
 const PUBLIC_ROADMAP_EVENTS = [
   {
@@ -292,6 +297,9 @@ function PublicProductPage() {
 
   return (
     <main className="grand-public-page">
+      <a className="neyvia-skip-link" href="#overview">
+        Skip to main content
+      </a>
       <nav className="grand-public-nav" aria-label={PRODUCT_NAME}>
         <a className="grand-public-brand" href="/">
           {PRODUCT_NAME}
@@ -330,7 +338,7 @@ function PublicProductPage() {
               View GitHub
             </a>
             <a className="grand-public-ghost" href="#setup">
-              Set up Syntelos
+              Set up Neyvia
               <ArrowRight aria-hidden="true" size={16} weight="bold" />
             </a>
           </div>
@@ -343,7 +351,7 @@ function PublicProductPage() {
             <div>
               <HardDrives aria-hidden="true" size={22} weight="duotone" />
               <strong>Runs anywhere local</strong>
-              <span>NAS is optional. It keeps Syntelos always on.</span>
+              <span>NAS is optional. It keeps Neyvia always on.</span>
             </div>
             <div id="live-ui">
               <Browser aria-hidden="true" size={22} weight="duotone" />
@@ -445,7 +453,7 @@ function PublicProductPage() {
                       <p>Make this app explain itself to a first-time student on a school laptop.</p>
                     </div>
                     <div className="syntelos-message agent">
-                      <strong>Syntelos Agent</strong>
+                      <strong>Neyvia Agent</strong>
                       <p>
                         Plan: update the tutorial, capture UI proof, run checks, then post the compact summary.
                       </p>
@@ -475,7 +483,7 @@ function PublicProductPage() {
                   </div>
                 </div>
 
-                <LiveReviewWorkbench mode={activePreviewMode} />
+                <LiveReviewWorkbench mode={activePreviewMode} loadRuntimeSnapshot={false} />
 
                 <div className="syntelos-builder-strip" aria-label="Builder and app previews">
                   <div>
@@ -544,7 +552,7 @@ function PublicProductPage() {
           <p>
             The project started from a practical frustration: normal chat workflows can plan,
             but they do not naturally keep going from plan mode into execution mode, verification,
-            and follow-up without a human constantly babysitting the session. Syntelos is the
+            and follow-up without a human constantly babysitting the session. Neyvia is the
             attempt to make that loop truly automatic while still showing proof and asking for
             judgment at real risk boundaries.
           </p>
@@ -579,7 +587,7 @@ function PublicProductPage() {
           <p className="grand-public-kicker">Roadmap</p>
           <h2>The path to autonomous work.</h2>
           <p>
-            Syntelos grows in clear phases: first a dependable bridge between your computer,
+            Neyvia grows in clear phases: first a dependable bridge between your computer,
             NAS, and cloud drives, then stronger browser and desktop control, a selectable
             comment layer for any UI, tutorials for each skill level, and focused workspaces
             for coding, school, research, benchmarks, creative work, style/texture
@@ -855,13 +863,25 @@ function PublicProductPage() {
   );
 }
 
-function LiveReviewWorkbench({ mode }: { mode: "agent" | "builder" }) {
+function LiveReviewWorkbench({
+  mode,
+  loadRuntimeSnapshot = true,
+}: {
+  mode: "agent" | "builder";
+  loadRuntimeSnapshot?: boolean;
+}) {
   const [snapshot, setSnapshot] = React.useState<Record<string, unknown>>({});
-  const [loading, setLoading] = React.useState(true);
+  const [loading, setLoading] = React.useState(loadRuntimeSnapshot);
   const [error, setError] = React.useState("");
   const [selectedTargetKind, setSelectedTargetKind] = React.useState("browser");
 
   React.useEffect(() => {
+    if (!loadRuntimeSnapshot) {
+      setSnapshot({});
+      setError("");
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     void getSnapshot()
@@ -886,7 +906,7 @@ function LiveReviewWorkbench({ mode }: { mode: "agent" | "builder" }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadRuntimeSnapshot]);
 
   const workbench = React.useMemo(() => buildLiveReviewWorkbench(snapshot), [snapshot]);
   const targetOptions = Array.isArray(workbench.targetOptions) ? workbench.targetOptions : [];
@@ -900,6 +920,14 @@ function LiveReviewWorkbench({ mode }: { mode: "agent" | "builder" }) {
   const replayWindow = Array.isArray(workbench.replayWindow) ? workbench.replayWindow : [];
   const evidence = workbench.evidence && typeof workbench.evidence === "object" ? workbench.evidence : {};
   const runtimeStatus = workbench.runtimeStatus && typeof workbench.runtimeStatus === "object" ? workbench.runtimeStatus : {};
+  const hasLiveTarget = workbench.hasLiveTarget === true;
+  const hasReviewEvidence =
+    annotations.length > 0 ||
+    replayWindow.length > 0 ||
+    ["screenshots", "timelapse", "files", "tools"].some(key =>
+      Array.isArray((evidence as Record<string, unknown>)[key])
+      && ((evidence as Record<string, unknown>)[key] as unknown[]).length > 0
+    );
   const agentFeedback =
     workbench.agentFeedback && typeof workbench.agentFeedback === "object"
       ? (workbench.agentFeedback as Record<string, unknown>)
@@ -942,7 +970,13 @@ function LiveReviewWorkbench({ mode }: { mode: "agent" | "builder" }) {
       <div className="syntelos-review-head">
         <div>
           <span>{mode === "builder" ? "Builder review" : "Live review"}</span>
-          <strong>{mode === "builder" ? "Comment on live runtime proof." : "Steer the agent with structured UI feedback."}</strong>
+          <strong>
+            {hasLiveTarget
+              ? mode === "builder"
+                ? "Comment on reported runtime proof."
+                : "Steer the agent with structured UI feedback."
+              : "Connect a target before reviewing runtime proof."}
+          </strong>
         </div>
         <p>{loading ? "Syncing runtime snapshot..." : error || workbench.replaySummary}</p>
       </div>
@@ -975,22 +1009,22 @@ function LiveReviewWorkbench({ mode }: { mode: "agent" | "builder" }) {
           <div className="syntelos-review-status-grid" aria-label="Runtime status">
             <div>
               <span>Browser</span>
-              <strong>{String((runtimeStatus as Record<string, unknown>).browser || "ready")}</strong>
+              <strong>{String((runtimeStatus as Record<string, unknown>).browser || "not_reported")}</strong>
             </div>
             <div>
               <span>Computer use</span>
-              <strong>{String((runtimeStatus as Record<string, unknown>).computerUse || "connected")}</strong>
+              <strong>{String((runtimeStatus as Record<string, unknown>).computerUse || "not_reported")}</strong>
             </div>
             <div>
               <span>Autotest</span>
-              <strong>{String((runtimeStatus as Record<string, unknown>).autotest || "queued")}</strong>
+              <strong>{String((runtimeStatus as Record<string, unknown>).autotest || "not_reported")}</strong>
             </div>
           </div>
 
           <div className="syntelos-review-pane-list" aria-label="Review panes">
             <div className="syntelos-review-section-head">
               <span>Panes</span>
-              <strong>{panes.length} linked</strong>
+              <strong>{panes.length} review lanes</strong>
             </div>
             {panes.map(pane => (
               <article className="syntelos-review-pane" key={String(pane.id || pane.label)}>
@@ -1018,6 +1052,9 @@ function LiveReviewWorkbench({ mode }: { mode: "agent" | "builder" }) {
                 </div>
               </article>
             ))}
+            {!annotations.length ? (
+              <p className="syntelos-review-empty-copy">No review annotations have been reported.</p>
+            ) : null}
           </div>
 
           <div className="syntelos-review-evidence">
@@ -1057,16 +1094,29 @@ function LiveReviewWorkbench({ mode }: { mode: "agent" | "builder" }) {
 
           <div className="syntelos-review-preview-stage">
             <span className="syntelos-review-preview-badge">{String(selectedTarget.kind).toUpperCase()}</span>
-            <div className="syntelos-review-preview-card primary" />
-            <div className="syntelos-review-preview-card secondary" />
-            <div className="syntelos-review-preview-card tertiary active" />
-            {annotations.map(annotation => (
-              <span className={`syntelos-review-preview-pin pin-${String(annotation.pin || "1")}`} key={String(annotation.id || annotation.pin)}>
-                {String(annotation.pin || "•")}
-              </span>
-            ))}
+            {hasLiveTarget && hasReviewEvidence ? (
+              <>
+                <div className="syntelos-review-preview-card primary" />
+                <div className="syntelos-review-preview-card secondary" />
+                <div className="syntelos-review-preview-card tertiary active" />
+                {annotations.map(annotation => (
+                  <span className={`syntelos-review-preview-pin pin-${String(annotation.pin || "1")}`} key={String(annotation.id || annotation.pin)}>
+                    {String(annotation.pin || "•")}
+                  </span>
+                ))}
+              </>
+            ) : (
+              <div className="syntelos-review-preview-empty">
+                <strong>{hasLiveTarget ? "Target reported; visual evidence is not attached." : "No live target reported."}</strong>
+                <span>
+                  {hasLiveTarget
+                    ? "Attach a screenshot, replay event, file, tool receipt, or annotation to draw the evidence map."
+                    : "Connect a browser, app, window, HTML surface, or program trace to begin."}
+                </span>
+              </div>
+            )}
             <div className="syntelos-review-preview-note">
-              <strong>{mode === "builder" ? "Builder sees proof first" : "Agent sees live guidance"}</strong>
+              <strong>{hasReviewEvidence ? (mode === "builder" ? "Builder sees reported proof first" : "Agent sees reported guidance") : "Waiting for reported evidence"}</strong>
               <span>{loading ? "Fetching activity replay" : workbench.replaySummary}</span>
             </div>
           </div>
@@ -1074,15 +1124,15 @@ function LiveReviewWorkbench({ mode }: { mode: "agent" | "builder" }) {
           <div className="syntelos-review-cowork-grid" aria-label="Co-working status">
             <article>
               <span>Side-by-side preview</span>
-              <strong>{String(coworkStatus.sideBySidePreview || "active")}</strong>
+              <strong>{String(coworkStatus.sideBySidePreview || "not_reported")}</strong>
             </article>
             <article>
               <span>Feedback bridge</span>
-              <strong>{String(coworkStatus.feedbackBridge || "ready")}</strong>
+              <strong>{String(coworkStatus.feedbackBridge || "not_reported")}</strong>
             </article>
             <article>
               <span>Evidence timeline</span>
-              <strong>{String(coworkStatus.evidenceTimeline || "capturing")}</strong>
+              <strong>{String(coworkStatus.evidenceTimeline || "not_reported")}</strong>
             </article>
           </div>
 
@@ -1094,17 +1144,21 @@ function LiveReviewWorkbench({ mode }: { mode: "agent" | "builder" }) {
             <div className="syntelos-review-bridge-grid">
               <article>
                 <span>Route context</span>
-                <strong>{String(routeContext.strategy || "profile_default")}</strong>
-                <p>Planner {String(routeContext.plannerModel || "gpt-5.5")} → Executor {String(routeContext.executorModel || "gpt-5.3-codex")}</p>
+                <strong>{String(routeContext.strategy || "not_reported")}</strong>
+                <p>
+                  {routeContext.plannerModel || routeContext.executorModel
+                    ? `Planner ${String(routeContext.plannerModel || "not reported")} → Executor ${String(routeContext.executorModel || "not reported")}`
+                    : "No planner or executor model has been reported."}
+                </p>
               </article>
               <article>
                 <span>Task context</span>
-                <strong>{String(taskContext.objective || "Live review polish in progress")}</strong>
-                <p>{String(taskContext.check || "Verify with focused tests and build")}</p>
+                <strong>{String(taskContext.objective || "No task context reported")}</strong>
+                <p>{String(taskContext.check || "No verification check reported.")}</p>
               </article>
               <article>
                 <span>Verifier feedback</span>
-                <strong>{String(verifierFeedback.verdict || "pending")}</strong>
+                <strong>{String(verifierFeedback.verdict || "not_reported")}</strong>
                 <p>{String(verifierFeedback.summary || "Verifier feedback not attached yet.")}</p>
               </article>
             </div>
@@ -1113,7 +1167,7 @@ function LiveReviewWorkbench({ mode }: { mode: "agent" | "builder" }) {
           <div className="syntelos-review-skill-influence" aria-label="Skill workflow influence">
             <div className="syntelos-review-section-head">
               <span>Skill/workflow impact</span>
-              <strong>{String(skillInfluence.decisionInfluence || "Selected skills shape execution")}</strong>
+              <strong>{String(skillInfluence.decisionInfluence || "No workflow influence reported")}</strong>
             </div>
             <div className="syntelos-review-chip-groups">
               <div>
@@ -1127,7 +1181,7 @@ function LiveReviewWorkbench({ mode }: { mode: "agent" | "builder" }) {
               <div>
                 <span>Design prompts + next idea</span>
                 <p>{designPrompts.length ? designPrompts.join(" · ") : "No design prompts captured"}</p>
-                <p>{String(skillInfluence.nextIdea || "Capture a concrete next idea from this review.")}</p>
+                <p>{String(skillInfluence.nextIdea || "No next idea reported")}</p>
               </div>
             </div>
           </div>
@@ -1144,8 +1198,8 @@ function LiveReviewWorkbench({ mode }: { mode: "agent" | "builder" }) {
             ) : (
               <article>
                 <b>activity</b>
-                <span>Waiting for runtime replay state.</span>
-                <em>idle</em>
+                <span>No runtime replay event has been reported.</span>
+                <em>not reported</em>
               </article>
             )}
           </div>
@@ -1164,8 +1218,8 @@ function LiveReviewWorkbench({ mode }: { mode: "agent" | "builder" }) {
             )) : (
               <article>
                 <b>update</b>
-                <span>Waiting for planner/executor status updates.</span>
-                <em>pending</em>
+                <span>No planner or executor status update has been reported.</span>
+                <em>not reported</em>
               </article>
             )}
           </div>
@@ -1175,7 +1229,13 @@ function LiveReviewWorkbench({ mode }: { mode: "agent" | "builder" }) {
               <span>Agent payload</span>
               <strong>Structured feedback</strong>
             </div>
-            <pre>{JSON.stringify(agentFeedback, null, 2)}</pre>
+            {hasReviewEvidence ? (
+              <pre>{JSON.stringify(agentFeedback, null, 2)}</pre>
+            ) : (
+              <p className="syntelos-review-empty-copy">
+                No structured feedback payload is shown until a target produces review evidence.
+              </p>
+            )}
           </div>
         </div>
       </div>
@@ -1252,11 +1312,14 @@ function GrandAgentLogin({
 
   return (
     <main className="grand-login-screen">
+      <a className="neyvia-skip-link" href="#neyvia-login-form">
+        Skip to sign-in form
+      </a>
       <section className="grand-login-shell">
         <aside className="grand-login-hero">
           <p className="grand-login-kicker">
             <span aria-hidden="true" />
-            Syntelos login
+            Neyvia login
           </p>
           <h1>{PRODUCT_NAME}</h1>
           <p>
@@ -1303,20 +1366,20 @@ function GrandAgentLogin({
             </article>
           </div>
         </aside>
-        <form className="grand-login-panel" onSubmit={submit}>
+        <form className="grand-login-panel" id="neyvia-login-form" onSubmit={submit} noValidate>
           <div className="grand-login-panel-head">
             <span className="grand-login-mark" aria-hidden="true">
               <Fingerprint size={22} weight="duotone" />
             </span>
             <div>
               <span className="grand-login-eyebrow">Local account</span>
-              <h2>Sign in to Syntelos</h2>
+              <h2>Sign in to Neyvia</h2>
               <p>Sign in with your local account password.</p>
             </div>
           </div>
           {accountHints.length > 0 ? (
             <div className="grand-login-account-rail">
-              <p className="grand-login-account-hint">
+              <p className="grand-login-account-hint" id="neyvia-account-hint">
                 Local accounts:{" "}
                 {accountHints
                   .map(item =>
@@ -1326,9 +1389,10 @@ function GrandAgentLogin({
                   )
                   .join(" · ")}
               </p>
-              <div className="grand-login-account-grid">
+              <div className="grand-login-account-grid" role="group" aria-labelledby="neyvia-account-hint">
                 {accountHints.map(item => (
                   <button
+                    aria-pressed={username.trim() === item.username}
                     className={username.trim() === item.username ? "active" : ""}
                     key={item.username}
                     onClick={() => selectAccountHint(item.username)}
@@ -1344,9 +1408,11 @@ function GrandAgentLogin({
           <label>
             <span>Username</span>
             <input
+              aria-invalid={Boolean(error)}
               autoComplete="username"
               list={accountHints.length > 0 ? "syntelos-account-hints" : undefined}
               onChange={event => setUsername(event.target.value)}
+              required
               value={username}
             />
           </label>
@@ -1364,13 +1430,20 @@ function GrandAgentLogin({
           <label>
             <span>Password</span>
             <input
+              aria-describedby={error ? "neyvia-login-error" : undefined}
+              aria-invalid={Boolean(error)}
               autoComplete="current-password"
               onChange={event => setPassword(event.target.value)}
+              required
               type="password"
               value={password}
             />
           </label>
-          {error ? <p className="grand-login-error">{error}</p> : null}
+          {error ? (
+            <p className="grand-login-error" id="neyvia-login-error" role="alert">
+              {error}
+            </p>
+          ) : null}
           <button disabled={submitting || !username.trim() || !password} type="submit">
             {submitting ? "Signing in..." : "Sign in"}
           </button>
@@ -1513,7 +1586,18 @@ export function FluxioApp() {
         getLastAction={() => lastActionRef.current}
         onRecover={recoverShell}
       >
-        <FluxioShellApp key={instanceKey} reportUiAction={reportUiAction} />
+        <React.Suspense
+          fallback={
+            <main className="grand-login-screen">
+              <section className="grand-login-loading" role="status">
+                <span />
+                <p>Loading the local Neyvia workspace…</p>
+              </section>
+            </main>
+          }
+        >
+          <FluxioShellApp key={instanceKey} reportUiAction={reportUiAction} />
+        </React.Suspense>
       </FluxioErrorBoundary>
     </SidebarProvider>
   );

@@ -13,8 +13,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_RUNTIME_ROOT = ROOT.parent / "runtime"
-DEFAULT_NODE_VERSION = "22.22.0"
+DEFAULT_NODE_VERSION = "22.23.1"
+DEFAULT_NEYVIA_PYTHON = "3.12"
 DEFAULT_HERMES_SOURCE_URL = "https://api.github.com/repos/NousResearch/hermes-agent/tarball/main"
+DEFAULT_GROK_INSTALL_URL = "https://x.ai/cli/install.sh"
 
 
 def node_platform_arch(machine: str | None = None) -> str:
@@ -125,6 +127,36 @@ def install_codex(runtime_root: Path, bin_dir: Path) -> None:
     install_node_package(runtime_root, bin_dir, "@openai/codex@latest")
 
 
+def install_kimi_code(runtime_root: Path, bin_dir: Path) -> None:
+    install_node_package(runtime_root, bin_dir, "@moonshot-ai/kimi-code@latest")
+
+
+def install_claude_code(runtime_root: Path, bin_dir: Path) -> None:
+    install_node_package(runtime_root, bin_dir, "@anthropic-ai/claude-code@latest")
+
+
+def install_grok_build(
+    runtime_root: Path,
+    bin_dir: Path,
+    install_url: str = DEFAULT_GROK_INSTALL_URL,
+) -> None:
+    installer = download(install_url, runtime_root / "downloads" / "grok-install.sh")
+    installer_text = installer.read_text(encoding="utf-8", errors="replace")
+    if "grok" not in installer_text.lower() or len(installer_text) < 100:
+        raise SystemExit("The downloaded Grok Build installer is not a valid official installer script.")
+
+    runtime_home = runtime_root / "home"
+    runtime_home.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join([str(bin_dir), env.get("PATH", "")])
+    env["HOME"] = str(runtime_home)
+    env["GROK_BIN_DIR"] = str(bin_dir)
+    run(["sh", str(installer)], cwd=runtime_root, env=env)
+    grok_path = bin_dir / "grok"
+    if not grok_path.exists():
+        raise SystemExit(f"Grok Build installer completed but {grok_path} was not created.")
+
+
 def ensure_uv(runtime_root: Path, bin_dir: Path) -> Path:
     uv_path = bin_dir / "uv"
     if uv_path.exists():
@@ -217,6 +249,65 @@ def install_hermes(runtime_root: Path, bin_dir: Path, source_url: str = DEFAULT_
     shim.chmod(shim.stat().st_mode | 0o111)
 
 
+def install_neyvia_agent(
+    runtime_root: Path,
+    bin_dir: Path,
+    *,
+    python_version: str = DEFAULT_NEYVIA_PYTHON,
+) -> Path:
+    """Install Neyvia's Python runtime in its own managed environment."""
+
+    uv_path = ensure_uv(runtime_root, bin_dir)
+    environment_root = runtime_root / f"neyvia-python-{python_version}"
+    python_path = environment_root / "bin" / "python"
+    env = dict(os.environ)
+    runtime_home = runtime_root / "home"
+    runtime_home.mkdir(parents=True, exist_ok=True)
+    env["HOME"] = str(runtime_home)
+    env["PATH"] = os.pathsep.join([str(bin_dir), env.get("PATH", "")])
+    run(
+        [str(uv_path), "python", "install", python_version],
+        cwd=runtime_root,
+        env=env,
+    )
+    if not python_path.exists():
+        run(
+            [
+                str(uv_path),
+                "venv",
+                str(environment_root),
+                "--python",
+                python_version,
+            ],
+            cwd=runtime_root,
+            env=env,
+        )
+    run(
+        [
+            str(uv_path),
+            "pip",
+            "install",
+            "--python",
+            str(python_path),
+            "--upgrade",
+            str(ROOT),
+        ],
+        cwd=runtime_root,
+        env=env,
+    )
+    shim = bin_dir / "neyvia-agent"
+    shim.write_text(
+        "#!/bin/sh\n"
+        f"RUNTIME={runtime_root}\n"
+        'export HOME="$RUNTIME/home"\n'
+        'export PATH="$RUNTIME/bin:$PATH"\n'
+        f'exec "$RUNTIME/neyvia-python-{python_version}/bin/neyvia-agent" "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(shim.stat().st_mode | 0o111)
+    return python_path
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Install the packaged Syntelos NAS runtime stack.")
     parser.add_argument("--runtime-root", type=Path, default=DEFAULT_RUNTIME_ROOT)
@@ -224,6 +315,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--node-url", default="", help="Override the Node.js Linux tarball URL.")
     parser.add_argument("--install-openclaw", action="store_true")
     parser.add_argument("--install-codex", action="store_true")
+    parser.add_argument("--install-kimi-code", action="store_true")
+    parser.add_argument("--install-claude-code", action="store_true")
+    parser.add_argument("--install-grok-build", action="store_true")
+    parser.add_argument("--grok-install-url", default=DEFAULT_GROK_INSTALL_URL)
     parser.add_argument("--install-hermes", action="store_true")
     parser.add_argument("--hermes-source-url", default=DEFAULT_HERMES_SOURCE_URL)
     parser.add_argument("--json", action="store_true")
@@ -235,11 +330,18 @@ def main(argv: list[str] | None = None) -> int:
     downloaded = download(url, tarball)
     node_root = unpack_node(downloaded, args.runtime_root)
     bin_dir = ensure_bin_shims(args.runtime_root, node_root)
+    neyvia_python = install_neyvia_agent(args.runtime_root, bin_dir)
     if args.install_openclaw:
         install_openclaw(args.runtime_root, bin_dir)
     install_codex_requested = bool(args.install_codex or args.install_openclaw)
     if install_codex_requested:
         install_codex(args.runtime_root, bin_dir)
+    if args.install_kimi_code:
+        install_kimi_code(args.runtime_root, bin_dir)
+    if args.install_claude_code:
+        install_claude_code(args.runtime_root, bin_dir)
+    if args.install_grok_build:
+        install_grok_build(args.runtime_root, bin_dir, args.grok_install_url)
     if args.install_hermes:
         install_hermes(args.runtime_root, bin_dir, args.hermes_source_url)
 
@@ -248,8 +350,13 @@ def main(argv: list[str] | None = None) -> int:
         "runtimeBinDir": str(bin_dir),
         "nodeRoot": str(node_root),
         "nodeUrl": url,
+        "neyviaAgentInstalled": True,
+        "neyviaPython": str(neyvia_python),
         "openclawInstalled": bool(args.install_openclaw),
         "codexInstalled": install_codex_requested,
+        "kimiCodeInstalled": bool(args.install_kimi_code),
+        "claudeCodeInstalled": bool(args.install_claude_code),
+        "grokBuildInstalled": bool(args.install_grok_build),
         "hermesInstalled": bool(args.install_hermes),
         "backendEnvironment": f"SYNTELOS_RUNTIME_BIN_DIR={bin_dir}",
     }
@@ -263,6 +370,12 @@ def main(argv: list[str] | None = None) -> int:
             print("OpenClaw was not installed. Re-run with --install-openclaw when ready.")
         if not install_codex_requested:
             print("Codex was not installed. Re-run with --install-codex for ChatGPT-account chat.")
+        if not args.install_kimi_code:
+            print("Kimi Code was not installed. Re-run with --install-kimi-code for Kimi K3 routes.")
+        if not args.install_claude_code:
+            print("Claude Code was not installed. Re-run with --install-claude-code for Claude harness routes.")
+        if not args.install_grok_build:
+            print("Grok Build was not installed. Re-run with --install-grok-build for Grok harness routes.")
         if not args.install_hermes:
             print("Hermes was not installed. Re-run with --install-hermes for Hermes mission lanes.")
     return 0

@@ -9,7 +9,15 @@ REFERENCE_SHELL = ROOT / "web" / "src" / "fluxio" / "FluxioReferenceShell.jsx"
 FLUXIO_SHELL = ROOT / "web" / "src" / "fluxio" / "FluxioShell.jsx"
 FLUXIO_APP = ROOT / "web" / "src" / "fluxio" / "FluxioApp.tsx"
 MODEL = ROOT / "desktop-ui" / "missionControlModel.js"
-STYLES = ROOT / "web" / "src" / "fluxio" / "styles.css"
+STYLE_PATHS = (
+    ROOT / "web" / "src" / "fluxio" / "styles.css",
+    ROOT / "web" / "src" / "fluxio" / "stylesReference.css",
+    ROOT / "web" / "src" / "fluxio" / "stylesReferencePolish.css",
+)
+
+
+def read_fluxio_styles() -> str:
+    return "\n".join(path.read_text(encoding="utf-8") for path in STYLE_PATHS)
 
 
 class LiveReviewPanelFrontendTests(unittest.TestCase):
@@ -71,7 +79,7 @@ class LiveReviewPanelFrontendTests(unittest.TestCase):
     def test_connected_device_bridge_evidence_is_exposed_to_live_review(self) -> None:
         bridge = (ROOT / "web" / "src" / "fluxio" / "fluxioBridge.ts").read_text(encoding="utf-8")
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
-        styles = STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn("connectedDeviceBridge", bridge)
         self.assertIn("dualPathBridge", bridge)
@@ -93,7 +101,7 @@ class LiveReviewPanelFrontendTests(unittest.TestCase):
     def test_live_review_planner_proof_shows_decision_influence_and_coworking_status(self) -> None:
         model = MODEL.read_text(encoding="utf-8")
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
-        styles = STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn("decisionInfluence", model)
         self.assertIn("Skill/workflow impact", shell)
@@ -117,7 +125,7 @@ class LiveReviewPanelFrontendTests(unittest.TestCase):
     def test_fluxio_app_live_review_renders_coworking_bridge_and_skill_influence_panels(self) -> None:
         app = FLUXIO_APP.read_text(encoding="utf-8")
         bridge = (ROOT / "web" / "src" / "fluxio" / "fluxioBridge.ts").read_text(encoding="utf-8")
-        styles = STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn("skillInfluence", bridge)
         self.assertIn("coworkStatus", bridge)
@@ -142,6 +150,26 @@ class LiveReviewPanelFrontendTests(unittest.TestCase):
         self.assertIn(".syntelos-review-skill-influence", styles)
         self.assertIn(".syntelos-review-status-updates", styles)
         self.assertIn("touch-action: manipulation", styles)
+
+    def test_public_live_review_is_truthful_and_container_responsive(self) -> None:
+        app = FLUXIO_APP.read_text(encoding="utf-8")
+        bridge = (ROOT / "web" / "src" / "fluxio" / "fluxioBridge.ts").read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
+
+        self.assertIn('<LiveReviewWorkbench mode={activePreviewMode} loadRuntimeSnapshot={false} />', app)
+        self.assertIn("if (!loadRuntimeSnapshot)", app)
+        self.assertIn('"not_reported"', bridge)
+        self.assertIn("hasLiveTarget", bridge)
+        self.assertIn("No live review evidence has been reported yet.", bridge)
+        self.assertNotIn("Keep the most important UI region visible.", bridge)
+        self.assertNotIn("Live review polish in progress", bridge)
+        self.assertNotIn('"gpt-5.5"', bridge)
+        self.assertIn("No live target reported.", app)
+        self.assertIn("No review annotations have been reported.", app)
+        self.assertIn("No structured feedback payload is shown", app)
+        self.assertIn("container-type: inline-size", styles)
+        self.assertIn("@container (max-width: 720px)", styles)
+        self.assertIn(".grand-public-page .syntelos-preview-grid", styles)
 
     def test_live_review_side_panel_renders_event_timeline_and_annotations(self) -> None:
         shell = REFERENCE_SHELL.read_text(encoding="utf-8")
@@ -195,13 +223,13 @@ class LiveReviewPanelFrontendTests(unittest.TestCase):
         self.assertIn("Copy all handles", app)
         self.assertIn("Jump to source event", app)
         self.assertIn("history-jump-source-event", app)
-        self.assertIn(".builder-live-review-receipt-handles", STYLES.read_text(encoding="utf-8"))
-        self.assertIn(".builder-live-review-receipt-history", STYLES.read_text(encoding="utf-8"))
+        self.assertIn(".builder-live-review-receipt-handles", read_fluxio_styles())
+        self.assertIn(".builder-live-review-receipt-history", read_fluxio_styles())
         self.assertIn("plannerExecutorHandoffId", app)
 
     def test_builder_workbench_exposes_project_quick_switcher(self) -> None:
         shell = FLUXIO_SHELL.read_text(encoding="utf-8")
-        styles = STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn("Project quick switch", shell)
         self.assertIn("builder-project-switcher", shell)
@@ -272,7 +300,7 @@ class LiveReviewPanelFrontendTests(unittest.TestCase):
         self.assertIn("role=\"listbox\"", fluxio_shell)
         self.assertIn("onKeyDown={event =>", fluxio_shell)
 
-        styles = STYLES.read_text(encoding="utf-8")
+        styles = read_fluxio_styles()
 
         self.assertIn(".builder-live-review-layout", styles)
         self.assertIn(".builder-live-review-panel", styles)

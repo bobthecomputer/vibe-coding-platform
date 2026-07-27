@@ -9,6 +9,7 @@ export function runtimeLabel(runtimeId) {
   if (normalized === "openclaw") return "OpenClaw";
   if (normalized === "opencode") return "OpenCode";
   if (normalized === "opencode-go" || normalized === "opencodego") return "OpenCode Go";
+  if (normalized === "cursor" || normalized === "cursor-agent" || normalized === "cursor-cli") return "Cursor Agent";
   if (normalized === "hermes") return "Hermes";
   return runtimeId || "Runtime";
 }
@@ -108,28 +109,64 @@ function preferredMission(snapshot) {
 
 export function selectedWorkspace(snapshot, selectedWorkspaceId) {
   const workspaces = snapshot?.workspaces || [];
-  const mission = preferredMission(snapshot);
-  const selected = workspaces.find(item => item.workspace_id === selectedWorkspaceId);
-  const preferred = workspaces.find(item => item.workspace_id === mission?.workspace_id);
-  if (
-    selected &&
-    preferred &&
-    selected.workspace_id !== preferred.workspace_id &&
-    missionControlPriority(mission) > 0
-  ) {
-    const selectedBest = preferredMission({
-      missions: (snapshot?.missions || []).filter(item => item?.workspace_id === selected.workspace_id),
-    });
-    if (missionControlPriority(mission) > missionControlPriority(selectedBest)) {
-      return preferred;
-    }
+  const explicitWorkspaceId = String(selectedWorkspaceId || "").trim();
+  if (explicitWorkspaceId) {
+    // An operator-selected project is authoritative. Returning null when that
+    // project is temporarily absent is safer than silently targeting another
+    // folder during a live-summary refresh.
+    return workspaces.find(item => item.workspace_id === explicitWorkspaceId) || null;
   }
+  const mission = preferredMission(snapshot);
+  const preferred = workspaces.find(item => item.workspace_id === mission?.workspace_id);
   return (
-    selected ||
     preferred ||
     workspaces[0] ||
     null
   );
+}
+
+export function reconcileWorkspaceSelection({
+  workspaces = [],
+  currentWorkspaceId = null,
+  routeWorkspaceId = "",
+  preferredWorkspaceId = "",
+  preserveMissing = false,
+} = {}) {
+  const rows = Array.isArray(workspaces) ? workspaces : [];
+  const availableIds = new Set(
+    rows
+      .map(item => String(item?.workspace_id || "").trim())
+      .filter(Boolean),
+  );
+  const currentId = String(currentWorkspaceId || "").trim();
+  const routedId = String(routeWorkspaceId || "").trim();
+  const preferredId = String(preferredWorkspaceId || "").trim();
+
+  if (routedId && availableIds.has(routedId)) return routedId;
+  if (currentId && (availableIds.has(currentId) || preserveMissing)) return currentId;
+  if (preferredId && availableIds.has(preferredId)) return preferredId;
+  return String(rows[0]?.workspace_id || "").trim() || null;
+}
+
+export function resolveAgentLaunchWorkspace({
+  selectedWorkspaceId = "",
+  formWorkspaceId = "",
+  workspace = null,
+  workspaces = [],
+} = {}) {
+  const workspaceId =
+    String(selectedWorkspaceId || "").trim() ||
+    String(workspace?.workspace_id || "").trim() ||
+    String(formWorkspaceId || "").trim();
+  const exactWorkspace = (Array.isArray(workspaces) ? workspaces : []).find(
+    item => String(item?.workspace_id || "").trim() === workspaceId,
+  );
+  return {
+    workspaceId,
+    workspace:
+      exactWorkspace ||
+      (String(workspace?.workspace_id || "").trim() === workspaceId ? workspace : null),
+  };
 }
 
 export function selectedMission(snapshot, selectedMissionId) {

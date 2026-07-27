@@ -14,7 +14,7 @@ LANE_PHASES = {
     "executor": "execute",
     "verifier": "verify",
 }
-DEFAULT_LANE_MODEL = "gpt-5.5"
+DEFAULT_LANE_MODEL = "gpt-5.6-sol"
 DEFAULT_LANE_PROVIDER = "openai-codex"
 
 LaneRunner = Callable[[dict[str, Any]], dict[str, Any]]
@@ -40,7 +40,9 @@ def run_runtime_lane_cycle(
     continue_on_failure: bool = False,
     write_receipt: bool = True,
 ) -> dict[str, Any]:
-    root = Path(root).resolve()
+    root = Path(root).expanduser().resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError(f"Runtime lane root is not a directory: {root}")
     clean_objective = str(objective or "").strip()
     if not clean_objective:
         raise ValueError("Runtime lane cycle objective is required.")
@@ -48,6 +50,15 @@ def run_runtime_lane_cycle(
     resolved_workspace = Path(workspace_path or root).expanduser()
     if not resolved_workspace.is_absolute():
         resolved_workspace = root / resolved_workspace
+    resolved_workspace = resolved_workspace.resolve(strict=True)
+    if not resolved_workspace.is_dir():
+        raise ValueError(f"Runtime lane workspace is not a directory: {resolved_workspace}")
+    try:
+        resolved_workspace.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(
+            f"Runtime lane workspace is outside the selected root: {resolved_workspace}"
+        ) from exc
     routes = normalize_lane_routes(route_overrides or [], default_runtime=default_runtime)
     started_at = utc_now_iso()
     prior_outputs: dict[str, str] = {}
@@ -142,15 +153,7 @@ def normalize_lane_routes(
     rows: list[dict[str, str]] = []
     seen: set[str] = set()
     for role in LANE_SEQUENCE:
-        route = next(
-            (
-                item
-                for item in route_overrides
-                if isinstance(item, dict)
-                and str(item.get("role") or "").strip().lower() == role
-            ),
-            {},
-        )
+        route = _route_override_for_lane(route_overrides, role)
         provider = str(route.get("provider") or DEFAULT_LANE_PROVIDER).strip().lower()
         model = str(route.get("model") or DEFAULT_LANE_MODEL).strip()
         effort = str(route.get("effort") or ("high" if role in {"planner", "verifier"} else "medium")).strip().lower()
@@ -192,6 +195,33 @@ def normalize_lane_routes(
             }
         )
     return rows
+
+
+def _route_override_for_lane(
+    route_overrides: list[dict[str, Any]],
+    role: str,
+) -> dict[str, Any]:
+    exact = next(
+        (
+            item
+            for item in route_overrides
+            if isinstance(item, dict)
+            and str(item.get("role") or "").strip().lower() == role
+        ),
+        {},
+    )
+    if exact or role != "executor":
+        return exact
+    return next(
+        (
+            item
+            for item in route_overrides
+            if isinstance(item, dict)
+            and str(item.get("role") or "").strip().lower()
+            in {"frontend_executor", "backend_executor"}
+        ),
+        {},
+    )
 
 
 def build_lane_prompt(
@@ -322,5 +352,8 @@ def _normalize_runtime_id(value: object) -> str:
         "opencode-native": "opencode",
         "native-opencode": "opencode",
         "openclaw-local": "openclaw",
+        "cursor-agent": "cursor",
+        "cursor-native": "cursor",
     }
     return aliases.get(normalized, normalized) or "hermes"
+

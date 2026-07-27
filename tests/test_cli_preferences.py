@@ -24,14 +24,17 @@ from grant_agent.cli import (
     _run_mission_watchdog_pass,
     _mission_should_continue_after_result,
     bootstrap_project,
+    build_parser,
     cmd_mission_action,
     cmd_mission_start,
     cmd_workspace_save,
 )
 from grant_agent.checkpoints import CheckpointStore
+from grant_agent.cluster import ClusterRegistry
 from grant_agent.mission_control import ControlRoomStore
 from grant_agent.mission_watchdog import write_watchdog_supervisor_state
-from grant_agent.models import RunState, RuntimeInstallStatus
+from grant_agent.models import DelegatedRuntimeSession, RunState, RuntimeInstallStatus
+from grant_agent.runtime_supervisor import DelegatedRuntimeSupervisor
 
 
 def _init_git_repo(root: pathlib.Path) -> None:
@@ -128,6 +131,44 @@ class CliPreferenceTests(unittest.TestCase):
                 "MiniMax-M2.7",
             )
 
+    def test_workspace_save_can_skip_expensive_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            bootstrap_project(root)
+
+            with mock.patch.object(
+                ControlRoomStore,
+                "build_snapshot",
+                side_effect=AssertionError("full snapshot must not run"),
+            ):
+                parsed_args = build_parser().parse_args(
+                    [
+                        "workspace-save",
+                        "--root",
+                        str(root),
+                        "--name",
+                        "Fast workspace save",
+                        "--path",
+                        str(root),
+                        "--default-runtime",
+                        "hermes",
+                        "--skip-snapshot",
+                    ]
+                )
+                parsed_values = vars(parsed_args).copy()
+                parsed_values.pop("command", None)
+                exit_code, payload = self._run_json_command(
+                    cmd_workspace_save,
+                    **parsed_values,
+                )
+
+            self.assertEqual(exit_code, 0)
+            self.assertNotIn("snapshot", payload)
+            self.assertEqual(payload["workspace"]["name"], "Fast workspace save")
+            persisted = ControlRoomStore(root).load_workspaces()
+            self.assertEqual(len(persisted), 1)
+            self.assertEqual(persisted[0].workspace_id, payload["workspace"]["workspace_id"])
+
     def test_invoke_engine_honors_legacy_harness_preference(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
@@ -182,8 +223,8 @@ class CliPreferenceTests(unittest.TestCase):
             )
             planner = next(item for item in result["route_configs"] if item["role"] == "planner")
             executor = next(item for item in result["route_configs"] if item["role"] == "executor")
-            self.assertEqual(planner["model"], "gpt-5.5")
-            self.assertEqual(executor["model"], "gpt-5.5")
+            self.assertEqual(planner["model"], "gpt-5.6-sol")
+            self.assertEqual(executor["model"], "gpt-5.6-sol")
             self.assertNotEqual(result["execution_scope"]["execution_root"], str(root))
             self.assertEqual(result["execution_scope"]["execution_target"], "worktree")
             self.assertEqual(
@@ -678,6 +719,80 @@ class CliPreferenceTests(unittest.TestCase):
             self.assertEqual(dispatch["reason"], "mission_resume_already_running")
             mocked_popen.assert_not_called()
 
+    def test_launch_async_mission_resume_detaches_posix_child(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            bootstrap_project(root)
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+            mission = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Detach the background resume process",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=3600,
+            )
+            process = mock.Mock(pid=7373)
+
+            with (
+                mock.patch("grant_agent.cli.sys.platform", "linux"),
+                mock.patch("grant_agent.cli._active_mission_async_dispatches", return_value=[]),
+                mock.patch("grant_agent.cli._mission_storage_pressure_blocker", return_value={}),
+                mock.patch("grant_agent.cli.subprocess.Popen", return_value=process) as mocked_popen,
+            ):
+                dispatch = _launch_async_mission_resume(root, mission.mission_id)
+
+            self.assertEqual(dispatch["pid"], 7373)
+            self.assertTrue(mocked_popen.call_args.kwargs["start_new_session"])
+
+    def test_launch_async_mission_resume_queues_bundled_worker_job_when_selected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            bootstrap_project(root)
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+            mission = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Launch through the bundled worker",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=0,
+            )
+
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        "FLUXIO_MISSION_DISPATCH_MODE": "cluster_worker",
+                        "FLUXIO_MISSION_WORKER_HOST_ID": "Sysnology",
+                    },
+                    clear=False,
+                ),
+                mock.patch("grant_agent.cli._mission_storage_pressure_blocker", return_value={}),
+                mock.patch("grant_agent.cli.subprocess.Popen") as mocked_popen,
+            ):
+                first = _launch_async_mission_resume(root, mission.mission_id)
+                duplicate = _launch_async_mission_resume(root, mission.mission_id)
+
+            self.assertTrue(first["jobId"].startswith("job_"))
+            self.assertEqual(first["queue"], "cluster_registry")
+            self.assertEqual(first["worker"], "grant_agent.worker")
+            self.assertEqual(first["preferredHost"], "Sysnology")
+            self.assertTrue(duplicate["skipped"])
+            self.assertEqual(duplicate["jobId"], first["jobId"])
+            mocked_popen.assert_not_called()
+
+            job = ClusterRegistry(root).get_job(first["jobId"])
+            self.assertEqual(job["missionId"], mission.mission_id)
+            self.assertEqual(job["jobKind"], "mission_resume")
+            self.assertEqual(job["status"], "queued")
+            self.assertEqual(job["payload"]["dispatchSource"], "composer_arrow")
+            self.assertIn("mission-action", job["payload"]["command"])
+
     def test_windows_pid_check_rejects_localized_no_task_output(self) -> None:
         completed = subprocess.CompletedProcess(
             args=["tasklist"],
@@ -730,7 +845,6 @@ class CliPreferenceTests(unittest.TestCase):
                     },
                 ),
                 mock.patch("grant_agent.cli._run_mission_engine_cycles") as mocked_cycles,
-                mock.patch.dict(os.environ, {"FLUXIO_MISSION_ACTION_COMPACT": "1"}),
             ):
                 exit_code, payload = self._run_json_command(
                     cmd_mission_action,
@@ -747,6 +861,68 @@ class CliPreferenceTests(unittest.TestCase):
             self.assertEqual(payload["mission"]["state"]["status"], "running")
             self.assertNotIn("snapshot", payload)
             mocked_cycles.assert_not_called()
+
+    def test_mission_stop_preserves_terminal_session_history(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            bootstrap_project(root)
+            store = ControlRoomStore(root)
+            workspace = store.load_workspaces()[0]
+            mission = store.create_mission(
+                workspace_id=workspace.workspace_id,
+                runtime_id="hermes",
+                objective="Keep completed runtime history intact",
+                success_checks=[],
+                mode="Autopilot",
+                verification_commands=[],
+                max_runtime_seconds=3600,
+            )
+            completed = DelegatedRuntimeSession(
+                delegated_id="delegate_completed",
+                runtime_id="hermes",
+                launch_command="hermes chat",
+                mission_id=mission.mission_id,
+                status="completed",
+            )
+            queued = DelegatedRuntimeSession(
+                delegated_id="delegate_queued",
+                runtime_id="hermes",
+                launch_command="hermes chat",
+                mission_id=mission.mission_id,
+                status="queued",
+            )
+            mission.delegated_runtime_sessions = [completed, queued]
+            store.update_mission(mission)
+            stopped_queued = DelegatedRuntimeSession(
+                **{**queued.__dict__, "status": "stopped"}
+            )
+
+            with (
+                mock.patch("grant_agent.cli._stop_async_mission_resumes", return_value=[]),
+                mock.patch.object(
+                    DelegatedRuntimeSupervisor,
+                    "stop_session",
+                    return_value=stopped_queued,
+                ) as stop_session,
+                mock.patch.dict(os.environ, {"FLUXIO_MISSION_ACTION_COMPACT": "1"}),
+            ):
+                exit_code, payload = self._run_json_command(
+                    cmd_mission_action,
+                    root=str(root),
+                    mission_id=mission.mission_id,
+                    action="stop",
+                    launch_async=False,
+                    budget_hours=4,
+                    operator_value_score=-1,
+                    operator_outcome="",
+                    operator_closeout_note="",
+                )
+
+            self.assertEqual(exit_code, 0)
+            persisted = store.get_mission(mission.mission_id)
+            self.assertEqual(persisted.delegated_runtime_sessions[0].status, "completed")
+            self.assertEqual(persisted.delegated_runtime_sessions[1].status, "stopped")
+            stop_session.assert_called_once()
 
     def test_one_shot_watchdog_preserves_active_ongoing_supervisor(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

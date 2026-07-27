@@ -54,7 +54,10 @@ def read_dist_bundle(root: Path) -> tuple[str, list[str]]:
 def build_report(root: Path) -> dict[str, Any]:
     shell = read_text(root / "web" / "src" / "fluxio" / "FluxioShell.jsx")
     reference_shell = read_text(root / "web" / "src" / "fluxio" / "FluxioReferenceShell.jsx")
-    styles = read_text(root / "web" / "src" / "fluxio" / "styles.css")
+    styles = "\n".join(
+        read_text(root / "web" / "src" / "fluxio" / name)
+        for name in ("styles.css", "stylesReference.css", "stylesReferencePolish.css")
+    )
     model = read_text(root / "desktop-ui" / "missionControlModel.js")
     dist_bundle, dist_files = read_dist_bundle(root)
 
@@ -114,7 +117,7 @@ def build_report(root: Path) -> dict[str, Any]:
         "liveMissionProgressBoardRows",
         "The home surface is waiting for NAS control-room data; no cached or sample sessions are shown.",
         "No live mission rows loaded yet",
-        "No live review targets are available yet; the panel waits for current NAS mission evidence.",
+        "No live review events yet.",
         ".fluxos-live-data-banner",
         ".fluxos-flow-empty",
     ]
@@ -130,7 +133,7 @@ def build_report(root: Path) -> dict[str, Any]:
 
     dist_fragments = [
         "data-live-builder-progress-board",
-        "The home surface is waiting for NAS control-room data",
+        "No live mission rows",
         "fixture flow cards are hidden in live mode",
     ]
     dist_missing = missing_fragments(dist_bundle, dist_fragments)

@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -24,6 +25,7 @@ from grant_agent.web_backend import (
     _browser_click_probe_page,
     _clean_terminal_text,
     _platform_path_for_windows_drive,
+    _provider_delegation_readiness,
     _run_process_capture,
     add_or_reset_admin_user,
     make_handler,
@@ -32,6 +34,103 @@ from grant_agent.real_agent_proof import build_real_agent_proof_status, proof_re
 
 
 class FluxioWebBackendTests(unittest.TestCase):
+    def test_openclaw_plain_text_image_receipt_proves_codex_oauth_route(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            backend = FluxioWebBackend(
+                pathlib.Path(temp_dir),
+                pathlib.Path(temp_dir),
+            )
+            payload = {
+                "output": (
+                    "[image-generation/openai] image auth selected: "
+                    "provider=openai mode=oauth transport=codex-responses\n"
+                    "image.generate via local\n"
+                    "provider: openai\n"
+                    "model: gpt-image-2\n"
+                    "outputs: 1\n"
+                    "C:\\Users\\tester\\.openclaw\\media\\generated\\image.png"
+                )
+            }
+
+            self.assertEqual(
+                backend._extract_openclaw_image_route(payload),
+                ("openai", "gpt-image-2"),
+            )
+            evidence = backend._openclaw_codex_image_oauth_evidence(payload, "")
+            self.assertTrue(evidence["proven"])
+            self.assertEqual(evidence["provider"], "openai")
+            self.assertEqual(evidence["mode"], "oauth")
+            self.assertEqual(evidence["transport"], "codex-responses")
+
+    def test_cli_mutation_uses_bound_single_use_backend_approval(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+
+            def action_result(
+                _root,
+                runtime_id,
+                action,
+                *,
+                version,
+                approved,
+                approval_id,
+            ):
+                return {
+                    "ok": approved,
+                    "runtimeId": runtime_id,
+                    "action": action,
+                    "version": version,
+                    "approvalId": approval_id,
+                }
+
+            with mock.patch(
+                "grant_agent.cli_installer.perform_cli_action",
+                side_effect=action_result,
+            ):
+                forged = backend.dispatch(
+                    "cli_install_command",
+                    {
+                        "runtimeId": "claude-code",
+                        "version": "2.1.220",
+                        "approved": True,
+                        "approvalId": "forged",
+                    },
+                )
+                approval = backend.dispatch(
+                    "cli_prepare_action_command",
+                    {
+                        "runtimeId": "claude-code",
+                        "action": "install",
+                        "version": "2.1.220",
+                    },
+                )
+                accepted = backend.dispatch(
+                    "cli_install_command",
+                    {
+                        "runtimeId": "claude-code",
+                        "version": "2.1.220",
+                        "approved": True,
+                        "approvalId": approval["approvalId"],
+                    },
+                )
+                replayed = backend.dispatch(
+                    "cli_install_command",
+                    {
+                        "runtimeId": "claude-code",
+                        "version": "2.1.220",
+                        "approved": True,
+                        "approvalId": approval["approvalId"],
+                    },
+                )
+
+            self.assertFalse(forged["ok"])
+            self.assertTrue(accepted["ok"])
+            self.assertTrue(approval["singleUse"])
+            self.assertFalse(replayed["ok"])
+
     def test_web_handler_uses_http_11_keep_alive(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
@@ -53,7 +152,7 @@ class FluxioWebBackendTests(unittest.TestCase):
             root = pathlib.Path(temp_dir)
             backend = FluxioWebBackend(root, root)
             with mock.patch(
-                "grant_agent.web_backend.build_connected_apps_snapshot",
+                "grant_agent.app_capability_standard.build_connected_apps_snapshot",
                 return_value={"apps": [{"appId": "solantir", "status": "ready"}]},
             ), mock.patch(
                 "grant_agent.web_backend.run_runtime_lane_cycle",
@@ -173,6 +272,15 @@ class FluxioWebBackendTests(unittest.TestCase):
     def test_image_playground_operation_writes_served_artifact_and_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
+            control = root / ".agent_control"
+            control.mkdir()
+            (control / "workspaces.json").write_text("{}", encoding="utf-8")
+            image_skill = root / ".codex" / "skills" / "imagegen" / "SKILL.md"
+            image_skill.parent.mkdir(parents=True)
+            image_skill.write_text(
+                "---\nname: imagegen\ndescription: Generate real image artifacts.\n---\n\n# Image generation\n",
+                encoding="utf-8",
+            )
             backend = FluxioWebBackend(root, root)
             png_bytes = (
                 b"\x89PNG\r\n\x1a\n"
@@ -214,6 +322,11 @@ class FluxioWebBackendTests(unittest.TestCase):
                                 "providerId": "codex_subscription_gpt_image2",
                                 "canvas": {"width": 320, "height": 240},
                                 "prompt": {"text": "served artifact"},
+                                "skillInvocation": {
+                                    "skillId": "imagegen",
+                                    "mode": "installed-skill",
+                                    "requireReceipt": True,
+                                },
                             },
                         )
 
@@ -231,9 +344,45 @@ class FluxioWebBackendTests(unittest.TestCase):
             self.assertEqual(manifest["model"], "gpt-image-2")
             self.assertEqual(manifest["billingNote"], "codex subscription")
             self.assertEqual(manifest["route"], "codex_subscription")
+            self.assertEqual(manifest["skillInvocation"]["status"], "executed")
+            self.assertNotIn("manifestSha256", manifest)
+            self.assertEqual(
+                result["receipt"]["manifestSha256"],
+                hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
+            )
+            self.assertEqual(result["receipt"]["skillInvocation"]["skillId"], "imagegen")
+            self.assertEqual(result["receipt"]["skillInvocation"]["sourcePath"], str(image_skill))
+            self.assertEqual(len(result["receipt"]["skillInvocation"]["skillSha256"]), 64)
+            self.assertEqual(result["receipt"]["dimensionCheck"]["actual"], {"width": 1, "height": 1})
+            self.assertEqual(result["receipt"]["dimensionCheck"]["requested"], {"width": 320, "height": 240})
+            self.assertFalse(result["receipt"]["dimensionCheck"]["matches"])
+            self.assertEqual(result["receipt"]["semanticReview"], "required")
+            self.assertEqual(result["layer"]["width"], 1)
+            self.assertEqual(result["layer"]["height"], 1)
             artifact_id = result["previewUrl"].split("id=", 1)[1]
             self.assertEqual(backend._resolve_artifact_id(artifact_id), image_path)
             self.assertEqual(backend._resolve_artifact_path(str(image_path)), image_path)
+
+    def test_image_playground_skill_invocation_blocks_when_installed_skill_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            (root / ".agent_control").mkdir()
+            (root / ".agent_control" / "workspaces.json").write_text("{}", encoding="utf-8")
+            backend = FluxioWebBackend(root, root)
+            result = backend.dispatch(
+                "image_playground_operation_command",
+                {
+                    "requestId": "imgreq-missing-skill",
+                    "operation": "generate",
+                    "providerId": "codex_subscription_gpt_image2",
+                    "prompt": {"text": "real artifact"},
+                    "skillInvocation": {"skillId": "imagegen", "requireReceipt": True},
+                },
+            )
+
+            self.assertEqual(result["status"], "unavailable")
+            self.assertEqual(result["blockedReason"], "installed_skill_missing")
+            self.assertEqual(result["details"]["skillInvocation"]["skillId"], "imagegen")
 
     def test_backend_serves_mission_artifacts_from_sibling_project_roots(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -481,6 +630,370 @@ class FluxioWebBackendTests(unittest.TestCase):
             self.assertEqual(loaded["storageMode"], "nas")
             self.assertEqual(loaded["chatSessions"][0]["title"], "Continue the app build")
 
+    def test_conversation_bootstrap_is_index_first_and_session_detail_is_lazy(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+            sessions = []
+            transcripts = {}
+            for session_index in range(3):
+                session_id = f"chat-{session_index}"
+                sessions.append(
+                    {
+                        "id": session_id,
+                        "workspaceId": "workspace_primary",
+                        "title": f"Conversation {session_index}",
+                        "createdAt": "2026-07-24T10:00:00+00:00",
+                        "updatedAt": f"2026-07-24T10:0{session_index}:00+00:00",
+                    }
+                )
+                transcripts[session_id] = [
+                    {
+                        "id": f"{session_id}-turn-{turn_index}",
+                        "role": "assistant" if turn_index % 2 else "user",
+                        "title": f"Turn {turn_index}",
+                        "createdAt": f"2026-07-24T10:{turn_index:02d}:00+00:00",
+                    }
+                    for turn_index in range(40)
+                ]
+            backend.dispatch(
+                "save_conversation_state_command",
+                {
+                    "storageMode": "nas",
+                    "activeChatSessionId": "chat-1",
+                    "chatSessions": sessions,
+                    "chatSessionTranscripts": transcripts,
+                },
+            )
+
+            bootstrap = backend.dispatch(
+                "get_conversation_state_command",
+                {
+                    "summaryMode": "bootstrap",
+                    "activeChatSessionId": "chat-1",
+                    "turnLimit": 12,
+                },
+            )
+
+            self.assertEqual(bootstrap["summaryMode"], "bootstrap")
+            self.assertEqual(len(bootstrap["chatSessions"]), 3)
+            self.assertEqual(list(bootstrap["chatSessionTranscripts"]), ["chat-1"])
+            self.assertEqual(len(bootstrap["chatSessionTranscripts"]["chat-1"]), 12)
+            self.assertEqual(bootstrap["transcriptIndex"]["chat-0"]["turnCount"], 40)
+            self.assertEqual(
+                bootstrap["performance"]["detailCommand"],
+                "get_conversation_session_state_command",
+            )
+
+            detail = backend.dispatch(
+                "get_conversation_session_state_command",
+                {"sessionId": "chat-0", "turnLimit": 160},
+            )
+            self.assertEqual(detail["sessionId"], "chat-0")
+            self.assertEqual(detail["totalTurns"], 40)
+            self.assertEqual(detail["returnedTurns"], 40)
+            self.assertFalse(detail["hasEarlierTurns"])
+
+            backend.dispatch(
+                "save_conversation_state_command",
+                {
+                    "storageMode": "nas",
+                    "activeChatSessionId": "chat-1",
+                    "chatSessions": sessions,
+                    "chatSessionTranscripts": {
+                        "chat-1": [
+                            {
+                                "id": "chat-1-new",
+                                "role": "assistant",
+                                "title": "Newest turn",
+                                "createdAt": "2026-07-24T11:00:00+00:00",
+                            }
+                        ]
+                    },
+                    "mergeExistingTranscripts": True,
+                },
+            )
+            merged = backend.dispatch("get_conversation_state_command", {})
+            self.assertEqual(len(merged["chatSessionTranscripts"]["chat-0"]), 40)
+            self.assertEqual(merged["chatSessionTranscripts"]["chat-1"][0]["id"], "chat-1-new")
+
+    def test_neyvia_conversation_commands_use_durable_unified_store(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+
+            chat = backend.dispatch(
+                "create_neyvia_conversation_command",
+                {"kind": "chat", "titleMode": "automatic"},
+            )
+            backend.dispatch(
+                "append_neyvia_conversation_turn_command",
+                {
+                    "conversationId": chat["conversationId"],
+                    "role": "user",
+                    "content": "Design a crash-proof Context Atlas.",
+                    "expectedRevision": chat["revision"],
+                },
+            )
+            orchestration = backend.dispatch(
+                "create_neyvia_conversation_command",
+                {"kind": "orchestration", "title": "Build the Constellation"},
+            )
+            graph = backend.dispatch(
+                "create_neyvia_orchestration_plan_command",
+                {
+                    "conversationId": orchestration["conversationId"],
+                    "tasks": [
+                        {"id": "research", "title": "Research", "assignedScope": ["docs"]},
+                        {"id": "build", "title": "Build", "dependencies": ["research"], "assignedScope": ["src"]},
+                    ],
+                },
+            )
+            branch = backend.dispatch(
+                "create_neyvia_question_branch_command",
+                {"parentConversationId": chat["conversationId"], "question": "Which context is relevant?"},
+            )
+            search = backend.dispatch("get_neyvia_conversations_command", {"query": "Context Atlas"})
+
+            self.assertEqual(graph["nodes"][1]["wave"], 1)
+            self.assertTrue(branch["capabilityPolicy"]["readOnly"])
+            self.assertEqual(search["results"][0]["conversationId"], chat["conversationId"])
+            restarted = FluxioWebBackend(root, root)
+            snapshot = restarted.dispatch("get_neyvia_conversations_command", {})
+            self.assertEqual(len(snapshot["conversations"]), 3)
+
+    def test_attention_inbox_commands_are_durable_through_backend(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+            conversation = backend.dispatch(
+                "create_neyvia_conversation_command",
+                {"kind": "chat", "title": "Review provider output"},
+            )
+            backend.dispatch(
+                "set_neyvia_conversation_project_command",
+                {
+                    "conversationId": conversation["conversationId"],
+                    "projectId": "project_neyvia",
+                },
+            )
+            settled = backend.dispatch(
+                "settle_neyvia_conversation_command",
+                {
+                    "conversationId": conversation["conversationId"],
+                    "settlementReason": "accepted",
+                },
+            )
+            inbox = backend.dispatch(
+                "get_neyvia_attention_inbox_command",
+                {"projectId": "project_neyvia"},
+            )
+
+            self.assertEqual(inbox["schema"], "neyvia.attention.inbox.v1")
+            self.assertEqual(inbox["counts"]["settled"], 1)
+            self.assertEqual(settled["projectId"], "project_neyvia")
+
+    def test_neyvia_conversation_command_pages_large_history(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+            conversation = backend.dispatch(
+                "create_neyvia_conversation_command",
+                {"kind": "chat", "title": "Paged history"},
+            )
+            for index in range(7):
+                backend.neyvia_mcp.conversations.append_turn(
+                    conversation["conversationId"],
+                    role="user",
+                    content=f"Message {index}",
+                    turn_id=f"paged-turn-{index}",
+                    now=f"2026-07-24T05:00:0{index}Z",
+                )
+
+            newest = backend.dispatch(
+                "get_neyvia_conversation_command",
+                {
+                    "conversationId": conversation["conversationId"],
+                    "turnLimit": 3,
+                },
+            )
+            older = backend.dispatch(
+                "get_neyvia_conversation_command",
+                {
+                    "conversationId": conversation["conversationId"],
+                    "turnLimit": 3,
+                    "beforeTurnId": newest["turnPage"]["beforeTurnId"],
+                },
+            )
+
+            self.assertEqual(
+                [turn["content"] for turn in newest["turns"]],
+                ["Message 4", "Message 5", "Message 6"],
+            )
+            self.assertEqual(
+                [turn["content"] for turn in older["turns"]],
+                ["Message 1", "Message 2", "Message 3"],
+            )
+            self.assertEqual(newest["turnPage"]["totalTurns"], 7)
+            self.assertTrue(newest["turnPage"]["hasEarlierTurns"])
+
+    def test_agent_chat_persists_exact_legacy_turn_ids_and_replays_runtime_result(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+            payload = {
+                "runtime": "codex",
+                "message": "Connect this live exchange to SQLite.",
+                "workspaceId": "workspace_primary",
+                "sessionId": "chat-live-sqlite",
+                "conversationId": "chat-live-sqlite",
+                "userTurnId": "chat-turn-live-user",
+                "assistantTurnId": "chat-turn-live-assistant",
+                "requestStartedAt": "2026-07-21T10:30:00Z",
+                "route": {
+                    "role": "executor",
+                    "provider": "openai-codex",
+                    "model": "gpt-5.6-sol",
+                    "effort": "high",
+                },
+            }
+            runtime_result = {
+                "reply": "The live exchange is now durable.",
+                "runtime": "codex",
+                "sessionId": "chat-live-sqlite",
+                "route": payload["route"],
+                "status": "completed",
+                "elapsedMs": 42,
+                "toolTimeline": [],
+                "filesChanged": [],
+            }
+            compartment = {
+                "sessionId": "chat-live-sqlite",
+                "state": "completed",
+                "runtime": "codex",
+                "route": payload["route"],
+            }
+
+            with mock.patch.object(backend, "_run_codex_chat", return_value=runtime_result) as runtime_mock:
+                with mock.patch.object(backend, "_save_chat_compartment", return_value=compartment):
+                    first = backend._run_agent_chat(payload)
+                    replay = backend._run_agent_chat(payload)
+
+            conversation = backend.neyvia_mcp.conversations.get_conversation(
+                "chat-live-sqlite",
+                include_turns=True,
+            )
+            self.assertEqual(runtime_mock.call_count, 1)
+            self.assertEqual(first["conversationPersistence"]["status"], "persisted")
+            self.assertEqual(replay["conversationPersistence"]["status"], "replayed")
+            self.assertEqual(replay["reply"], "The live exchange is now durable.")
+            self.assertEqual(
+                [turn["turnId"] for turn in conversation["turns"]],
+                ["chat-turn-live-user", "chat-turn-live-assistant"],
+            )
+            self.assertEqual(
+                [turn["source"] for turn in conversation["turns"]],
+                ["operator-submitted", "backend-runtime-reply"],
+            )
+            imported = backend.neyvia_mcp.conversations.import_legacy_state(
+                {
+                    "chatSessions": [
+                        {
+                            "id": "chat-live-sqlite",
+                            "workspaceId": "workspace_primary",
+                            "title": "Connect this live exchange to SQLite",
+                        }
+                    ],
+                    "chatSessionTranscripts": {
+                        "chat-live-sqlite": [
+                            {
+                                "id": "chat-turn-live-user",
+                                "role": "user",
+                                "title": "Connect this live exchange to SQLite.",
+                                "source": "operator-submitted",
+                            },
+                            {
+                                "id": "chat-turn-live-assistant",
+                                "role": "assistant",
+                                "title": "The live exchange is now durable.",
+                                "source": "backend-runtime-reply",
+                            },
+                        ]
+                    },
+                }
+            )
+            self.assertEqual(imported["importedConversations"], 0)
+            self.assertEqual(imported["importedTurns"], 0)
+            self.assertEqual(imported["skippedTurns"], 2)
+
+    def test_duplicate_agent_chat_requests_share_one_runtime_execution(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+            payload = {
+                "runtime": "codex",
+                "message": "Return one durable reply.",
+                "workspaceId": "workspace_primary",
+                "sessionId": "chat-concurrent",
+                "conversationId": "chat-concurrent",
+                "userTurnId": "chat-concurrent-user",
+                "assistantTurnId": "chat-concurrent-assistant",
+            }
+            runtime_result = {
+                "reply": "One execution.",
+                "runtime": "codex",
+                "sessionId": "chat-concurrent",
+                "status": "completed",
+                "elapsedMs": 50,
+                "toolTimeline": [],
+                "filesChanged": [],
+            }
+            barrier = threading.Barrier(3)
+            results: list[dict[str, object]] = []
+            failures: list[BaseException] = []
+
+            def run_request() -> None:
+                try:
+                    barrier.wait(timeout=2)
+                    results.append(backend._run_agent_chat(dict(payload)))
+                except BaseException as exc:
+                    failures.append(exc)
+
+            def run_runtime(_: dict[str, object]) -> dict[str, object]:
+                time.sleep(0.1)
+                return dict(runtime_result)
+
+            with mock.patch.object(
+                backend,
+                "_run_codex_chat",
+                side_effect=run_runtime,
+            ) as runtime_mock:
+                with mock.patch.object(
+                    backend,
+                    "_save_chat_compartment",
+                    return_value={"state": "completed"},
+                ):
+                    workers = [
+                        threading.Thread(target=run_request)
+                        for _ in range(2)
+                    ]
+                    for worker in workers:
+                        worker.start()
+                    barrier.wait(timeout=2)
+                    for worker in workers:
+                        worker.join(timeout=3)
+
+            self.assertEqual(failures, [])
+            self.assertEqual(runtime_mock.call_count, 1)
+            self.assertEqual(len(results), 2)
+            self.assertEqual(
+                {
+                    result["conversationPersistence"]["status"]
+                    for result in results
+                },
+                {"persisted", "replayed"},
+            )
+
     def test_chat_compartment_records_messages_and_runtime_lanes(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
@@ -667,6 +1180,109 @@ class FluxioWebBackendTests(unittest.TestCase):
 
             openclaw_mock.assert_called_once()
             self.assertEqual(result["runtime"], "openclaw")
+
+    def test_openai_codex_route_continues_through_codex_when_delegated_runtime_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+            codex_result = {
+                "sessionId": "fallback-chat",
+                "reply": "NEYVIA_DESKTOP_ROUTE_OK",
+                "runtime": "codex",
+                "route": {
+                    "provider": "openai-codex",
+                    "model": "gpt-5.6-sol",
+                    "effort": "high",
+                },
+                "toolTimeline": [],
+                "filesChanged": [],
+            }
+
+            with mock.patch.object(
+                backend,
+                "_run_hermes_chat",
+                side_effect=RuntimeError("Hermes refresh token is stale."),
+            ) as hermes_mock:
+                with mock.patch(
+                    "grant_agent.web_backend._codex_cli_login_status",
+                    return_value={"authenticated": True, "source": "codex-cli"},
+                ):
+                    with mock.patch.object(
+                        backend,
+                        "_run_codex_chat",
+                        return_value=codex_result,
+                    ) as codex_mock:
+                        with mock.patch.object(
+                            backend,
+                            "_save_chat_compartment",
+                            return_value={"sessionId": "fallback-chat"},
+                        ):
+                            result = backend._run_agent_chat(
+                                {
+                                    "runtime": "hermes",
+                                    "message": "Continue even if Hermes auth is stale.",
+                                    "route": {
+                                        "provider": "openai-codex",
+                                        "model": "gpt-5.6-sol",
+                                        "effort": "high",
+                                    },
+                                }
+                            )
+
+            hermes_mock.assert_called_once()
+            codex_mock.assert_called_once()
+            self.assertEqual(result["runtime"], "codex")
+            self.assertEqual(result["requestedRuntime"], "hermes")
+            self.assertEqual(result["runtimeFallback"]["from"], "hermes")
+            self.assertEqual(result["runtimeFallback"]["to"], "codex")
+            self.assertEqual(result["toolTimeline"][0]["kind"], "runtime.fallback")
+
+    def test_codex_cli_resolver_prefers_latest_desktop_app_binary(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            local_app_data = pathlib.Path(temp_dir)
+            codex_bin = local_app_data / "OpenAI" / "Codex" / "bin"
+            older = codex_bin / "older" / "codex.exe"
+            newer = codex_bin / "newer" / "codex.exe"
+            stable = codex_bin / "codex.exe"
+            older.parent.mkdir(parents=True)
+            newer.parent.mkdir(parents=True)
+            older.write_bytes(b"older")
+            newer.write_bytes(b"newer")
+            stable.write_bytes(b"stable")
+            os.utime(older, (1, 1))
+            os.utime(newer, (2, 2))
+
+            with mock.patch.dict(
+                "os.environ",
+                {
+                    "LOCALAPPDATA": str(local_app_data),
+                    "APPDATA": "",
+                    "NEYVIA_CODEX_CLI": "",
+                },
+            ):
+                with mock.patch(
+                    "grant_agent.web_backend.shutil.which",
+                    return_value=None,
+                ):
+                    resolved = web_backend._resolve_codex_cli()
+
+            self.assertEqual(resolved, str(newer))
+
+    def test_windows_read_only_chat_state_uses_short_local_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            local_app_data = pathlib.Path(temp_dir) / "local"
+            long_workspace = pathlib.Path(temp_dir) / ("workspace-" + ("x" * 180))
+            with mock.patch.dict(
+                "os.environ",
+                {"LOCALAPPDATA": str(local_app_data)},
+            ):
+                with mock.patch("grant_agent.web_backend.os.name", "nt"):
+                    state_root = web_backend._read_only_chat_state_root(
+                        long_workspace
+                    )
+
+            self.assertTrue(state_root.is_relative_to(local_app_data))
+            self.assertLess(len(str(state_root)), len(str(long_workspace)))
 
     def test_chat_compartment_records_executable_comment_receipt(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -958,6 +1574,57 @@ class FluxioWebBackendTests(unittest.TestCase):
             self.assertIn("provider_routes", category_ids)
             self.assertIn("authenticated_phone_agent", category_ids)
 
+    def test_security_delegation_requires_provider_and_executable_runtime(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            credential_only = {
+                "schema": "neyvia.cli_catalog/1",
+                "entries": [
+                    {
+                        "runtimeId": "claude-code",
+                        "state": "available_to_install",
+                    }
+                ],
+            }
+            runnable = {
+                "schema": "neyvia.cli_catalog/1",
+                "entries": [
+                    {
+                        "runtimeId": "openclaw",
+                        "state": "detected_ready",
+                    }
+                ],
+            }
+
+            with (
+                mock.patch(
+                    "grant_agent.web_backend._provider_presence",
+                    return_value={"openai-codex": True},
+                ),
+                mock.patch(
+                    "grant_agent.cli_catalog.build_catalog",
+                    return_value=credential_only,
+                ),
+            ):
+                blocked = _provider_delegation_readiness(root)
+
+            with (
+                mock.patch(
+                    "grant_agent.web_backend._provider_presence",
+                    return_value={"openai-codex": True},
+                ),
+                mock.patch(
+                    "grant_agent.cli_catalog.build_catalog",
+                    return_value=runnable,
+                ),
+            ):
+                ready = _provider_delegation_readiness(root)
+
+            self.assertFalse(blocked["ready"])
+            self.assertIn("no execution-ready runtime", blocked["detail"])
+            self.assertTrue(ready["ready"])
+            self.assertEqual(ready["readyRuntimes"], ["openclaw"])
+
     def test_provider_secret_presence_uses_session_memory(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
@@ -1063,6 +1730,54 @@ class FluxioWebBackendTests(unittest.TestCase):
                 )
 
             self.assertTrue(presence["opencode-go"])
+
+    def test_openrouter_oauth_pkce_connects_through_one_time_callback(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+            with mock.patch.dict(
+                "grant_agent.web_backend._OPENROUTER_OAUTH_SESSIONS",
+                {},
+                clear=True,
+            ):
+                started = backend.dispatch(
+                    "start_openrouter_oauth_command",
+                    {"callbackBaseUrl": "http://127.0.0.1:47880"},
+                )
+                parsed_auth = web_backend.urlparse(started["authUrl"])
+                auth_query = web_backend.parse_qs(parsed_auth.query)
+
+                self.assertEqual(started["method"], "oauth-pkce")
+                self.assertEqual(parsed_auth.netloc, "openrouter.ai")
+                self.assertEqual(auth_query["code_challenge_method"], ["S256"])
+                self.assertNotIn("code_verifier", started["authUrl"])
+                self.assertIn(started["sessionId"], auth_query["callback_url"][0])
+
+                with mock.patch(
+                    "grant_agent.web_backend._exchange_openrouter_authorization_code",
+                    return_value="test-openrouter-key",
+                ) as exchange_mock:
+                    completed = backend.complete_openrouter_oauth_callback(
+                        session_id=started["sessionId"],
+                        code="authorization-code",
+                    )
+
+                self.assertTrue(completed["authenticated"])
+                exchange_mock.assert_called_once()
+                status = backend.dispatch("get_openrouter_oauth_status_command", {})
+                self.assertTrue(status["authenticated"])
+                self.assertFalse(status["active"])
+
+    def test_openrouter_oauth_rejects_non_https_remote_callback(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+
+            with self.assertRaisesRegex(RuntimeError, "HTTPS or a localhost callback"):
+                backend.dispatch(
+                    "start_openrouter_oauth_command",
+                    {"callbackBaseUrl": "http://example.test"},
+                )
 
     def test_web_backend_prepends_packaged_runtime_bin_to_cli_path(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1233,10 +1948,45 @@ class FluxioWebBackendTests(unittest.TestCase):
             backend = FluxioWebBackend(root, root)
 
             with mock.patch.dict("os.environ", {"HOME": str(home), "OPENCLAW_STATE_DIR": str(home / ".openclaw")}):
-                status = backend.dispatch("get_openai_codex_oauth_status_command", {})
+                with mock.patch(
+                    "grant_agent.web_backend._wsl_hermes_openai_codex_status",
+                ) as hermes_probe:
+                    status = backend.dispatch("get_openai_codex_oauth_status_command", {})
 
             self.assertTrue(status["authenticated"])
             self.assertEqual(status["source"], "openclaw-auth-profile")
+            self.assertTrue(status["hermesStatus"]["probeSkipped"])
+            hermes_probe.assert_not_called()
+
+    def test_web_backend_prefers_authenticated_codex_cli_over_stale_runtime_profiles(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+
+            with mock.patch(
+                "grant_agent.web_backend._codex_cli_login_status",
+                return_value={
+                    "authenticated": True,
+                    "source": "codex-cli-chatgpt",
+                    "message": "Logged in using ChatGPT",
+                },
+            ):
+                with mock.patch(
+                    "grant_agent.web_backend._provider_presence",
+                    return_value={"openai-codex": True},
+                ):
+                    with mock.patch(
+                        "grant_agent.web_backend._wsl_hermes_openai_codex_status",
+                    ) as hermes_probe:
+                        status = backend.dispatch(
+                            "get_openai_codex_oauth_status_command",
+                            {},
+                        )
+
+            self.assertTrue(status["authenticated"])
+            self.assertEqual(status["source"], "codex-cli-chatgpt")
+            self.assertTrue(status["codexStatus"]["authenticated"])
+            hermes_probe.assert_not_called()
 
     def test_web_backend_reports_openai_codex_hermes_auth_store(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1321,14 +2071,16 @@ class FluxioWebBackendTests(unittest.TestCase):
             workspace.mkdir()
             backend = FluxioWebBackend(root, root)
             calls: list[list[str]] = []
+            call_kwargs: list[dict[str, object]] = []
 
             def fake_capture(args, **kwargs):
                 calls.append(list(args))
+                call_kwargs.append(dict(kwargs))
                 output_path = pathlib.Path(args[args.index("--output-last-message") + 1])
                 output_path.write_text("pong", encoding="utf-8")
                 return {"type": "turn.completed"}, '{"type":"turn.completed"}', "", 35
 
-            with mock.patch("grant_agent.web_backend.shutil.which", return_value="codex"):
+            with mock.patch("grant_agent.web_backend._resolve_codex_cli", return_value="codex"):
                 with mock.patch("grant_agent.web_backend._run_process_capture", side_effect=fake_capture):
                     result = backend.dispatch(
                         "send_agent_chat_command",
@@ -1351,6 +2103,14 @@ class FluxioWebBackendTests(unittest.TestCase):
             self.assertEqual(result["reply"], "pong")
             self.assertEqual(calls[-1][1], "exec")
             self.assertIn("gpt-5.3-codex", calls[-1])
+            self.assertEqual(calls[-1][-1], "-")
+            self.assertIn("Latest user message:", str(call_kwargs[-1]["stdin_text"]))
+            self.assertIn("User: hello", str(call_kwargs[-1]["stdin_text"]))
+            self.assertIn("--config", calls[-1])
+            self.assertEqual(
+                calls[-1][calls[-1].index("--config") + 1],
+                'model_reasoning_effort="medium"',
+            )
 
     def test_agent_chat_prefers_minimax_portal_when_oauth_profile_is_connected(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1440,6 +2200,52 @@ class FluxioWebBackendTests(unittest.TestCase):
             self.assertEqual(proof["runtime"], "hermes")
             self.assertEqual(proof["provider"], "minimax-oauth")
             self.assertEqual(proof["model"], "MiniMax-M3")
+
+    def test_hermes_chat_maps_runtime_provider_alias_to_codex_route(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            backend = FluxioWebBackend(root, root)
+            calls: list[list[str]] = []
+
+            def fake_capture(args, **kwargs):
+                calls.append(list(args))
+                payload = {"reply": "# Vibe Coding Platform"}
+                return payload, json.dumps(payload), "", 25
+
+            with mock.patch("grant_agent.web_backend.shutil.which", return_value="hermes"):
+                with mock.patch(
+                    "grant_agent.web_backend._run_process_capture",
+                    side_effect=fake_capture,
+                ):
+                    result = backend.dispatch(
+                        "send_agent_chat_command",
+                        {
+                            "payload": {
+                                "runtime": "hermes",
+                                "harnessId": "fluxio-hybrid",
+                                "message": "Inspect README.md only.",
+                                "workspacePath": str(workspace),
+                                "route": {
+                                    "role": "executor",
+                                    "provider": "hermes",
+                                },
+                            }
+                        },
+                    )
+
+            self.assertEqual(result["runtime"], "hermes")
+            self.assertEqual(result["route"]["provider"], "openai-codex")
+            self.assertEqual(result["route"]["model"], "gpt-5.6-sol")
+            self.assertEqual(
+                calls[-1][calls[-1].index("--provider") + 1],
+                "openai-codex",
+            )
+            self.assertEqual(
+                calls[-1][calls[-1].index("--model") + 1],
+                "gpt-5.6-sol",
+            )
 
     def test_agent_chat_extracts_runtime_model_message_from_json_string_reply(self) -> None:
         from grant_agent.web_backend import _extract_model_reply
@@ -3601,6 +4407,29 @@ class FluxioWebBackendTests(unittest.TestCase):
             self.assertEqual(refreshed["skillLibrary"]["userInstalledSkills"][0]["skillId"], "operator-skill")
             self.assertEqual(build_summary.call_count, 2)
 
+    def test_builder_surface_full_summary_bypasses_stale_full_snapshot_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+            with mock.patch.object(
+                backend,
+                "_build_control_room_summary",
+                side_effect=[
+                    {"schema": "fluxio.control_room.summary.v1", "missions": []},
+                    {"schema": "fluxio.control_room.summary.v1", "missions": [{"mission_id": "mission_live"}]},
+                ],
+            ) as build_summary:
+                backend.dispatch("get_control_room_summary_command", {"root": str(root)})
+                refreshed = backend.dispatch(
+                    "get_control_room_summary_command",
+                    {"root": str(root), "reason": "builder_surface_full_summary"},
+                )
+
+            self.assertEqual(refreshed["summaryCache"]["status"], "forced-refresh")
+            self.assertEqual(refreshed["summaryCache"]["freshness"], "builder-surface-request")
+            self.assertEqual(refreshed["missions"][0]["mission_id"], "mission_live")
+            self.assertEqual(build_summary.call_count, 2)
+
     def test_control_room_summary_command_loads_matching_persisted_full_snapshot_after_restart(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
@@ -4513,6 +5342,47 @@ class FluxioWebBackendTests(unittest.TestCase):
                 MISSION_START_TIMEOUT_SECONDS,
             )
 
+    def test_save_workspace_profile_command_skips_full_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+
+            saved = {"workspace": {"workspace_id": "workspace_123"}}
+            with mock.patch.object(backend, "_run_cli", return_value=saved) as run_cli:
+                result = backend.dispatch(
+                    "save_workspace_profile_command",
+                    {
+                        "name": "Fluxio project",
+                        "path": str(root),
+                        "defaultRuntime": "hermes",
+                    },
+                )
+
+            self.assertEqual(result, saved)
+            self.assertEqual(run_cli.call_args.args[1], "workspace-save")
+            self.assertIn("--skip-snapshot", run_cli.call_args.args[2])
+            self.assertEqual(run_cli.call_args.kwargs["timeout"], 180)
+
+    def test_start_control_room_mission_command_omits_unconfigured_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+
+            with mock.patch.object(backend, "_run_cli", return_value={"ok": True}) as run_cli:
+                backend.dispatch(
+                    "start_control_room_mission_command",
+                    {
+                        "workspaceId": "workspace_123",
+                        "runtime": "openclaw",
+                        "objective": "Run the mission without a timer.",
+                        "mode": "Autopilot",
+                    },
+                )
+
+            command_args = run_cli.call_args.args[2]
+            self.assertIn("--launch-async", command_args)
+            self.assertNotIn("--budget-hours", command_args)
+
     def test_serve_artifact_requires_login_session(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
@@ -4625,6 +5495,10 @@ class FluxioWebBackendTests(unittest.TestCase):
             self.assertEqual(run_cli.call_args.args[1], "mission-quickstart")
             self.assertIn("--turn-mode", command_args)
             self.assertEqual(command_args[command_args.index("--turn-mode") + 1], "plan")
+            self.assertEqual(
+                run_cli.call_args.kwargs["extra_env"],
+                {"FLUXIO_MISSION_DISPATCH_MODE": "cluster_worker"},
+            )
 
             with mock.patch.object(backend, "_run_cli", return_value={"ok": True}) as run_cli:
                 backend.dispatch(
@@ -4641,6 +5515,75 @@ class FluxioWebBackendTests(unittest.TestCase):
                 )
             command_args = run_cli.call_args.args[2]
             self.assertNotIn("--turn-mode", command_args)
+            self.assertNotIn("--budget-hours", command_args)
+
+            with mock.patch.object(backend, "_run_cli", return_value={"ok": True}) as run_cli:
+                backend.dispatch(
+                    "quickstart_control_room_mission_command",
+                    {"objective": "Build a landing page.", "budgetHours": 2},
+                )
+            command_args = run_cli.call_args.args[2]
+            self.assertEqual(command_args[command_args.index("--budget-hours") + 1], "2.0")
+
+    def test_quickstart_mission_command_dedupes_retried_client_launch_token(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+            first_started = threading.Event()
+            release_first = threading.Event()
+            results: dict[str, dict] = {}
+            errors: list[BaseException] = []
+
+            def run_cli_once(*_args, **_kwargs):
+                first_started.set()
+                self.assertTrue(release_first.wait(2.0))
+                return {
+                    "mission": {
+                        "mission_id": "mission_once",
+                        "missionId": "mission_once",
+                    },
+                    "launchedAsync": True,
+                    "dispatch": {
+                        "jobId": "job_mission_once",
+                        "queue": "cluster_registry",
+                        "worker": "grant_agent.worker",
+                    },
+                }
+
+            def dispatch_quickstart(name: str) -> None:
+                try:
+                    results[name] = backend.dispatch(
+                        "quickstart_control_room_mission_command",
+                        {
+                            "objective": "Build the HAPS AUV simulator.",
+                            "turnMode": "standard",
+                            "clientLaunchToken": "quickstart-token-123",
+                        },
+                    )
+                except BaseException as exc:  # pragma: no cover - test failure path
+                    errors.append(exc)
+
+            with mock.patch.object(backend, "_run_cli", side_effect=run_cli_once) as run_cli:
+                first = threading.Thread(target=dispatch_quickstart, args=("first",))
+                first.start()
+                self.assertTrue(first_started.wait(2.0))
+
+                second = threading.Thread(target=dispatch_quickstart, args=("second",))
+                second.start()
+                time.sleep(0.05)
+                release_first.set()
+                first.join(2.0)
+                second.join(2.0)
+
+            self.assertFalse(first.is_alive())
+            self.assertFalse(second.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(run_cli.call_count, 1)
+            self.assertEqual(results["first"]["idempotency"]["status"], "created")
+            self.assertEqual(results["second"]["idempotency"]["status"], "duplicate")
+            self.assertEqual(results["first"]["mission"]["mission_id"], "mission_once")
+            self.assertEqual(results["second"]["mission_id"], "mission_once")
+            self.assertEqual(results["second"]["dispatch"]["jobId"], "job_mission_once")
 
     def test_apply_control_room_mission_action_resume_uses_async_dispatch(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

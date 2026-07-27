@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -10,7 +11,8 @@ from pathlib import Path
 from typing import Any
 import uuid
 
-from .models import Mission, WorkspaceProfile, utc_now_iso
+from .mission_receipts import append_mission_receipt
+from .models import Mission, MissionEvent, StuckMissionReceipt, WorkspaceProfile, utc_now_iso
 from .platform_config import platform_config
 
 TERMINAL_STATUSES = {"completed", "failed", "stopped", "archived"}
@@ -48,6 +50,9 @@ PROBLEM_REGISTRY_LIMIT = 200
 GENERATED_RUN_RETENTION_MINUTES = 60
 GENERATED_RUN_RETENTION_MIN_BYTES = 20 * 1024 * 1024 * 1024
 GENERATED_RUN_RETENTION_MAX_DELETE_PER_PASS = 6000
+FAKE_RUNNING_STOP_REASON = "fake_running_no_output"
+FAKE_RUNNING_THRESHOLD_MINUTES = 120
+FAKE_RUNNING_EVENT_LIMIT = 12
 
 
 def _parse_time(value: object) -> datetime | None:
@@ -269,6 +274,210 @@ def _latest_runtime_cycles_by_mission(root: Path) -> dict[str, dict]:
             if mission_id:
                 latest[mission_id] = event
     return latest
+
+
+def _mission_event_stats_by_mission(root: Path) -> dict[str, dict[str, Any]]:
+    path = root / ".agent_control" / "mission_events.jsonl"
+    if not path.exists():
+        return {}
+    events_by_mission: dict[str, list[dict[str, Any]]] = {}
+    try:
+        handle = path.open("r", encoding="utf-8", errors="ignore")
+    except OSError:
+        return {}
+    with handle:
+        for line in handle:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            mission_id = str(event.get("mission_id") or event.get("missionId") or "").strip()
+            if mission_id:
+                events_by_mission.setdefault(mission_id, []).append(event)
+
+    stats: dict[str, dict[str, Any]] = {}
+    for mission_id, events in events_by_mission.items():
+        missing_count = 0
+        missing_streak = 0
+        artifact_gate_status = ""
+        for event in events:
+            metadata = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
+            gate = str(metadata.get("artifactGateStatus") or metadata.get("artifact_gate_status") or "").strip()
+            if gate == "missing_required_output":
+                missing_count += 1
+        for event in reversed(events):
+            metadata = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
+            gate = str(metadata.get("artifactGateStatus") or metadata.get("artifact_gate_status") or "").strip()
+            if gate != "missing_required_output":
+                break
+            artifact_gate_status = gate
+            missing_streak += 1
+        stats[mission_id] = {
+            "eventCount": len(events),
+            "missingOutputEventCount": missing_count,
+            "missingOutputStreak": missing_streak,
+            "artifactGateStatus": artifact_gate_status,
+            "latestEvents": events[-FAKE_RUNNING_EVENT_LIMIT:],
+        }
+    return stats
+
+
+def evaluate_fake_running_mission(
+    mission: Mission,
+    *,
+    stats: dict[str, dict[str, Any]],
+    now: datetime,
+    threshold_minutes: int = FAKE_RUNNING_THRESHOLD_MINUTES,
+) -> dict[str, Any] | None:
+    status = str(mission.state.status or "").strip().lower()
+    if status not in {"running", "launching"}:
+        return None
+    elapsed_minutes = _age_minutes(mission.created_at, now)
+    if elapsed_minutes is None or elapsed_minutes < max(1, threshold_minutes):
+        return None
+    if mission.proof.changed_files or mission.proof.artifacts:
+        return None
+
+    sessions = list(mission.delegated_runtime_sessions or [])
+    if any(
+        _session_pid_alive(session) or _session_has_fresh_remote_lease(session, now)
+        for session in sessions
+    ):
+        return None
+    mission_stats = stats.get(mission.mission_id, {})
+    missing_streak = int(mission_stats.get("missingOutputStreak") or 0)
+    if not sessions and missing_streak < 2:
+        return None
+
+    artifact_gate_status = str(
+        mission_stats.get("artifactGateStatus") or "missing_required_output"
+    )
+    return {
+        "missionId": mission.mission_id,
+        "elapsedMinutes": elapsed_minutes,
+        "artifactGateStatus": artifact_gate_status,
+        "missingOutputEventCount": int(mission_stats.get("missingOutputEventCount") or 0),
+        "missingOutputStreak": missing_streak,
+        "latestEvents": list(mission_stats.get("latestEvents") or []),
+        "evidence": [
+            f"elapsedMinutes={elapsed_minutes}",
+            f"missingOutputStreak={missing_streak}",
+            f"artifactGateStatus={artifact_gate_status}",
+            f"delegatedSessionCount={len(sessions)}",
+            "liveProcessCount=0",
+            "changedFileCount=0",
+            "artifactCount=0",
+        ],
+    }
+
+
+def _latest_mission_async_log(root: Path, mission_id: str) -> tuple[str, str]:
+    directory = root / ".agent_control" / "mission_async"
+    if not directory.exists():
+        return "", ""
+    candidates = sorted(
+        directory.glob(f"*{mission_id}*.log"),
+        key=lambda path: path.stat().st_mtime if path.exists() else 0,
+    )
+    if not candidates:
+        return "", ""
+    path = candidates[-1]
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return str(path), ""
+    return str(path), text[-4000:]
+
+
+def enforce_fake_running_missions(
+    *,
+    root: Path,
+    store: Any,
+    threshold_minutes: int = FAKE_RUNNING_THRESHOLD_MINUTES,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    current = now or datetime.now(timezone.utc)
+    missions = store.load_missions()
+    stats = _mission_event_stats_by_mission(root)
+    records: list[dict[str, Any]] = []
+    changed = False
+    for mission in missions:
+        result = evaluate_fake_running_mission(
+            mission,
+            stats=stats,
+            now=current,
+            threshold_minutes=threshold_minutes,
+        )
+        if result is None:
+            continue
+        log_path, last_stdout = _latest_mission_async_log(root, mission.mission_id)
+        mission.state.status = "blocked"
+        mission.state.stop_reason = FAKE_RUNNING_STOP_REASON
+        mission.state.last_error = FAKE_RUNNING_STOP_REASON
+        mission.state.planner_loop_status = "paused"
+        mission.planner_loop_status = "paused"
+        mission.updated_at = utc_now_iso()
+        if FAKE_RUNNING_STOP_REASON not in mission.proof.blocked_by:
+            mission.proof.blocked_by.append(FAKE_RUNNING_STOP_REASON)
+        mission.proof.summary = (
+            "Mission was blocked as fake-running: no changed files, no artifacts, "
+            "no live delegated process, and no recent required output."
+        )
+        next_action = (
+            "Review the stuck-mission receipt and runtime authentication, then run "
+            f"`python -m grant_agent.cli mission-action --root {root} "
+            f"--mission-id {mission.mission_id} --action resume --launch-async`."
+        )
+        proof_paths = [log_path] if log_path else []
+        receipt = StuckMissionReceipt(
+            receipt_id=f"stuck_{uuid.uuid4().hex[:12]}",
+            mission_id=mission.mission_id,
+            host=socket.gethostname() or "unknown",
+            runtime=mission.runtime_id or "unknown",
+            workspace=mission.workspace_id or "unknown",
+            status="blocked",
+            summary=mission.proof.summary,
+            decision="blocked",
+            stop_reason=FAKE_RUNNING_STOP_REASON,
+            artifact_gate_status=str(result["artifactGateStatus"]),
+            elapsed_minutes=int(result["elapsedMinutes"]),
+            missing_output_event_count=int(result["missingOutputEventCount"]),
+            changed_files=list(mission.proof.changed_files or []),
+            artifacts=list(mission.proof.artifacts or []),
+            latest_events=list(result["latestEvents"]),
+            last_stdout=last_stdout,
+            inputs={"thresholdMinutes": max(1, threshold_minutes)},
+            outputs={"decision": "blocked", "stopReason": FAKE_RUNNING_STOP_REASON},
+            proof_paths=proof_paths,
+            next_action=next_action,
+        )
+        receipt_payload = append_mission_receipt(root, receipt)
+        store.append_event(
+            MissionEvent(
+                mission_id=mission.mission_id,
+                kind="mission.fake_running_blocked",
+                message="Watchdog blocked a stale mission with no live process or required output.",
+                metadata={
+                    "stopReason": FAKE_RUNNING_STOP_REASON,
+                    "receiptId": receipt_payload["receipt_id"],
+                    "elapsedMinutes": result["elapsedMinutes"],
+                },
+            )
+        )
+        records.append(
+            {
+                "missionId": mission.mission_id,
+                "decision": "blocked",
+                "stopReason": FAKE_RUNNING_STOP_REASON,
+                "receiptId": receipt_payload["receipt_id"],
+            }
+        )
+        changed = True
+    if changed:
+        store.save_missions(missions)
+    return records
 
 
 def _route_roles(mission: Mission) -> set[str]:
@@ -726,11 +935,9 @@ def _parallel_lane_first_step(
             f" Workspace: {workspace_label}."
         )
     return (
-        "File-scope evidence is not available yet. Move the queued mission to a dedicated "
-        "`isolated_worktree` lane, launch it asynchronously, and require the first runtime pass "
-        "to report changed files or target paths before merge/reconciliation: run "
-        f"`python -m grant_agent.cli mission-action --root {root} --mission-id {mission.mission_id} "
-        "--action parallelize-worktree --launch-async`."
+        "Collect file-scope evidence before considering parallel worktrees. Keep the queued mission "
+        "waiting until the active and queued missions report changed files, planned target paths, or "
+        "isolated worktree roots that prove the scopes are disjoint."
         f" Workspace: {workspace_label}."
     )
 
@@ -794,7 +1001,34 @@ def _session_pid(session: Any) -> int:
 
 
 def _session_pid_alive(session: Any) -> bool:
-    return _pid_alive(_session_pid(session))
+    assigned_host = str(_session_effective_field(session, "assigned_host", "") or "").strip().lower()
+    local_host = (socket.gethostname() or "").strip().lower()
+    if assigned_host and local_host and assigned_host != local_host:
+        return False
+    if _pid_alive(_session_pid(session)):
+        return True
+    try:
+        supervisor_pid = int(_session_effective_field(session, "supervisor_pid", 0) or 0)
+    except (TypeError, ValueError):
+        supervisor_pid = 0
+    return _pid_alive(supervisor_pid)
+
+
+def _session_has_fresh_remote_lease(session: Any, now: datetime) -> bool:
+    status = _session_effective_status(session)
+    if status not in {"queued", "launching", "running", "waiting_for_approval"}:
+        return False
+    assigned_host = str(_session_effective_field(session, "assigned_host", "") or "").strip().lower()
+    local_host = (socket.gethostname() or "").strip().lower()
+    if not assigned_host or not local_host or assigned_host == local_host:
+        return False
+    lease_status = str(_session_effective_field(session, "lease_status", "") or "").strip().lower()
+    heartbeat = (
+        _session_effective_field(session, "worker_heartbeat_at", "")
+        or _session_effective_field(session, "heartbeat_at", "")
+    )
+    heartbeat_age = _age_minutes(heartbeat, now)
+    return lease_status in {"active", "claimed", "running"} and heartbeat_age is not None and heartbeat_age <= 5
 
 
 def _latest_session_from(sessions: list[Any]) -> Any | None:
@@ -812,6 +1046,11 @@ def _latest_session_from(sessions: list[Any]) -> Any | None:
 
 
 def _blocked_or_failed_first_step(root: Path, mission: Mission, stop_reason: str) -> str:
+    if stop_reason == FAKE_RUNNING_STOP_REASON:
+        return (
+            "Review the stuck-mission receipt, repair the worker/auth/output path, then resume the mission "
+            "from the control room."
+        )
     if stop_reason == "runtime_budget":
         return "Extend the mission run budget for unattended work, then resume it."
     if stop_reason in {"delegated_runtime_failed", "runtime_failed"}:
@@ -981,11 +1220,13 @@ def build_mission_watchdog_report(
     missions: list[Mission],
     workspaces: list[WorkspaceProfile],
     stale_minutes: int = 60,
+    fake_running_minutes: int = FAKE_RUNNING_THRESHOLD_MINUTES,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     current = now or datetime.now(timezone.utc)
     workspace_by_id = {item.workspace_id: item for item in workspaces}
     latest_runtime_cycles = _latest_runtime_cycles_by_mission(root)
+    fake_running_stats = _mission_event_stats_by_mission(root)
     issues: list[dict[str, Any]] = []
     artifact_readiness_by_mission = {
         mission.mission_id: build_planned_scope_artifacts(
@@ -999,6 +1240,25 @@ def build_mission_watchdog_report(
     active_by_workspace: dict[str, list[Mission]] = {}
     for mission in missions:
         status = str(mission.state.status or "").strip().lower()
+        fake_running = evaluate_fake_running_mission(
+            mission,
+            stats=fake_running_stats,
+            now=current,
+            threshold_minutes=fake_running_minutes,
+        )
+        if fake_running is not None:
+            issues.append(
+                _issue(
+                    mission=mission,
+                    severity="bad",
+                    kind="fake_running_mission",
+                    title="Mission appears active but has no live output path",
+                    detail="The mission has no live process, changed files, artifacts, or recent required output.",
+                    first_step="Run watchdog enforcement to block it and write a stuck-mission receipt.",
+                    evidence=list(fake_running["evidence"]),
+                    extra={"fakeRunning": fake_running},
+                )
+            )
         if status and status not in TERMINAL_STATUSES and status != "queued":
             active_by_workspace.setdefault(mission.workspace_id, []).append(mission)
 

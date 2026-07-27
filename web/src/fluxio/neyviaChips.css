@@ -1,0 +1,237 @@
+/* Tool chips and the type roles that carry state.
+   Companion to neyviaToolVisuals.js and neyviaWorkSurfaces.js.
+
+   Two decisions worth stating, because both were asked for directly.
+
+   Between glass and grey. A fully glassy chip fights the message behind it and
+   loses legibility over code blocks; a flat grey one reads as a disabled
+   control. What works is a mostly-opaque surface with a light top edge and a
+   small amount of blur — enough that the chip reads as sitting above the
+   transcript rather than punched into it. The transparency is driven by the
+   existing --neyvia-surface-opacity / --neyvia-surface-blur tokens, so the
+   chips follow the app's transparency setting rather than inventing their own.
+
+   Type carries state as well as colour. Colour alone fails for the roughly one
+   in twelve men with a colour vision deficiency, and fails again in a
+   screenshot pasted into a ticket. So a chip's state is also in its weight and
+   its letterform: running is italic-free but dimmed, success is normal weight
+   with a solid mark, failure is medium weight. */
+
+:root {
+  /* Chip surface, derived from the app's transparency setting. */
+  --neyvia-chip-bg: color-mix(
+    in srgb,
+    var(--neyvia-panel, #121415) calc(var(--neyvia-surface-opacity, 97%) * 0.9),
+    transparent
+  );
+  --neyvia-chip-line: color-mix(in srgb, var(--neyvia-text, #f2efe8) 14%, transparent);
+  --neyvia-chip-line-strong: color-mix(in srgb, var(--neyvia-text, #f2efe8) 26%, transparent);
+  --neyvia-chip-blur: max(4px, calc(var(--neyvia-surface-blur, 6px) * 0.75));
+
+  /* Type roles. A chip is not body text and must not be set like it. */
+  --neyvia-type-chip: 12.5px;
+  --neyvia-type-chip-meta: 10.5px;
+  --neyvia-type-chip-tracking: 0.005em;
+  --neyvia-type-meta-tracking: 0.02em;
+}
+
+/* —— chip —— */
+
+.neyvia-tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 11px 5px 7px;
+  border-radius: 999px;
+  font-size: var(--neyvia-type-chip);
+  letter-spacing: var(--neyvia-type-chip-tracking);
+  line-height: 1.35;
+  color: var(--neyvia-text, #f2efe8);
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--neyvia-text, #f2efe8) 7%, transparent) 0%, transparent 46%),
+    var(--neyvia-chip-bg);
+  border: 1px solid var(--neyvia-chip-line);
+  backdrop-filter: blur(var(--neyvia-chip-blur)) saturate(1.18);
+  -webkit-backdrop-filter: blur(var(--neyvia-chip-blur)) saturate(1.18);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.16),
+    inset 0 1px 0 color-mix(in srgb, var(--neyvia-text, #f2efe8) 6%, transparent);
+  transition:
+    border-color var(--neyvia-motion-fast, 160ms) var(--neyvia-motion-ease-out, ease),
+    transform var(--neyvia-motion-fast, 160ms) var(--neyvia-motion-ease-out, ease);
+}
+
+.neyvia-tool-chip:hover {
+  border-color: var(--neyvia-chip-line-strong);
+  transform: translateY(-1px);
+}
+
+/* The mark: a filled disc carrying the tool's icon and the phase's colour. */
+.neyvia-tool-chip > .neyvia-tool-chip-mark {
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--neyvia-chip-accent, var(--neyvia-accent, #d6a84f));
+  background: color-mix(in srgb, var(--neyvia-chip-accent, var(--neyvia-accent, #d6a84f)) 20%, transparent);
+}
+
+/* Target / detail line — monospace and quiet, so the human name reads first. */
+.neyvia-tool-chip > .neyvia-tool-chip-meta {
+  font-family: var(--neyvia-font-mono, ui-monospace, "Cascadia Code", Consolas, monospace);
+  font-size: var(--neyvia-type-chip-meta);
+  letter-spacing: var(--neyvia-type-meta-tracking);
+  color: color-mix(in srgb, var(--neyvia-text, #f2efe8) 52%, transparent);
+}
+
+/* —— phases —— colour plus a second, non-colour signal —— */
+
+.neyvia-tool-chip[data-phase="running"] {
+  --neyvia-chip-accent: var(--neyvia-info, #48b6f0);
+  color: color-mix(in srgb, var(--neyvia-text, #f2efe8) 82%, transparent);
+}
+
+.neyvia-tool-chip[data-phase="success"] {
+  --neyvia-chip-accent: var(--neyvia-ok, #3ecf8e);
+  border-color: color-mix(in srgb, var(--neyvia-ok, #3ecf8e) 30%, var(--neyvia-chip-line));
+}
+
+.neyvia-tool-chip[data-phase="error"] {
+  --neyvia-chip-accent: var(--neyvia-danger, #f4586e);
+  border-color: color-mix(in srgb, var(--neyvia-danger, #f4586e) 34%, var(--neyvia-chip-line));
+  font-weight: 500;
+}
+
+/* —— kind —— tools, apps and CLIs are not equally important —— */
+
+/* An app or a CLI can be opened, so it looks like something you can press. */
+.neyvia-tool-chip[data-kind="app"],
+.neyvia-tool-chip[data-kind="cli"] {
+  cursor: pointer;
+  padding-right: 9px;
+}
+
+.neyvia-tool-chip[data-kind="app"]::after,
+.neyvia-tool-chip[data-kind="cli"]::after {
+  content: "↗";
+  font-size: 10px;
+  opacity: 0.5;
+  margin-left: 1px;
+}
+
+/* A CLI is yours, so it is marked with the accent rather than the phase colour. */
+.neyvia-tool-chip[data-kind="cli"] {
+  border-color: color-mix(in srgb, var(--neyvia-accent, #d6a84f) 26%, var(--neyvia-chip-line));
+}
+
+/* A plain tool is an implementation detail and steps back accordingly. */
+.neyvia-tool-chip[data-kind="tool"] {
+  color: color-mix(in srgb, var(--neyvia-text, #f2efe8) 76%, transparent);
+}
+
+/* —— file change summary —— */
+
+.neyvia-change-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: var(--neyvia-type-chip);
+  color: color-mix(in srgb, var(--neyvia-text, #f2efe8) 68%, transparent);
+}
+
+.neyvia-change-summary .neyvia-change-added {
+  color: var(--neyvia-ok, #3ecf8e);
+  font-variant-numeric: tabular-nums;
+}
+
+.neyvia-change-summary .neyvia-change-removed {
+  color: var(--neyvia-danger, #f4586e);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Counts the backend never reported must not look like measured zeroes. */
+.neyvia-change-summary[data-counted="false"] .neyvia-change-added,
+.neyvia-change-summary[data-counted="false"] .neyvia-change-removed {
+  display: none;
+}
+
+.neyvia-change-summary[data-partial="true"]::after {
+  content: "partial counts";
+  font-size: var(--neyvia-type-chip-meta);
+  letter-spacing: var(--neyvia-type-meta-tracking);
+  color: color-mix(in srgb, var(--neyvia-text, #f2efe8) 42%, transparent);
+}
+
+/* —— subagent overview —— */
+
+.neyvia-subagent-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  font-size: var(--neyvia-type-chip);
+  color: color-mix(in srgb, var(--neyvia-text, #f2efe8) 74%, transparent);
+}
+
+/* Blocked agents sort to the top; weight makes them findable in a screenshot
+   as well as on screen. */
+.neyvia-subagent-row[data-blocking="true"] {
+  color: var(--neyvia-text, #f2efe8);
+  font-weight: 500;
+  background: color-mix(in srgb, var(--neyvia-warn, #f0a63c) 10%, transparent);
+}
+
+/* —— type roles ——
+   Different kinds of text carry different weight of meaning, and setting them
+   all in the interface face flattens that. Four roles, each with a job:
+
+     voice   what someone said — the model, you, a runtime. Reads like prose.
+     meta    identifiers, paths, counts. Monospace, because alignment and exact
+             characters matter more than warmth.
+     state   status wording. Slightly tighter and heavier so it reads as a label
+             rather than a sentence, and so state survives a screenshot for a
+             reader who cannot rely on the colour.
+     quiet   supporting detail that must not compete with the above.
+
+   Deliberately not a size ramp: these differ by role, and two roles can share
+   a size while still reading as different kinds of thing. */
+
+.neyvia-type-voice {
+  font-family: var(--neyvia-font-ui, inherit);
+  font-size: 14px;
+  line-height: 1.55;
+  letter-spacing: 0;
+  color: var(--neyvia-text, #f2efe8);
+}
+
+.neyvia-type-meta {
+  font-family: var(--neyvia-font-mono, ui-monospace, "Cascadia Code", Consolas, monospace);
+  font-size: 11.5px;
+  letter-spacing: var(--neyvia-type-meta-tracking, 0.02em);
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--neyvia-text, #f2efe8) 56%, transparent);
+}
+
+.neyvia-type-state {
+  font-family: var(--neyvia-font-ui, inherit);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.015em;
+  color: var(--neyvia-state-color, inherit);
+}
+
+.neyvia-type-quiet {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: color-mix(in srgb, var(--neyvia-text, #f2efe8) 62%, transparent);
+}
+
+/* Dictation is speech in progress, not text you wrote — it is marked while it
+   is still provisional and returns to normal voice once committed. */
+.neyvia-type-voice[data-dictating="true"] {
+  color: var(--neyvia-ok, #3ecf8e);
+  font-style: italic;
+}

@@ -149,10 +149,10 @@ export function buildLiveReviewWorkbench(snapshot: JsonRecord): JsonRecord {
   const missions = asList(snapshot.missions);
   const latestMission = asRecord(missions[missions.length - 1]);
   const activity = replayEvents(snapshot);
-  const targetKind = textValue(
+  const reportedTargetKind = textValue(
     snapshot.reviewTargetKind || snapshot.targetKind || latestMission.target_kind,
-    "browser",
   );
+  const targetKind = reportedTargetKind || "browser";
   const changedFiles = textList(latestMission.changed_files).slice(0, 6);
   const connectedDeviceBridge = asRecord(snapshot.connectedDeviceBridge);
   const bridgeAuditTrail = asList(connectedDeviceBridge.auditTrail);
@@ -160,13 +160,13 @@ export function buildLiveReviewWorkbench(snapshot: JsonRecord): JsonRecord {
   const latestBridgeAction = asRecord(bridgeAuditTrail[bridgeAuditTrail.length - 1]);
   const latestBridgeReceipt = asRecord(bridgeReceipts[bridgeReceipts.length - 1]);
   const dualPathBridge = {
-    status: textValue(connectedDeviceBridge.status, "needs_mapping"),
+    status: textValue(connectedDeviceBridge.status, "not_reported"),
     hosts: asList(connectedDeviceBridge.hosts),
     pendingApprovals: asList(connectedDeviceBridge.pendingApprovals),
     denials: asList(connectedDeviceBridge.denials),
     syncStatus: asList(connectedDeviceBridge.sync).map(item => ({
       workspaceId: item.workspaceId || item.workspace_id || "",
-      direction: item.direction || "bidirectional",
+      direction: item.direction || "not_reported",
       status: item.status || "unknown",
       localPath: item.localPath || item.local_path || "",
       nasPath: item.nasPath || item.nas_path || "",
@@ -183,71 +183,88 @@ export function buildLiveReviewWorkbench(snapshot: JsonRecord): JsonRecord {
       kind: "app",
       label: firstTextValue(
         [snapshot.targetApp, latestMission.app_name, latestMission.workspace_name, snapshot.productName],
-        "Connected app",
+        "No app target reported",
       ),
       detail: firstTextValue(
         [snapshot.targetWindow, latestMission.window_title, snapshot.windowTitle],
-        "Desktop or installed app surface",
+        "Connect an app window to begin review.",
       ),
     },
     browser: {
       kind: "browser",
       label: firstTextValue(
         [snapshot.browserLabel, latestMission.browser_label, snapshot.browserUrl],
-        "Browser workspace",
+        "No browser target reported",
       ),
       detail: firstTextValue(
         [snapshot.browserUrl, latestMission.browser_url, latestMission.url],
-        "Web session under review",
+        "Connect a browser session to begin review.",
       ),
     },
     html: {
       kind: "html",
       label: firstTextValue(
         [snapshot.htmlLabel, latestMission.html_label, snapshot.pageTitle],
-        "HTML surface",
+        "No HTML target reported",
       ),
       detail: firstTextValue(
         [snapshot.pageTitle, latestMission.page_title, snapshot.htmlPath],
-        "Rendered document or component tree",
+        "Attach a rendered document or component tree to begin review.",
       ),
     },
     program: {
       kind: "program",
       label: firstTextValue(
         [snapshot.programLabel, latestMission.program_name, latestMission.command],
-        "Program trace",
+        "No program target reported",
       ),
       detail: firstTextValue(
         [latestMission.command, snapshot.programPath, latestMission.program_path],
-        "Executable, script, or CLI surface",
+        "Attach an executable, script, or CLI trace to begin review.",
       ),
     },
     window: {
       kind: "window",
       label: firstTextValue(
         [snapshot.windowLabel, latestMission.window_title, snapshot.windowTitle],
-        "Window review",
+        "No window target reported",
       ),
       detail: firstTextValue(
         [snapshot.windowTitle, latestMission.window_title, latestMission.session_id],
-        "Focused window and layout state",
+        "Connect a focused window to begin review.",
       ),
     },
   };
   const target = targetMap[targetKind] || targetMap.browser;
+  const hasLiveTarget = Boolean(
+    reportedTargetKind
+    || firstTextValue([
+      snapshot.targetApp,
+      latestMission.app_name,
+      snapshot.browserLabel,
+      snapshot.browserUrl,
+      latestMission.browser_url,
+      snapshot.htmlLabel,
+      snapshot.pageTitle,
+      snapshot.programLabel,
+      snapshot.programPath,
+      snapshot.windowLabel,
+      snapshot.windowTitle,
+      latestMission.window_title,
+    ]),
+  );
   const runtimeStatus = {
     browser: firstTextValue(
       [snapshot.browserStatus, snapshot.runtimeBrowserStatus, latestMission.browser_status],
-      "ready",
+      "not_reported",
     ),
     computerUse: firstTextValue(
       [snapshot.computerUseStatus, snapshot.runtimeComputerUseStatus, latestMission.computer_use_status],
-      "connected",
+      "not_reported",
     ),
     autotest: firstTextValue(
       [snapshot.autotestStatus, snapshot.runtimeAutotestStatus, latestMission.autotest_status],
-      "queued",
+      "not_reported",
     ),
   };
   const panes = [
@@ -277,47 +294,24 @@ export function buildLiveReviewWorkbench(snapshot: JsonRecord): JsonRecord {
     tools: textList(snapshot.tools || snapshot.toolEvidence || latestMission.tools || latestMission.tool_history),
     activity: activity.slice(-6),
   };
-  const annotations = [
-    {
-      id: "annotation-1",
-      pin: "1",
-      target: target.kind,
-      pane: "live-preview",
-      region: "primary surface",
-      selector: firstTextValue([snapshot.annotationSelector, latestMission.selector], "main viewport"),
-      comment: firstTextValue(
-        [snapshot.annotationComment, latestMission.summary, latestMission.objective],
-        "Keep the most important UI region visible.",
-      ),
-      feedback: "Agent-facing note",
-      evidence: "screenshot",
-    },
-    {
-      id: "annotation-2",
-      pin: "2",
-      target: target.kind,
-      pane: "agent-instructions",
-      region: "supporting panel",
-      selector: firstTextValue([snapshot.annotationSelector2, latestMission.panel_selector], "right side panel"),
-      comment: firstTextValue(
-        [snapshot.annotationComment2, latestMission.next_actions, latestMission.action],
-        "Use the side panel for proof, not for noise.",
-      ),
-      feedback: "Review comment",
-      evidence: "activity replay",
-    },
-    {
-      id: "annotation-3",
-      pin: "3",
-      target: target.kind,
-      pane: "proof-evidence",
-      region: "evidence lane",
-      selector: firstTextValue([snapshot.annotationSelector3, latestMission.evidence_selector], "proof drawer"),
-      comment: changedFiles.length ? `Track ${changedFiles[0]}` : "Attach screenshot or tool output as proof.",
-      feedback: "Structured evidence",
-      evidence: "file/tool output",
-    },
-  ];
+  const liveReview = asRecord(snapshot.liveReview || latestMission.live_review);
+  const annotations = asList(
+    snapshot.annotations
+    || latestMission.annotations
+    || liveReview.annotations,
+  )
+    .map((item, index) => ({
+      id: textValue(item.id, `annotation-${index + 1}`),
+      pin: textValue(item.pin, String(index + 1)),
+      target: textValue(item.target, String(target.kind)),
+      pane: textValue(item.pane, "live-preview"),
+      region: textValue(item.region, "reported region"),
+      selector: textValue(item.selector),
+      comment: textValue(item.comment || item.feedback),
+      feedback: textValue(item.feedbackType || item.kind, "Review comment"),
+      evidence: textValue(item.evidence, "not_reported"),
+    }))
+    .filter(item => item.comment || item.selector);
   const targetOptions = Object.values(targetMap);
   const routeContext = asRecord(latestMission.routeContext || snapshot.routeContext);
   const taskContext = asRecord(latestMission.taskContext || snapshot.taskContext);
@@ -337,32 +331,31 @@ export function buildLiveReviewWorkbench(snapshot: JsonRecord): JsonRecord {
     selectedSkills,
     plannerRules,
     designPrompts,
-    nextIdea: firstTextValue([latestMission.nextIdea, snapshot.nextIdea], "Capture a concrete next idea from this review."),
+    nextIdea: firstTextValue([latestMission.nextIdea, snapshot.nextIdea]),
     decisionInfluence: firstTextValue(
       [latestMission.decisionInfluence, snapshot.decisionInfluence],
-      "Selected skills and verifier feedback shape planner/executor handoff.",
     ),
   };
   const coworkStatus = {
-    sideBySidePreview: textValue(snapshot.sideBySidePreview, "active"),
-    feedbackBridge: textValue(snapshot.feedbackBridge, "ready"),
-    evidenceTimeline: textValue(snapshot.evidenceTimeline, "capturing"),
+    sideBySidePreview: textValue(snapshot.sideBySidePreview, "not_reported"),
+    feedbackBridge: textValue(snapshot.feedbackBridge, "not_reported"),
+    evidenceTimeline: textValue(snapshot.evidenceTimeline, "not_reported"),
     statusUpdates,
   };
   const plannerBridgePacket = {
     routeContext: {
-      strategy: firstTextValue([routeContext.strategy, latestMission.routingStrategy], "profile_default"),
-      plannerModel: firstTextValue([routeContext.plannerModel, latestMission.planner_model], "gpt-5.5"),
-      executorModel: firstTextValue([routeContext.executorModel, latestMission.executor_model], "gpt-5.5"),
-      verifierModel: firstTextValue([routeContext.verifierModel, latestMission.verifier_model], "claude-sonnet-4.5"),
+      strategy: firstTextValue([routeContext.strategy, latestMission.routingStrategy], "not_reported"),
+      plannerModel: firstTextValue([routeContext.plannerModel, latestMission.planner_model]),
+      executorModel: firstTextValue([routeContext.executorModel, latestMission.executor_model]),
+      verifierModel: firstTextValue([routeContext.verifierModel, latestMission.verifier_model]),
     },
     taskContext: {
-      objective: firstTextValue([taskContext.objective, latestMission.objective], "Live review polish in progress"),
-      check: firstTextValue([taskContext.check, latestMission.success_checks], "Verify with focused tests and build"),
-      nextAction: firstTextValue([taskContext.nextAction, latestMission.next_actions], "Send structured feedback to mission bridge"),
+      objective: firstTextValue([taskContext.objective, latestMission.objective]),
+      check: firstTextValue([taskContext.check, latestMission.success_checks]),
+      nextAction: firstTextValue([taskContext.nextAction, latestMission.next_actions]),
     },
     verifierFeedback: {
-      verdict: firstTextValue([verifierFeedback.verdict, latestMission.verifier_verdict], "pending"),
+      verdict: firstTextValue([verifierFeedback.verdict, latestMission.verifier_verdict], "not_reported"),
       summary: firstTextValue([verifierFeedback.summary, latestMission.verifier_summary], "Verifier feedback not attached yet."),
     },
   };
@@ -382,6 +375,7 @@ export function buildLiveReviewWorkbench(snapshot: JsonRecord): JsonRecord {
       evidence: annotation.evidence,
     })),
     runtimeStatus,
+    hasLiveTarget,
     evidence,
     evidenceCounts: {
       screenshots: evidence.screenshots.length,
@@ -397,12 +391,13 @@ export function buildLiveReviewWorkbench(snapshot: JsonRecord): JsonRecord {
     plannerBridgePacket,
     replaySummary: firstTextValue(
       [snapshot.replaySummary, latestMission.summary, snapshot.status],
-      "Live replay follows the current runtime state.",
+      "No live review evidence has been reported yet.",
     ),
   };
 
   return {
     target,
+    hasLiveTarget,
     targetOptions,
     panes,
     annotations,
@@ -414,11 +409,11 @@ export function buildLiveReviewWorkbench(snapshot: JsonRecord): JsonRecord {
     dualPathBridge,
     replaySummary: firstTextValue(
       [snapshot.replaySummary, latestMission.summary, snapshot.status],
-      "Live replay follows the current runtime state.",
+      "No live review evidence has been reported yet.",
     ),
   };
 }
 
 function modeText(value: unknown): string {
-  return textValue(value, "linked");
+  return textValue(value, "not_reported");
 }

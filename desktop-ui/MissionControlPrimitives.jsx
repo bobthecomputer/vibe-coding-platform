@@ -1,3 +1,5 @@
+import { useEffect, useId, useRef } from "react";
+
 import { titleizeToken } from "./fluxioHelpers.js";
 
 // Shared mission-control building blocks.
@@ -42,13 +44,13 @@ export function Field({ label, children, className = "" }) {
   );
 }
 
-export function SectionHeader({ eyebrow, title, summary, actions }) {
+export function SectionHeader({ eyebrow, title, summary, actions, titleId = "", summaryId = "" }) {
   return (
     <div className="section-header">
       <div className="section-title-block">
         {eyebrow ? <p className="eyebrow">{eyebrow}</p> : null}
-        <h2>{title}</h2>
-        {summary ? <p className="section-summary">{summary}</p> : null}
+        <h2 id={titleId || undefined}>{title}</h2>
+        {summary ? <p className="section-summary" id={summaryId || undefined}>{summary}</p> : null}
       </div>
       {actions ? <div className="section-actions">{actions}</div> : null}
     </div>
@@ -130,6 +132,49 @@ export function DataList({ items, className = "" }) {
 }
 
 export function Modal({ open, title, summary, onClose, children, actions }) {
+  const panelRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  const titleId = useId();
+  const summaryId = useId();
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    if (!open) return undefined;
+    const returnTarget = document.activeElement;
+    const focusableSelector =
+      'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+    const firstFocusable = panelRef.current?.querySelector(focusableSelector);
+    firstFocusable?.focus();
+    const handleKeyDown = event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current?.();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = [...(panelRef.current?.querySelectorAll(focusableSelector) || [])];
+      if (!focusable.length) {
+        event.preventDefault();
+        panelRef.current?.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      if (returnTarget instanceof HTMLElement && document.contains(returnTarget)) {
+        returnTarget.focus();
+      }
+    };
+  }, [open]);
   if (!open) {
     return null;
   }
@@ -137,10 +182,14 @@ export function Modal({ open, title, summary, onClose, children, actions }) {
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <section
+        aria-describedby={summary ? summaryId : undefined}
+        aria-labelledby={titleId}
         aria-modal="true"
         className="modal-panel"
         onClick={event => event.stopPropagation()}
+        ref={panelRef}
         role="dialog"
+        tabIndex={-1}
       >
         <SectionHeader
           actions={
@@ -148,7 +197,9 @@ export function Modal({ open, title, summary, onClose, children, actions }) {
               Close
             </ActionButton>
           }
+          summaryId={summaryId}
           summary={summary}
+          titleId={titleId}
           title={title}
         />
         <div className="modal-body">{children}</div>

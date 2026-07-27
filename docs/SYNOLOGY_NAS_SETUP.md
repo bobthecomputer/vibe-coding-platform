@@ -1,6 +1,6 @@
-# Syntelos On Synology NAS
+# Neyvia On Synology NAS
 
-Syntelos turns AI agents into second brains and can run as a private web console on a Synology NAS or any Linux box with Python 3.11+ and Node 22+. The public repository does not include account passwords, provider keys, Codex data, MiniMax tokens, or local NAS paths.
+Neyvia turns AI agents into second brains and can run as a private web console on a Synology NAS or any Linux box with Python 3.11+ and Node 22+. The public repository does not include account passwords, provider keys, Codex data, MiniMax tokens, or local NAS paths.
 
 ## First Install
 
@@ -97,7 +97,7 @@ protection, or another network-level access boundary.
 
 Current live NAS web state on this machine:
 
-- Syntelos is not currently listening on `100.125.54.118:47880`; deploy or start `scripts/run_web_backend.py` on the NAS before treating that URL as live.
+- Neyvia is not currently listening on `100.125.54.118:47880`; deploy or start `scripts/run_web_backend.py` on the NAS before treating that URL as live.
 - The intended operating model is web-first: open the NAS URL, authenticate in the browser, then operate from the web UI. SSH/SMB are deployment and file-sync paths, not the main operator surface.
 
 ## Add One or More Users
@@ -132,12 +132,12 @@ python scripts/run_web_backend.py --host 0.0.0.0 --port 47880
 ```
 
 For HTTPS, put Synology Login Portal or Reverse Proxy in front of `http://127.0.0.1:47880`
-and start Syntelos with `--public-url https://<your-syntelos-host>`.
+and start Neyvia with `--public-url https://<your-neyvia-host>`.
 
 ## Computer/NAS File Bridge
 
 The web and desktop app now surface Synology Fast Sync as a connected app bridge. Use it when
-the project files are edited on the computer but a NAS-hosted Syntelos process should keep
+the project files are edited on the computer but a NAS-hosted Neyvia process should keep
 running continuously.
 
 - Computer source: the local editable project folder.
@@ -147,7 +147,7 @@ running continuously.
 
 The default connected app manifest is `synology-fast-sync` in `config/connected_apps.json`.
 Point its `bridge.endpoint` at the Fast Sync HTTP surface and its `workspace_root` at the
-local bridge checkout. Once the bridge responds on `/api/status`, Syntelos shows the route,
+local bridge checkout. Once the bridge responds on `/api/status`, Neyvia shows the route,
 source folder, target folder, active transfer, and safe directions in Settings -> Storage.
 For phone or browser use, keep `bridge.endpoint` on the local health-check URL and set
 `bridge.public_endpoint` to the DSM HTTPS reverse-proxy URL. The UI displays the HTTPS route
@@ -186,13 +186,13 @@ It prompts through `Read-Host -AsSecureString`, sets `FLUXIO_NAS_SSH_PASSWORD` o
 child probe process, and writes the JSON result to `tmp\nas_ssh_probe_prompt.json`.
 
 If the current shell is not running inside the Core/Cowork activation context, the NAS peer
-can still appear in Tailscale while `Y:\projects` is unavailable. In that state Syntelos keeps
+can still appear in Tailscale while `Y:\projects` is unavailable. In that state Neyvia keeps
 the SSH route visible and marks only the drive-letter mapping as activation-required, pointing at:
 `C:\Users\paul\Projects\Cowork\map-synology-fast-path.cmd`.
 
 ## Cloud Drive Bridge
 
-Syntelos also registers `cloud-drive-sync` as a storage bridge for Google Drive and other
+Neyvia also registers `cloud-drive-sync` as a storage bridge for Google Drive and other
 mounted cloud folders. It detects common local roots such as Google Drive for desktop,
 OneDrive, Dropbox, and custom paths from environment variables:
 
@@ -230,4 +230,4 @@ The web backend returns presence only. It does not send raw provider keys to the
 
 ## Public Static Hosting
 
-GitHub Pages and Vercel can serve the static Syntelos presentation shell, but full machine control requires the NAS backend. Use NAS hosting for private operations; use Vercel/GitHub Pages only for public preview, screenshots, or explaining the product.
+GitHub Pages and Vercel can serve the static Neyvia presentation shell, but full machine control requires the NAS backend. Use NAS hosting for private operations; use Vercel/GitHub Pages only for public preview, screenshots, or explaining the product.

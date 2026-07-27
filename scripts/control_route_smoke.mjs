@@ -1,3 +1,12 @@
+/**
+ * DEPRECATED as a product UI gate.
+ *
+ * Product gate (structured resident ui.*):
+ *   npm run verify:cu
+ *
+ * See .agent_control/mission_artifacts/cu_acceptance/MATRIX.md
+ * Kept for ad-hoc Playwright screenshot work (`npm run verify:legacy-browser-smoke`).
+ */
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -13,6 +22,9 @@ async function loadPlaywright() {
 }
 
 async function main() {
+  console.error(
+    "DEPRECATED product gate: prefer `npm run verify:cu`. Continuing as an explicitly named legacy screenshot helper only.",
+  );
   const targetUrl = process.argv[2] || process.env.FLUXIO_CONTROL_URL || "http://127.0.0.1:1420/control?fixture=agent-running";
   const artifactDir = path.join(process.cwd(), "artifacts", "control-route-smoke");
   await fs.mkdir(artifactDir, { recursive: true });

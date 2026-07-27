@@ -10,29 +10,49 @@ const repoRoot = process.cwd();
 const webRoot = resolve(repoRoot, "web");
 const webSrc = resolve(webRoot, "src");
 
-function manualVendorChunks(id) {
-  if (!id.includes("node_modules")) {
+function manualChunks(id) {
+  const normalizedId = id.replaceAll("\\", "/");
+
+  // Both shells are lazy entries. Keep their stable support modules in
+  // separately cacheable chunks without changing when either shell renders.
+  if (
+    normalizedId.endsWith("/desktop-ui/fixtures.js") ||
+    normalizedId.endsWith("/desktop-ui/missionControlModel.js")
+  ) {
+    return "fluxio-legacy-models";
+  }
+  if (
+    normalizedId.endsWith("/web/src/fluxio/RuntimeOperationsPanel.jsx") ||
+    normalizedId.endsWith("/web/src/fluxio/HarnessesSurface.jsx") ||
+    normalizedId.endsWith("/web/src/fluxio/NeyviaUpdatePanel.jsx")
+  ) {
+    return "fluxio-reference-operations";
+  }
+  if (!normalizedId.includes("node_modules")) {
     return undefined;
   }
-  if (id.includes("node_modules/react") || id.includes("node_modules/scheduler")) {
+  if (
+    normalizedId.includes("node_modules/react") ||
+    normalizedId.includes("node_modules/scheduler")
+  ) {
     return "vendor-react";
   }
-  if (id.includes("node_modules/react-dom")) {
+  if (normalizedId.includes("node_modules/react-dom")) {
     return "vendor-react-dom";
   }
-  if (id.includes("node_modules/@tauri-apps")) {
+  if (normalizedId.includes("node_modules/@tauri-apps")) {
     return "vendor-tauri";
   }
   if (
-    id.includes("node_modules/lucide-react") ||
-    id.includes("node_modules/@phosphor-icons")
+    normalizedId.includes("node_modules/lucide-react") ||
+    normalizedId.includes("node_modules/@phosphor-icons")
   ) {
     return "vendor-icons";
   }
   if (
-    id.includes("node_modules/effect") ||
-    id.includes("node_modules/class-variance-authority") ||
-    id.includes("node_modules/tailwind-merge")
+    normalizedId.includes("node_modules/effect") ||
+    normalizedId.includes("node_modules/class-variance-authority") ||
+    normalizedId.includes("node_modules/tailwind-merge")
   ) {
     return "vendor-utils";
   }
@@ -74,9 +94,11 @@ export default defineConfig(({ command }) => ({
   build: {
     outDir: resolve(webRoot, "dist"),
     emptyOutDir: true,
+    // Makes the release performance gate account for entry imports precisely.
+    manifest: true,
     rollupOptions: {
       output: {
-        manualChunks: manualVendorChunks,
+        manualChunks,
       },
     },
   },

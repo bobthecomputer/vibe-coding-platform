@@ -1,0 +1,1075 @@
+/* Neyvia motion system — purposeful, calm, a11y-aware.
+   Coordinates with neyviaShell.css data hooks. Gallery candidates are inspiration only. */
+
+:root {
+  --neyvia-motion-fast: 160ms;
+  --neyvia-motion-med: 220ms;
+  --neyvia-motion-slow: 320ms;
+  --neyvia-motion-pulse: 1.35s;
+  --neyvia-motion-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --neyvia-motion-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+html[data-neyvia-reduce-motion="true"],
+html[data-reduce-motion="true"],
+.fluxos-shell[data-neyvia-reduce-motion="true"],
+.fluxio-shell[data-neyvia-reduce-motion="true"],
+.fluxos-shell[data-reduce-motion="true"],
+.fluxio-shell[data-reduce-motion="true"],
+.reference-shell[data-neyvia-reduce-motion="true"],
+.neyvia-reduce-motion {
+  --neyvia-motion-fast: 0ms;
+  --neyvia-motion-med: 0ms;
+  --neyvia-motion-slow: 0ms;
+  --neyvia-motion-pulse: 0ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --neyvia-motion-fast: 0ms;
+    --neyvia-motion-med: 0ms;
+    --neyvia-motion-slow: 0ms;
+    --neyvia-motion-pulse: 0ms;
+  }
+}
+
+/* Backstop for everything the tokens cannot reach.
+   Zeroing the durations above only stops animations built on them. Roughly a
+   third of the app's keyframes belong to older families (roadmap-, fluxos-,
+   syntelos-, ambientPulse, …) that hardcode their timings, so someone who asked
+   for reduced motion still got a sweeping route line and a pulsing background.
+   Catching it at the property level means honouring the preference no longer
+   depends on remembering to use a token — including for animations added later.
+   A near-zero duration rather than `none`, so animationend listeners still fire. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* The same backstop for Neyvia's own in-app toggle, which is a preference
+   separate from the operating system's. */
+html[data-neyvia-reduce-motion="true"] *,
+html[data-neyvia-reduce-motion="true"] *::before,
+html[data-neyvia-reduce-motion="true"] *::after,
+html[data-reduce-motion="true"] *,
+html[data-reduce-motion="true"] *::before,
+html[data-reduce-motion="true"] *::after,
+.neyvia-reduce-motion *,
+.neyvia-reduce-motion *::before,
+.neyvia-reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  animation-delay: 0ms !important;
+  transition-duration: 0.01ms !important;
+  transition-delay: 0ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* —— Keyframes —— */
+
+@keyframes neyvia-motion-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes neyvia-motion-enter-soft {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes neyvia-motion-pivot-in {
+  from {
+    opacity: 0.55;
+    transform: translate3d(6px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes neyvia-motion-panel-in {
+  from {
+    opacity: 0;
+    transform: translate3d(12px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes neyvia-motion-overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes neyvia-motion-modal-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes neyvia-motion-live-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--neyvia-accent, #d6a84f) 0%, transparent);
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--neyvia-accent, #d6a84f) 18%, transparent);
+    transform: scale(1);
+  }
+}
+
+@keyframes neyvia-motion-progress-breathe {
+  0%,
+  100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+@keyframes neyvia-motion-proof-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--neyvia-accent, #d6a84f) 16%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes neyvia-motion-row-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* —— Launcher cards: entry + hover —— */
+
+.neyvia-empty-launcher,
+[data-neyvia-empty-launcher="true"] {
+  animation: neyvia-motion-enter var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+}
+
+.neyvia-empty-actions button,
+.neyvia-mission-summary-card,
+.reference-home-card,
+.fluxos-agent-start-surface .fluxos-agent-start-actions button,
+.neyvia-library-grid button,
+.neyvia-capability-card {
+  transition:
+    transform var(--neyvia-motion-fast) var(--neyvia-motion-spring),
+    border-color var(--neyvia-motion-fast),
+    background-color var(--neyvia-motion-fast),
+    box-shadow var(--neyvia-motion-fast);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-neyvia-reduce-motion="true"]):not([data-reduce-motion="true"]) .neyvia-empty-actions button:hover,
+  html:not([data-neyvia-reduce-motion="true"]):not([data-reduce-motion="true"]) .neyvia-mission-summary-card:hover,
+  html:not([data-neyvia-reduce-motion="true"]):not([data-reduce-motion="true"]) .reference-home-card:hover,
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"]) .neyvia-empty-actions button:hover,
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"]) .neyvia-mission-summary-card:hover {
+    transform: translate3d(0, -2px, 0);
+  }
+
+  .neyvia-empty-actions button:nth-child(1) {
+    animation: neyvia-motion-enter-soft var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+    animation-delay: 40ms;
+  }
+
+  .neyvia-empty-actions button:nth-child(2) {
+    animation: neyvia-motion-enter-soft var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+    animation-delay: 90ms;
+  }
+}
+
+/* —— Chat ↔ Orchestration pivot + surface tabs —— */
+
+.neyvia-mode-pivot,
+[data-neyvia-mode-pivot],
+.neyvia-shell-surfaces button,
+.neyvia-product-mode-switch button {
+  transition:
+    color var(--neyvia-motion-fast),
+    background-color var(--neyvia-motion-fast),
+    border-color var(--neyvia-motion-fast),
+    transform var(--neyvia-motion-fast) var(--neyvia-motion-spring),
+    box-shadow var(--neyvia-motion-fast);
+}
+
+.neyvia-mode-pivot:active,
+.neyvia-shell-surfaces button:active,
+.neyvia-product-mode-switch button:active {
+  transform: scale(0.97);
+}
+
+.fluxos-shell[data-neyvia-surface="chat"] .fluxos-main > .fluxos-agent-grid,
+.fluxos-shell[data-neyvia-surface="orchestration"] .fluxos-main > .fluxos-builder,
+.fluxos-shell[data-neyvia-surface="notebook"] .neyvia-shell-surface,
+.fluxos-shell[data-neyvia-surface="lab"] .neyvia-shell-surface,
+.fluxos-shell[data-neyvia-surface="library"] .neyvia-shell-surface,
+[data-neyvia-product-mode],
+[data-neyvia-surface-panel] {
+  animation: neyvia-motion-pivot-in var(--neyvia-motion-med) var(--neyvia-motion-ease-out) both;
+}
+
+.neyvia-shell-surfaces button.is-selected,
+.neyvia-shell-surfaces button[aria-selected="true"],
+.neyvia-product-mode-switch button.active,
+.neyvia-product-mode-switch button[aria-selected="true"] {
+  transition:
+    background-color var(--neyvia-motion-fast) var(--neyvia-motion-spring),
+    border-color var(--neyvia-motion-fast),
+    color var(--neyvia-motion-fast);
+}
+
+/* —— Panel open / close (drawers, advanced drawers, tool overlays) —— */
+
+.fluxio-drawer.open,
+.fluxio-drawer.open .drawer-content,
+.fluxos-agent-advanced-drawer[open] > .fluxos-agent-diagnostics-shelf,
+.fluxos-agent-advanced-drawer[open] > .fluxos-agent-lane-board,
+.fluxos-agent-advanced-drawer[open] > .fluxos-thinking-panel,
+.fluxos-agent-advanced-drawer[open] > .fluxos-plan-list,
+.neyvia-critical-disclosure[open] > .neyvia-critical-disclosure-body {
+  animation: neyvia-motion-panel-in var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+}
+
+.fluxio-drawer {
+  transition:
+    opacity var(--neyvia-motion-med) var(--neyvia-motion-ease-out),
+    transform var(--neyvia-motion-med) var(--neyvia-motion-spring);
+}
+
+.fluxio-shell[data-drawer="open"] .fluxio-drawer,
+.fluxio-drawer.open {
+  opacity: 1;
+}
+
+.fluxos-agent-advanced-drawer > summary,
+.neyvia-critical-disclosure > summary {
+  transition: color var(--neyvia-motion-fast), border-color var(--neyvia-motion-fast), background-color var(--neyvia-motion-fast);
+}
+
+/* —— Modal / tool overlays —— */
+
+.modal-backdrop,
+.neyvia-tutorial-overlay,
+[data-neyvia-tutorial="true"] {
+  animation: neyvia-motion-overlay-in var(--neyvia-motion-fast) ease-out both;
+}
+
+.modal-panel,
+.neyvia-tutorial-card {
+  animation: neyvia-motion-modal-in var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+}
+
+/* —— Agent Live: progress / pulse —— */
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-neyvia-reduce-motion="true"]):not([data-reduce-motion="true"]) .agent-live-dot.live,
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"]) .agent-live-dot.live,
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"]) .fluxos-status-dot[data-live="true"],
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"]) .neyvia-proof-dot[data-tone="good"],
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"]) .neyvia-live-action-row[data-pending="true"] em {
+    animation: neyvia-motion-live-pulse var(--neyvia-motion-pulse) ease-in-out infinite;
+  }
+
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"]) .neyvia-live-action-row[data-pending="true"] {
+    border-color: color-mix(in srgb, var(--neyvia-accent, #d6a84f) 35%, var(--neyvia-line, rgba(242, 239, 232, 0.12)));
+  }
+
+  html:not([data-neyvia-reduce-motion="true"]):not([data-reduce-motion="true"])
+    .agent-goal-progress-step[data-goal-step-status="running"] > span,
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"])
+    .agent-goal-progress-step[data-goal-step-status="running"] > span,
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"])
+    .fluxos-goal-progress-step[data-goal-step-status="running"] > span {
+    animation: neyvia-motion-progress-breathe var(--neyvia-motion-pulse) ease-in-out infinite;
+  }
+
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"]) .neyvia-live-action-row,
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"]) .neyvia-timeline-event {
+    animation: neyvia-motion-row-in var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+  }
+
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"]) .neyvia-live-action-row:nth-child(1),
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"]) .neyvia-timeline-event:nth-child(1) {
+    animation-delay: 0ms;
+  }
+
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"]) .neyvia-live-action-row:nth-child(2),
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"]) .neyvia-timeline-event:nth-child(2) {
+    animation-delay: 35ms;
+  }
+
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"]) .neyvia-live-action-row:nth-child(3),
+  .fluxos-shell:not([data-neyvia-reduce-motion="true"]) .neyvia-timeline-event:nth-child(3) {
+    animation-delay: 70ms;
+  }
+}
+
+.agent-live-dot.live,
+.neyvia-proof-dot[data-tone="good"] {
+  will-change: transform, opacity;
+}
+
+/* —— Proof strip updates —— */
+
+.neyvia-proof-strip,
+[data-neyvia-proof-strip="true"],
+.agent-run-proof-strip,
+.fluxos-runtime-proof-strip {
+  transition:
+    border-color var(--neyvia-motion-fast),
+    background-color var(--neyvia-motion-med) var(--neyvia-motion-ease-out),
+    opacity var(--neyvia-motion-fast);
+}
+
+.neyvia-proof-strip[data-connection-state="ready"],
+.neyvia-proof-strip[data-connection-state="loading"],
+.fluxos-runtime-proof-strip.verified {
+  animation: neyvia-motion-proof-flash var(--neyvia-motion-slow) var(--neyvia-motion-ease-out) both;
+}
+
+.agent-run-proof-strip span,
+.fluxos-runtime-proof-grid article,
+.neyvia-proof-strip > span,
+.neyvia-proof-strip > strong {
+  transition: color var(--neyvia-motion-fast), opacity var(--neyvia-motion-fast);
+}
+
+/* —— Utility classes + data-neyvia-motion-target hooks —— */
+
+[data-neyvia-motion-target="notebook"],
+[data-neyvia-motion-target="lab"],
+[data-neyvia-motion-target="library"],
+[data-neyvia-motion-target="proof-strip"] {
+  animation: neyvia-motion-enter var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+}
+
+.neyvia-motion-enter {
+  animation: neyvia-motion-enter var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+}
+
+.neyvia-motion-enter-soft {
+  animation: neyvia-motion-enter-soft var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+}
+
+.neyvia-motion-hover {
+  transition:
+    transform var(--neyvia-motion-fast) var(--neyvia-motion-spring),
+    border-color var(--neyvia-motion-fast),
+    background-color var(--neyvia-motion-fast);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-neyvia-reduce-motion="true"]):not([data-reduce-motion="true"]) .neyvia-motion-hover:hover {
+    transform: translate3d(0, -2px, 0);
+  }
+}
+
+.neyvia-motion-pulse {
+  animation: neyvia-motion-live-pulse var(--neyvia-motion-pulse) ease-in-out infinite;
+}
+
+/* —— Per-tool / panel / agent vertical-slice motion —— */
+
+@keyframes neyvia-specialist-spin-up {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.88);
+  }
+  55% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(1.04);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes neyvia-specialist-ring {
+  0%,
+  100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--neyvia-accent, #d6a84f) 0%, transparent); }
+  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--neyvia-accent, #d6a84f) 22%, transparent); }
+}
+
+@keyframes neyvia-orch-node-pulse {
+  0%,
+  100% { border-color: color-mix(in srgb, var(--neyvia-accent, #d6a84f) 28%, transparent); }
+  50% { border-color: color-mix(in srgb, var(--neyvia-accent, #d6a84f) 70%, transparent); }
+}
+
+@keyframes neyvia-orch-activity-sweep {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+
+@keyframes neyvia-builder-stage-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-8px, 0, 0) scaleX(0.96);
+    transform-origin: left center;
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scaleX(1);
+  }
+}
+
+@keyframes neyvia-builder-bar-grow {
+  from { transform: scaleX(0.15); opacity: 0.4; }
+  to { transform: scaleX(1); opacity: 1; }
+}
+
+@keyframes neyvia-compose-caret {
+  0%,
+  100% { opacity: 0.2; }
+  50% { opacity: 1; }
+}
+
+@keyframes neyvia-compose-wave {
+  0%,
+  100% { transform: translate3d(0, 0, 0); }
+  33% { transform: translate3d(0, -2px, 0); }
+  66% { transform: translate3d(0, 1px, 0); }
+}
+
+@keyframes neyvia-pdf-open {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) rotateX(8deg) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotateX(0) scale(1);
+  }
+}
+
+@keyframes neyvia-pdf-idle-breathe {
+  0%,
+  100% { opacity: 0.55; }
+  50% { opacity: 0.95; }
+}
+
+@keyframes neyvia-panel-slide-tools {
+  from { opacity: 0; transform: translate3d(0, 12px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes neyvia-panel-slide-pdf {
+  from { opacity: 0; transform: translate3d(0, 18px, 0) scale(0.97); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes neyvia-panel-slide-scene {
+  from { opacity: 0; transform: translate3d(0, 10px, 0) rotateY(-6deg); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) rotateY(0); }
+}
+
+@keyframes neyvia-panel-slide-roster {
+  from { opacity: 0; transform: translate3d(-14px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes neyvia-panel-slide-sources {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes neyvia-panel-slide-plan {
+  from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.985); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes neyvia-panel-slide-folders {
+  from { opacity: 0; transform: translate3d(10px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes neyvia-panel-slide-research {
+  from { opacity: 0; transform: translate3d(0, 12px, 0); filter: blur(2px); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0); }
+}
+
+@keyframes neyvia-panel-slide-translate {
+  from { opacity: 0; transform: translate3d(-8px, 6px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes neyvia-panel-slide-grammar {
+  from { opacity: 0; transform: translate3d(0, 6px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes neyvia-tool-chip-call {
+  0% { transform: scale(0.92); opacity: 0.55; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+@keyframes neyvia-tool-chip-running {
+  0%,
+  100% { opacity: 0.7; }
+  50% { opacity: 1; }
+}
+
+@keyframes neyvia-tool-chip-success {
+  0% { background-color: color-mix(in srgb, #3ecf8e 28%, transparent); }
+  100% { background-color: transparent; }
+}
+
+@keyframes neyvia-tool-chip-error {
+  0%,
+  100% { transform: translate3d(0, 0, 0); }
+  25% { transform: translate3d(-2px, 0, 0); }
+  75% { transform: translate3d(2px, 0, 0); }
+}
+
+@keyframes neyvia-tool-search-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes neyvia-tool-attach-bob {
+  0%,
+  100% { transform: translate3d(0, 0, 0) rotate(-8deg); }
+  50% { transform: translate3d(0, -2px, 0) rotate(8deg); }
+}
+
+@keyframes neyvia-tool-pdf-flip {
+  0% { transform: rotateY(0deg); }
+  50% { transform: rotateY(-12deg); }
+  100% { transform: rotateY(0deg); }
+}
+
+@keyframes neyvia-tool-translate-swap {
+  0%,
+  100% { transform: translate3d(0, 0, 0); }
+  40% { transform: translate3d(3px, 0, 0); }
+  60% { transform: translate3d(-3px, 0, 0); }
+}
+
+@keyframes neyvia-tool-grammar-mark {
+  0%,
+  100% { background-position: 0% 100%; }
+  50% { background-position: 100% 100%; }
+}
+
+@keyframes neyvia-tool-scene-orbit {
+  0% { transform: rotate(0deg) scale(1); }
+  50% { transform: rotate(8deg) scale(1.05); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+
+@keyframes neyvia-file-pop {
+  from { opacity: 0; transform: scale(0.85); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+/* Sub-agent spin-up / specialists joining */
+.neyvia-roster-grid > article,
+.fluxos-agent-lane-grid > article.fluxos-agent-lane,
+.neyvia-agent-node[data-lifecycle-stage="requested"],
+.neyvia-agent-node[data-lifecycle-stage="allocating"],
+[data-neyvia-specialist-join="true"] {
+  animation: neyvia-specialist-spin-up var(--neyvia-motion-slow) var(--neyvia-motion-spring) both;
+}
+
+.neyvia-roster-grid > article:nth-child(1) { animation-delay: 0ms; }
+.neyvia-roster-grid > article:nth-child(2) { animation-delay: 50ms; }
+.neyvia-roster-grid > article:nth-child(3) { animation-delay: 100ms; }
+.neyvia-roster-grid > article:nth-child(4) { animation-delay: 150ms; }
+.neyvia-roster-grid > article:nth-child(5) { animation-delay: 200ms; }
+
+.neyvia-roster-avatar,
+.fluxos-agent-lane[data-lane-status*="running"] > span:first-child,
+.neyvia-agent-node.stage-running > i,
+.neyvia-agent-node.stage-allocating > i {
+  animation: neyvia-specialist-ring var(--neyvia-motion-pulse) ease-in-out infinite;
+}
+
+/* Orchestration live activity */
+.neyvia-orchestration-board[data-operation-state="working"] .neyvia-orch-current,
+.neyvia-constellation-wave {
+  animation: neyvia-motion-enter-soft var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+}
+
+.neyvia-agent-node.stage-running,
+.neyvia-agent-node.stage-allocating,
+.neyvia-agent-node[data-lifecycle-stage="running"],
+.neyvia-agent-node[data-lifecycle-stage="working"] {
+  animation: neyvia-orch-node-pulse var(--neyvia-motion-pulse) ease-in-out infinite;
+}
+
+.neyvia-orchestration-board[data-operation-state="working"]::before {
+  content: "";
+  display: block;
+  height: 2px;
+  margin: 0 0 8px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--neyvia-accent, #d6a84f) 70%, transparent),
+    transparent
+  );
+  background-size: 200% 100%;
+  animation: neyvia-orch-activity-sweep 1.6s linear infinite;
+}
+
+.neyvia-focus-grid article,
+.neyvia-timeline-event,
+.neyvia-constellation-edges span {
+  animation: neyvia-motion-row-in var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+}
+
+.neyvia-focus-grid article[data-neyvia-stage-progress="true"] {
+  animation: neyvia-orch-node-pulse var(--neyvia-motion-pulse) ease-in-out infinite;
+}
+
+.neyvia-focus-grid article[data-neyvia-stage-progress="true"] .neyvia-tool-chip {
+  margin-top: 4px;
+}
+
+/* Builder graph / stage */
+.fluxos-builder-live-board > *,
+.fluxos-builder-timeline-rows > button,
+.fluxos-builder-timeline-rows > article,
+.fluxos-builder-preview-grid > *,
+.fluxos-builder-bridge-metrics > * {
+  animation: neyvia-builder-stage-in var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+}
+
+.fluxos-builder-timeline-row-bar,
+.fluxos-builder-timeline-row-bar > span {
+  transform-origin: left center;
+  animation: neyvia-builder-bar-grow var(--neyvia-motion-slow) var(--neyvia-motion-ease-out) both;
+}
+
+.fluxos-builder-timeline-rows > button:nth-child(1),
+.fluxos-builder-live-board > *:nth-child(1) { animation-delay: 0ms; }
+.fluxos-builder-timeline-rows > button:nth-child(2),
+.fluxos-builder-live-board > *:nth-child(2) { animation-delay: 40ms; }
+.fluxos-builder-timeline-rows > button:nth-child(3),
+.fluxos-builder-live-board > *:nth-child(3) { animation-delay: 80ms; }
+.fluxos-builder-timeline-rows > button:nth-child(4),
+.fluxos-builder-live-board > *:nth-child(4) { animation-delay: 120ms; }
+
+/* Agent-write / composing / streaming */
+.neyvia-compose-indicator,
+[data-neyvia-composing="true"],
+.agent-message.process-message[data-pending="true"],
+.fluxos-composer[data-streaming="true"] .fluxos-composer-status i,
+.neyvia-tool-chip--composing {
+  animation: neyvia-compose-wave var(--neyvia-motion-pulse) ease-in-out infinite;
+}
+
+.neyvia-compose-indicator::after,
+[data-neyvia-composing="true"]::after,
+.neyvia-tool-chip--composing::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 1em;
+  margin-left: 4px;
+  vertical-align: text-bottom;
+  background: currentColor;
+  opacity: 0.7;
+  animation: neyvia-compose-caret 1s steps(1, end) infinite;
+}
+
+/* PDF reader open + idle/open states */
+.neyvia-pdf-tool,
+[data-neyvia-pdf-tool="true"] {
+  animation: neyvia-pdf-open var(--neyvia-motion-slow) var(--neyvia-motion-spring) both;
+  transform-style: preserve-3d;
+}
+
+.neyvia-pdf-tool[data-pdf-state="idle"] .neyvia-page-label,
+.neyvia-pdf-tool[data-pdf-state="idle"] .neyvia-pdf-idle-mark {
+  animation: neyvia-pdf-idle-breathe var(--neyvia-motion-pulse) ease-in-out infinite;
+}
+
+.neyvia-pdf-tool[data-pdf-state="open"] article {
+  animation: neyvia-motion-enter-soft var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+}
+
+.neyvia-pdf-tool[data-pdf-state="opening"] {
+  animation: neyvia-pdf-open var(--neyvia-motion-slow) var(--neyvia-motion-spring) both;
+}
+
+/* Distinct panel / drawer enter animations */
+.neyvia-overlay-card.neyvia-panel-enter-tools,
+.neyvia-panel-enter-tools { animation: neyvia-panel-slide-tools var(--neyvia-motion-med) var(--neyvia-motion-spring) both; }
+
+.neyvia-overlay-card.neyvia-panel-enter-pdf,
+.neyvia-panel-enter-pdf { animation: neyvia-panel-slide-pdf var(--neyvia-motion-slow) var(--neyvia-motion-spring) both; }
+
+.neyvia-overlay-card.neyvia-panel-enter-scene,
+.neyvia-panel-enter-scene { animation: neyvia-panel-slide-scene var(--neyvia-motion-slow) var(--neyvia-motion-spring) both; }
+
+.neyvia-overlay-card.neyvia-panel-enter-roster,
+.neyvia-panel-enter-roster { animation: neyvia-panel-slide-roster var(--neyvia-motion-med) var(--neyvia-motion-ease-out) both; }
+
+.neyvia-overlay-card.neyvia-panel-enter-sources,
+.neyvia-panel-enter-sources { animation: neyvia-panel-slide-sources var(--neyvia-motion-med) var(--neyvia-motion-spring) both; }
+
+.neyvia-overlay-card.neyvia-panel-enter-plan,
+.neyvia-panel-enter-plan { animation: neyvia-panel-slide-plan var(--neyvia-motion-med) var(--neyvia-motion-spring) both; }
+
+.neyvia-overlay-card.neyvia-panel-enter-folders,
+.neyvia-panel-enter-folders { animation: neyvia-panel-slide-folders var(--neyvia-motion-med) var(--neyvia-motion-ease-out) both; }
+
+.neyvia-overlay-card.neyvia-panel-enter-research,
+.neyvia-panel-enter-research { animation: neyvia-panel-slide-research var(--neyvia-motion-slow) var(--neyvia-motion-spring) both; }
+
+.neyvia-overlay-card.neyvia-panel-enter-translate,
+.neyvia-panel-enter-translate { animation: neyvia-panel-slide-translate var(--neyvia-motion-med) var(--neyvia-motion-spring) both; }
+
+.neyvia-overlay-card.neyvia-panel-enter-grammar,
+.neyvia-panel-enter-grammar { animation: neyvia-panel-slide-grammar var(--neyvia-motion-med) var(--neyvia-motion-spring) both; }
+
+.neyvia-overlay-card.neyvia-panel-enter-chart,
+.neyvia-panel-enter-chart,
+.neyvia-overlay-card.neyvia-panel-enter-web-capture,
+.neyvia-panel-enter-web-capture,
+.neyvia-overlay-card.neyvia-panel-enter-templates,
+.neyvia-panel-enter-templates,
+.neyvia-overlay-card.neyvia-panel-enter-judgment,
+.neyvia-panel-enter-judgment,
+.neyvia-overlay-card.neyvia-panel-enter-command,
+.neyvia-panel-enter-command { animation: neyvia-motion-modal-in var(--neyvia-motion-med) var(--neyvia-motion-spring) both; }
+
+.neyvia-overlay-card.neyvia-panel-enter-default,
+.neyvia-panel-enter-default { animation: neyvia-motion-modal-in var(--neyvia-motion-med) var(--neyvia-motion-spring) both; }
+
+.fluxio-drawer.open[data-neyvia-drawer-kind],
+.fluxos-agent-advanced-drawer[open] {
+  animation: neyvia-motion-panel-in var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+}
+
+.fluxio-drawer.open[data-neyvia-drawer-kind="tools"] { animation-name: neyvia-panel-slide-tools; }
+.fluxio-drawer.open[data-neyvia-drawer-kind="pdf"] { animation-name: neyvia-panel-slide-pdf; }
+.fluxio-drawer.open[data-neyvia-drawer-kind="roster"] { animation-name: neyvia-panel-slide-roster; }
+
+/* Tool-call chips in chat / live activity */
+.neyvia-tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--neyvia-line, rgba(242, 239, 232, 0.14)) 100%, transparent);
+  background: color-mix(in srgb, var(--neyvia-panel, #121415) 88%, transparent);
+  color: var(--neyvia-text, #f2efe8);
+  font-size: 11.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.neyvia-tool-chip strong {
+  font-weight: 600;
+}
+
+.neyvia-tool-chip em {
+  color: var(--neyvia-muted, #9a958a);
+  font-style: normal;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.neyvia-tool-chip--call {
+  animation: neyvia-tool-chip-call var(--neyvia-motion-fast) var(--neyvia-motion-spring) both;
+}
+
+.neyvia-tool-chip--running {
+  animation: neyvia-tool-chip-running var(--neyvia-motion-pulse) ease-in-out infinite;
+  border-color: color-mix(in srgb, var(--neyvia-accent, #d6a84f) 45%, transparent);
+}
+
+.neyvia-tool-chip--success {
+  animation: neyvia-tool-chip-success var(--neyvia-motion-slow) var(--neyvia-motion-ease-out) both;
+  border-color: color-mix(in srgb, #3ecf8e 45%, transparent);
+}
+
+.neyvia-tool-chip--error {
+  animation: neyvia-tool-chip-error 360ms ease-in-out both;
+  border-color: color-mix(in srgb, #ff6b6b 50%, transparent);
+}
+
+.neyvia-tool-chip--open {
+  animation: neyvia-motion-enter-soft var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+}
+
+.neyvia-live-action-row .neyvia-tool-chip,
+.neyvia-live-action-kind .neyvia-tool-chip {
+  margin-right: 2px;
+}
+
+/* Distinct icon motion accents while running */
+.neyvia-tool-chip--running.neyvia-chip-search svg,
+.neyvia-tool-anim-search.neyvia-tool-chip--running svg,
+.neyvia-tool-anim-web-search.neyvia-tool-chip--running svg {
+  animation: neyvia-tool-search-spin 1.2s linear infinite;
+}
+
+.neyvia-tool-chip--running.neyvia-chip-attach svg,
+.neyvia-tool-anim-attach.neyvia-tool-chip--running svg,
+.neyvia-tool-anim-file-attached.neyvia-tool-chip--running svg {
+  animation: neyvia-tool-attach-bob var(--neyvia-motion-pulse) ease-in-out infinite;
+}
+
+.neyvia-tool-chip--running.neyvia-chip-pdf svg,
+.neyvia-tool-anim-pdf.neyvia-tool-chip--running svg {
+  animation: neyvia-tool-pdf-flip var(--neyvia-motion-pulse) ease-in-out infinite;
+}
+
+.neyvia-tool-chip--running.neyvia-chip-translate svg,
+.neyvia-tool-anim-translate.neyvia-tool-chip--running svg {
+  animation: neyvia-tool-translate-swap var(--neyvia-motion-pulse) ease-in-out infinite;
+}
+
+.neyvia-tool-chip--running.neyvia-chip-scene svg,
+.neyvia-tool-anim-scene.neyvia-tool-chip--running svg,
+.neyvia-tool-anim-object-design.neyvia-tool-chip--running svg {
+  animation: neyvia-tool-scene-orbit var(--neyvia-motion-pulse) ease-in-out infinite;
+}
+
+.neyvia-chip-grammar-mark,
+.neyvia-tool-anim-grammar-mark {
+  background-image: linear-gradient(
+    transparent 60%,
+    color-mix(in srgb, #f5b94c 35%, transparent) 60%
+  );
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+}
+
+.neyvia-tool-chip--running.neyvia-chip-grammar-mark,
+.neyvia-tool-anim-grammar-mark.neyvia-tool-chip--running {
+  animation: neyvia-tool-grammar-mark var(--neyvia-motion-pulse) ease-in-out infinite;
+}
+
+/* Inventory animation classes — distinct names; share calm enter unless specialized chip rules apply */
+[class^="neyvia-tool-anim-"] {
+  will-change: transform, opacity;
+}
+
+.neyvia-tools-grid button[class^="neyvia-tool-anim-"]:hover .neyvia-tools-grid-icon {
+  transform: translate3d(0, -1px, 0);
+  transition: transform var(--neyvia-motion-fast) var(--neyvia-motion-spring);
+}
+
+.neyvia-tools-grid button[data-tool-id] {
+  animation: neyvia-motion-enter-soft var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+}
+
+.neyvia-tools-grid button[data-tool-id]:nth-child(1) { animation-delay: 20ms; }
+.neyvia-tools-grid button[data-tool-id]:nth-child(2) { animation-delay: 40ms; }
+.neyvia-tools-grid button[data-tool-id]:nth-child(3) { animation-delay: 60ms; }
+.neyvia-tools-grid button[data-tool-id]:nth-child(4) { animation-delay: 80ms; }
+.neyvia-tools-grid button[data-tool-id]:nth-child(5) { animation-delay: 100ms; }
+.neyvia-tools-grid button[data-tool-id]:nth-child(6) { animation-delay: 120ms; }
+.neyvia-tools-grid button[data-tool-id]:nth-child(7) { animation-delay: 140ms; }
+.neyvia-tools-grid button[data-tool-id]:nth-child(8) { animation-delay: 160ms; }
+
+/* Library file-type icons */
+.neyvia-library-files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.neyvia-library-file {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px;
+  align-items: start;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--neyvia-line, rgba(242, 239, 232, 0.12));
+  background: color-mix(in srgb, var(--neyvia-panel, #121415) 92%, transparent);
+  animation: neyvia-file-pop var(--neyvia-motion-med) var(--neyvia-motion-spring) both;
+}
+
+.neyvia-library-file strong {
+  display: block;
+  font-size: 12.5px;
+}
+
+.neyvia-library-file span {
+  display: block;
+  color: var(--neyvia-muted, #9a958a);
+  font-size: 11px;
+}
+
+.neyvia-file-type-icon {
+  color: var(--neyvia-accent, #d6a84f);
+}
+
+.neyvia-file-anim-pdf { color: #e8a0a0; }
+.neyvia-file-anim-csv,
+.neyvia-file-anim-sheet { color: #7dcea0; }
+.neyvia-file-anim-image { color: #7eb6ff; }
+.neyvia-file-anim-3d { color: #c4a5ff; }
+.neyvia-file-anim-md { color: #9ad0c2; }
+.neyvia-file-anim-json { color: #f0c674; }
+.neyvia-file-anim-video { color: #f0a5c8; }
+.neyvia-file-anim-code { color: #8fd3ff; }
+
+/* Capability stub panels */
+.neyvia-capability-stub {
+  display: grid;
+  gap: 12px;
+  padding: 8px 0;
+}
+
+.neyvia-capability-stub-hero {
+  display: grid;
+  place-items: center;
+  gap: 8px;
+  min-height: 120px;
+  border-radius: 14px;
+  border: 1px dashed color-mix(in srgb, var(--neyvia-accent, #d6a84f) 35%, transparent);
+  background: color-mix(in srgb, var(--neyvia-accent, #d6a84f) 6%, transparent);
+  text-align: center;
+  padding: 18px;
+}
+
+.neyvia-capability-stub-hero strong {
+  font-size: 14px;
+}
+
+.neyvia-capability-stub-hero p {
+  margin: 0;
+  max-width: 36ch;
+  color: var(--neyvia-muted, #9a958a);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.neyvia-app-icon-paths {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--neyvia-line, rgba(242, 239, 232, 0.12));
+  font-size: 11.5px;
+  color: var(--neyvia-muted, #9a958a);
+}
+
+.neyvia-app-icon-paths code {
+  color: var(--neyvia-text, #f2efe8);
+  font-size: 11px;
+}
+
+/* —— Global reduce-motion kill switch (toggle + OS) —— */
+
+html[data-neyvia-reduce-motion="true"] *:not([data-neyvia-motion-keep]),
+html[data-neyvia-reduce-motion="true"] *::before,
+html[data-neyvia-reduce-motion="true"] *::after,
+html[data-reduce-motion="true"] *:not([data-neyvia-motion-keep]),
+html[data-reduce-motion="true"] *::before,
+html[data-reduce-motion="true"] *::after,
+.fluxos-shell[data-neyvia-reduce-motion="true"] *:not([data-neyvia-motion-keep]),
+.fluxos-shell[data-neyvia-reduce-motion="true"] *::before,
+.fluxos-shell[data-neyvia-reduce-motion="true"] *::after,
+.fluxio-shell[data-neyvia-reduce-motion="true"] *:not([data-neyvia-motion-keep]),
+.reference-shell[data-neyvia-reduce-motion="true"] *:not([data-neyvia-motion-keep]),
+.neyvia-reduce-motion *:not([data-neyvia-motion-keep]) {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neyvia-empty-launcher,
+  .neyvia-empty-actions button,
+  .neyvia-mission-summary-card,
+  .reference-home-card,
+  .neyvia-mode-pivot,
+  .neyvia-shell-surfaces button,
+  .neyvia-product-mode-switch button,
+  .neyvia-shell-surface,
+  [data-neyvia-surface-panel],
+  [data-neyvia-product-mode],
+  .fluxio-drawer.open,
+  .fluxio-drawer.open .drawer-content,
+  .fluxos-agent-advanced-drawer[open] > .fluxos-agent-diagnostics-shelf,
+  .fluxos-agent-advanced-drawer[open] > .fluxos-agent-lane-board,
+  .fluxos-agent-advanced-drawer[open] > .fluxos-thinking-panel,
+  .fluxos-agent-advanced-drawer[open] > .fluxos-plan-list,
+  .modal-backdrop,
+  .modal-panel,
+  .neyvia-tutorial-overlay,
+  .neyvia-tutorial-card,
+  .agent-live-dot.live,
+  .neyvia-proof-dot,
+  .neyvia-live-action-row,
+  .neyvia-timeline-event,
+  .agent-goal-progress-step[data-goal-step-status="running"] > span,
+  .fluxos-goal-progress-step[data-goal-step-status="running"] > span,
+  .neyvia-proof-strip,
+  .agent-run-proof-strip,
+  .fluxos-runtime-proof-strip,
+  .neyvia-motion-enter,
+  .neyvia-motion-enter-soft,
+  .neyvia-motion-pulse,
+  .fluxos-agent-portal-beam i,
+  .neyvia-roster-grid > article,
+  .fluxos-agent-lane-grid > article,
+  .neyvia-agent-node,
+  .neyvia-roster-avatar,
+  .neyvia-orchestration-board[data-operation-state="working"]::before,
+  .fluxos-builder-live-board > *,
+  .fluxos-builder-timeline-rows > button,
+  .fluxos-builder-timeline-row-bar,
+  .neyvia-compose-indicator,
+  [data-neyvia-composing="true"],
+  .neyvia-pdf-tool,
+  .neyvia-overlay-card[class*="neyvia-panel-enter-"],
+  .neyvia-tool-chip,
+  .neyvia-tools-grid button[data-tool-id],
+  .neyvia-library-file,
+  .neyvia-file-type-icon {
+    animation: none !important;
+    transition: none !important;
+  }
+}

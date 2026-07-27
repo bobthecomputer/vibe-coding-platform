@@ -30,6 +30,20 @@ function asInt(value, fallback = 0) {
   return Number.isFinite(parsed) ? Math.round(parsed) : fallback;
 }
 
+function asBooleanFlag(value) {
+  if (typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (["false", "0", "no", "off", "inactive", "stopped"].includes(normalized)) {
+      return false;
+    }
+    return Boolean(normalized);
+  }
+  return Boolean(value);
+}
+
 function clampPercent(value) {
   return Math.max(0, Math.min(100, asInt(value)));
 }
@@ -1315,11 +1329,76 @@ function deriveMissionLatestTimestamp(mission) {
   return latestTimestamp(
     mission?.updated_at,
     mission?.state?.updated_at,
+    mission?.state?.worker_heartbeat_at,
     mission?.missionLoop?.updatedAt,
     asList(mission?.action_history).map(item => item?.executed_at),
     asList(mission?.plan_revisions).map(item => item?.created_at),
     asList(mission?.delegated_runtime_sessions).map(item => item?.updated_at),
+    asList(mission?.delegated_runtime_sessions).flatMap(item =>
+      asList(item?.latest_events).map(event => event?.timestamp || event?.created_at),
+    ),
   );
+}
+
+function deriveMissionFreshness(mission, referenceTimestamp) {
+  const status = String(
+    mission?.state?.status || mission?.missionLoop?.continuityState || "active",
+  ).toLowerCase();
+  if (["blocked", "needs_approval", "verification_failed"].includes(status)) {
+    return {
+      state: "blocked",
+      label: status === "needs_approval" ? "Approval needed" : "Blocked",
+      detail: "The mission is not making unattended progress.",
+      tone: "warn",
+      ageSeconds: null,
+    };
+  }
+  if (status === "queued") {
+    return {
+      state: "queued",
+      label: "Queued",
+      detail: "Waiting for its workspace execution slot.",
+      tone: "neutral",
+      ageSeconds: null,
+    };
+  }
+  const latest = timeValue(deriveMissionLatestTimestamp(mission));
+  const reference = timeValue(referenceTimestamp);
+  if (!Number.isFinite(latest) || !Number.isFinite(reference)) {
+    return {
+      state: "unverified",
+      label: "Freshness unknown",
+      detail: "No comparable heartbeat or update timestamp was returned.",
+      tone: "neutral",
+      ageSeconds: null,
+    };
+  }
+  const ageSeconds = Math.max(0, Math.round((reference - latest) / 1000));
+  if (ageSeconds <= 120) {
+    return {
+      state: "live",
+      label: "Live",
+      detail: "A heartbeat or mission update arrived within two minutes.",
+      tone: "good",
+      ageSeconds,
+    };
+  }
+  if (ageSeconds <= 900) {
+    return {
+      state: "quiet",
+      label: "Quiet",
+      detail: "No recent movement; the lane may still be working.",
+      tone: "neutral",
+      ageSeconds,
+    };
+  }
+  return {
+    state: "stale",
+    label: "Stale",
+    detail: "No heartbeat or mission update has arrived for more than fifteen minutes.",
+    tone: "warn",
+    ageSeconds,
+  };
 }
 
 function deriveMissionLastMovement(mission) {
@@ -1493,6 +1572,12 @@ function deriveBuilderBoard({ mission, workspace, snapshot, confidence, uiMode =
   const selectedMissionId = mission?.mission_id || "";
   const productionHarness =
     snapshot?.harnessLab?.productionHarness || workspace?.preferred_harness || "fluxio_hybrid";
+  const freshnessReference = latestTimestamp(
+    snapshot?.generatedAt,
+    snapshot?.generated_at,
+    snapshot?.updatedAt,
+    asList(snapshot?.missions).map(item => deriveMissionLatestTimestamp(item)),
+  );
 
   const activeConversations = activeMissions
     .slice()
@@ -1523,6 +1608,7 @@ function deriveBuilderBoard({ mission, workspace, snapshot, confidence, uiMode =
         blocker?.summary ||
         resolveMissionPauseReason(item) ||
         "";
+      const freshness = deriveMissionFreshness(item, freshnessReference);
       return {
         missionId: item?.mission_id || "",
         workspaceId: item?.workspace_id || "",
@@ -1539,6 +1625,11 @@ function deriveBuilderBoard({ mission, workspace, snapshot, confidence, uiMode =
         next: deriveNextCheckpoint(item),
         lastMovement: deriveMissionLastMovement(item),
         updatedAt: deriveMissionLatestTimestamp(item),
+        freshnessState: freshness.state,
+        freshnessLabel: freshness.label,
+        freshnessDetail: freshness.detail,
+        freshnessTone: freshness.tone,
+        freshnessAgeSeconds: freshness.ageSeconds,
         pendingApprovals: asList(item?.proof?.pending_approvals).length,
         verificationFailures: asList(item?.state?.verification_failures).length,
         delegatedSessions: asList(item?.delegated_runtime_sessions).filter(
@@ -1677,6 +1768,9 @@ function deriveBuilderBoard({ mission, workspace, snapshot, confidence, uiMode =
     .map(item => ({
       ...item,
       tone: item.blockedCount > 0 ? "warn" : "good",
+      outcomeSampleCount: item.activeCount,
+      outcomeSuccessRate: ratioPercent(item.activeCount - item.blockedCount, item.activeCount),
+      outcomeTrend: item.blockedCount > 0 ? "needs_repair" : "stable",
       label: `${item.runtime} · ${item.provider} · ${item.model}`,
       detail:
         item.blockedCount > 0
@@ -2015,6 +2109,148 @@ function deriveRecommendationStudio({
   };
 }
 
+function deriveMissionWatchdog(snapshot) {
+  const source = snapshot?.missionWatchdog || snapshot?.mission_watchdog || null;
+  if (!source || typeof source !== "object") {
+    return null;
+  }
+  const supervisor = source.supervisor || source.supervisor_state || {};
+  const problemRegistrySource = source.problemRegistry || source.problem_registry || {};
+  const problems = asList(problemRegistrySource.problems || source.problems).map((problem, index) => ({
+    ...problem,
+    problemId: problem?.problemId || problem?.problem_id || problem?.id || `watchdog-problem-${index}`,
+    status: problem?.status || "open",
+    kind: problem?.kind || problem?.type || "watchdog_problem",
+    severity: problem?.severity || problem?.tone || "warn",
+    firstRepairStep: problem?.firstRepairStep || problem?.first_repair_step || problem?.firstStep || "",
+  }));
+  const firstOpenProblem =
+    problems.find(problem => !["closed", "resolved", "dismissed"].includes(String(problem?.status || "open").toLowerCase())) ||
+    null;
+  const cadencePolicy =
+    source.cadencePolicy ||
+    source.cadence_policy ||
+    supervisor.cadencePolicy ||
+    supervisor.cadence_policy ||
+    {};
+  const loopIntervalSeconds = asInt(
+    source.loopIntervalSeconds ??
+      source.loop_interval_seconds ??
+      supervisor.loopIntervalSeconds ??
+      supervisor.loop_interval_seconds ??
+      supervisor.intervalSeconds ??
+      supervisor.interval_seconds ??
+      0,
+  );
+  const loopStatus =
+    source.loopStatus ||
+    source.loop_status ||
+    supervisor.loopStatus ||
+    supervisor.loop_status ||
+    supervisor.status ||
+    "unknown";
+  return {
+    ...source,
+    supervisorSchema:
+      source.supervisorSchema ||
+      source.supervisor_schema ||
+      supervisor.supervisorSchema ||
+      supervisor.supervisor_schema ||
+      supervisor.schema ||
+      "",
+    loopActive: asBooleanFlag(
+      source.loopActive ??
+        source.loop_active ??
+        supervisor.loopActive ??
+        supervisor.loop_active ??
+        supervisor.active,
+    ),
+    loopStatus,
+    loopMode: source.loopMode || source.loop_mode || supervisor.mode || supervisor.loopMode || "watchdog",
+    loopNextRunAt:
+      source.loopNextRunAt ||
+      source.loop_next_run_at ||
+      supervisor.loopNextRunAt ||
+      supervisor.loop_next_run_at ||
+      supervisor.nextRunAt ||
+      supervisor.next_run_at ||
+      "",
+    loopIntervalSeconds,
+    loopRunsCompleted: asInt(
+      source.loopRunsCompleted ??
+        source.loop_runs_completed ??
+        supervisor.runsCompleted ??
+        supervisor.runs_completed ??
+        supervisor.runCount ??
+        supervisor.run_count ??
+        0,
+    ),
+    cadencePolicy,
+    problemRegistry: {
+      ...problemRegistrySource,
+      problems,
+      openProblemCount: asInt(
+        problemRegistrySource.openProblemCount ??
+          problemRegistrySource.open_problem_count ??
+          problems.filter(problem => !["closed", "resolved", "dismissed"].includes(String(problem?.status || "open").toLowerCase())).length,
+      ),
+      newProblemCount: asInt(problemRegistrySource.newProblemCount ?? problemRegistrySource.new_problem_count ?? 0),
+      resolvedProblemCount: asInt(
+        problemRegistrySource.resolvedProblemCount ?? problemRegistrySource.resolved_problem_count ?? 0,
+      ),
+      nextAction:
+        problemRegistrySource.nextAction ||
+        problemRegistrySource.next_action ||
+        firstOpenProblem?.firstRepairStep ||
+        "",
+    },
+    firstOpenProblem,
+    issueCount: asInt(source.issueCount ?? source.issue_count ?? asList(source.issues).length),
+    queuePressure: asInt(source.queuePressure ?? source.queue_pressure ?? 0),
+    queuePressureSafe: asInt(source.queuePressureSafe ?? source.queue_pressure_safe ?? 0),
+    queuePressureUnknown: asInt(source.queuePressureUnknown ?? source.queue_pressure_unknown ?? 0),
+    queuePressureOverlap: asInt(source.queuePressureOverlap ?? source.queue_pressure_overlap ?? 0),
+    artifactReady: asInt(source.artifactReady ?? source.artifact_ready ?? 0),
+    artifactPartial: asInt(source.artifactPartial ?? source.artifact_partial ?? 0),
+    artifactMissing: asInt(source.artifactMissing ?? source.artifact_missing ?? 0),
+    artifactUnplanned: asInt(source.artifactUnplanned ?? source.artifact_unplanned ?? 0),
+    artifactEntryPoints: asList(source.artifactEntryPoints || source.artifact_entry_points),
+  };
+}
+
+function deriveMissionArtifactEntrypoints(missionWatchdog) {
+  return asList(missionWatchdog?.artifactEntryPoints || missionWatchdog?.artifact_entry_points).map((entry, index) => ({
+    id: entry?.id || entry?.missionId || entry?.mission_id || `artifact-entry-${index}`,
+    missionId: entry?.missionId || entry?.mission_id || "",
+    label: entry?.label || entry?.title || entry?.missionTitle || entry?.mission_title || "Mission artifacts",
+    path: entry?.path || entry?.artifactPath || entry?.artifact_path || "",
+    status: entry?.status || entry?.readinessStatus || entry?.readiness_status || "unknown",
+    detail: entry?.detail || entry?.summary || "",
+  }));
+}
+
+function deriveBuilderArtifactReadiness(missionWatchdog) {
+  const artifactReadiness = missionWatchdog?.artifactReadiness || missionWatchdog?.artifact_readiness || {};
+  const entryPoints = deriveMissionArtifactEntrypoints(missionWatchdog);
+  return {
+    schema: "fluxio.builder_artifact_readiness.v1",
+    status:
+      missionWatchdog?.artifactMissing > 0
+        ? "missing"
+        : missionWatchdog?.artifactPartial > 0
+          ? "partial"
+          : missionWatchdog
+            ? "ready"
+            : "unknown",
+    ready: asInt(missionWatchdog?.artifactReady ?? 0),
+    partial: asInt(missionWatchdog?.artifactPartial ?? 0),
+    missing: asInt(missionWatchdog?.artifactMissing ?? 0),
+    unplanned: asInt(missionWatchdog?.artifactUnplanned ?? 0),
+    byMission: artifactReadiness,
+    entryPoints,
+  };
+}
+
 function deriveLiveReviewStudio({
   mission,
   workspace,
@@ -2027,6 +2263,8 @@ function deriveLiveReviewStudio({
   builderBoard,
 }) {
   const bridgeSessions = asList(snapshot?.bridgeLab?.connectedSessions);
+  const missionWatchdog = deriveMissionWatchdog(snapshot);
+  const builderArtifactReadiness = deriveBuilderArtifactReadiness(missionWatchdog);
   const missionFiles = deriveChanged(mission, workspace).slice(0, 3);
   const reviewTargets = [];
 
@@ -2503,9 +2741,7 @@ function deriveLiveReviewStudio({
     compareHint:
       builderBoard.activeConversations.length > 0
         ? "Use live review targets to steer the active mission, then jump back through nexuses if the direction changes."
-        : previewMode === "live"
-          ? "No live review targets are available yet; the panel waits for current NAS mission evidence."
-          : "Use fixture review now, then launch the UI review loop once a real mission is active.",
+        : "Use fixture review now, then launch the UI review loop once a real mission is active.",
     events,
     annotationReadiness,
     plannerProof: {
@@ -2518,6 +2754,8 @@ function deriveLiveReviewStudio({
       decisionInfluence,
     },
     continuationSupervisor,
+    missionWatchdog,
+    builderArtifactReadiness,
   };
 }
 

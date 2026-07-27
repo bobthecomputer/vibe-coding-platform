@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 TASK_RECOMMENDATIONS: list[dict[str, Any]] = [
@@ -209,12 +210,30 @@ def build_launch_runtime_recommendation(
     runtime = (workspace_default_runtime or "hermes").strip().lower() or "hermes"
     runtime_reason = "Hermes is the default durable harness for supervised Fluxio missions."
     confidence = 55
-    if any(keyword in normalized for keyword in HERMES_RUNTIME_KEYWORDS):
+    cursor_requested = "cursor" in normalized
+    if cursor_requested:
+        runtime = "cursor"
+        runtime_reason = "Cursor Agent was explicitly requested for this launch."
+        confidence = 92
+        grok_match = re.search(r"\bgrok[\s_-]*(\d+)(?:[.\s_-]+(\d+))?\b", normalized)
+        task = {
+            **task,
+            "provider": "cursor",
+            "model": (
+                f"grok-{grok_match.group(1)}-{grok_match.group(2)}"
+                if grok_match and grok_match.group(2)
+                else f"grok-{grok_match.group(1)}"
+                if grok_match
+                else "auto"
+            ),
+            "reason": "The requested Cursor Agent owns execution through its selected model.",
+        }
+    if not cursor_requested and any(keyword in normalized for keyword in HERMES_RUNTIME_KEYWORDS):
         runtime = "hermes"
         runtime_reason = "Hermes is better for durable supervised missions, provider setup, resume loops, and proof-heavy work."
         confidence = max(confidence, 78)
     explicit_openclaw = _explicit_openclaw_requested(normalized)
-    if explicit_openclaw:
+    if explicit_openclaw and not cursor_requested:
         runtime = "openclaw"
         runtime_reason = "OpenClaw was explicitly requested for this launch."
         confidence = max(confidence, 82)
@@ -227,7 +246,7 @@ def build_launch_runtime_recommendation(
     ]
     return {
         "schema": "fluxio.launch_runtime_recommendation.v1",
-        "runtime": runtime if runtime in {"hermes", "openclaw"} else "hermes",
+        "runtime": runtime if runtime in {"hermes", "openclaw", "cursor"} else "hermes",
         "confidence": confidence,
         "profile": profile or "builder",
         "taskType": task["taskType"],
@@ -240,7 +259,7 @@ def build_launch_runtime_recommendation(
         "modelReason": task["reason"],
         "routeDecisionRows": build_task_route_decision(task, runtime),
         "beginnerSummary": (
-            f"Use {runtime.title() if runtime in {'hermes', 'openclaw'} else 'Hermes'} for this launch. "
+            f"Use {runtime.title() if runtime in {'hermes', 'openclaw', 'cursor'} else 'Hermes'} for this launch. "
             f"Planner and verifier stay on openai-codex / gpt-5.5 / high. "
             f"Recommended executor model: {task['provider']} / {task['model']} / {task.get('effort', 'high')}."
         ),

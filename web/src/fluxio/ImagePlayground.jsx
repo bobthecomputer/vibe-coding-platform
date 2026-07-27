@@ -1808,12 +1808,16 @@ export function ImagePlaygroundSurface({ callBackend }) {
       const result = await requestProviderOperation(project, operation, { callBackend, snapshotDataUrl, imagePluginMode });
       setProject(current => {
         const withResult = applyProviderResult(current, result, operation);
+        const skillInvocation = result?.meta?.receipt?.skillInvocation || result?.meta?.skillInvocation || null;
         const evidence = {
           id: makeId("skill-evidence"),
-          selectedSkills: ["design-reference-synthesis", "frontend-queue-telemetry", "image-provider-handoff"],
-          why: "Selected to improve queue visibility, reference-driven refinement, and artifact verification.",
+          selectedSkills: skillInvocation?.status === "executed" ? [skillInvocation.skillId] : [],
+          why: skillInvocation?.status === "executed"
+            ? "The backend loaded the installed SKILL.md before generation and attached its execution receipt."
+            : "This provider operation did not return an installed-skill execution receipt.",
           artifacts: [result?.meta?.outputArtifactPath || ""].filter(Boolean),
           requestId: result?.meta?.requestId || "",
+          skillInvocation,
           createdAt: nowIso(),
         };
         return { ...withResult, skillsEvidence: [evidence, ...(withResult.skillsEvidence || [])].slice(0, 20) };
@@ -2187,6 +2191,9 @@ export function ImagePlaygroundSurface({ callBackend }) {
                   <b>{item.selectedSkills?.join(", ") || "skills"}</b>
                   <small>{item.why}</small>
                   <code>{item.requestId || "no-request"}</code>
+                  {item.skillInvocation?.status ? (
+                    <small>{`${item.skillInvocation.status} · ${item.skillInvocation.sourceKind || "installed"} · ${shortHash(item.skillInvocation.skillSha256)}`}</small>
+                  ) : null}
                 </article>
               ))}
             </div>

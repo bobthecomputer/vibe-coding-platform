@@ -125,6 +125,12 @@ class OnboardingTests(unittest.TestCase):
         self.assertIn("tutorial", status)
         self.assertIn("profileChoices", status)
         self.assertIn("setupHealth", status)
+        self.assertEqual(status["progressiveSetup"]["schema"], "neyvia.first_run.v1")
+        self.assertEqual(
+            [stage["stageId"] for stage in status["progressiveSetup"]["stages"]],
+            ["essential", "recommended", "advanced"],
+        )
+        self.assertTrue(status["progressiveSetup"]["stages"][1]["continueWithoutAny"])
         self.assertIn("repairActions", status["setupHealth"])
         self.assertIn("globalActions", status["setupHealth"])
         self.assertEqual(status["setupHealth"]["globalActions"][0]["actionId"], "verify_setup_health")

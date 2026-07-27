@@ -1,11 +1,18 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import "./neyviaMotion.css";
+import "./neyviaShell.css";
+import "./stylesReference.css";
+
+void import("./stylesReferencePolish.css");
 import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
   BookOpen,
   Bot,
+  Boxes,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -18,13 +25,18 @@ import {
   Database,
   Edit3,
   Expand,
+  Eye,
   FileText,
   Filter,
+  FlaskConical,
   FolderOpen,
+  Globe2,
   Grid2x2,
   Hammer,
   History,
   LayoutGrid,
+  LayoutTemplate,
+  Library,
   Mic,
   Moon,
   Monitor,
@@ -35,6 +47,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Scale,
   Search,
   Settings,
   Shield,
@@ -48,12 +61,164 @@ import {
 } from "lucide-react";
 
 import { RuntimeOperationsPanel } from "./RuntimeOperationsPanel.jsx";
+import { HarnessesSurface } from "./HarnessesSurface.jsx";
+import { NeyviaEcosystemHost, openNeyviaEmbeddedWorkspace } from "./NeyviaEcosystemHost.jsx";
+import { NeyviaPrimaryRuntimeSurface } from "./NeyviaPrimaryRuntimeSurface.jsx";
+import {
+  NEYVIA_MISSION_HANDOFF_EVENT,
+  NeyviaMissionTimelinePanel,
+} from "./NeyviaMissionTimelinePanel.jsx";
+import { NeyviaAgentLivePanel } from "./NeyviaAgentLivePanel.jsx";
+import { clearActiveMissionHandoff } from "./neyviaMissionStore.js";
+import { adapterForArtifact as embeddedAdapterForArtifact } from "./neyviaEmbeddedWorkspace.js";
+import { NeyviaShellSettingsPanel } from "./NeyviaShellSettings.jsx";
+import { NeyviaUpdatePanel } from "./NeyviaUpdatePanel.jsx";
+import {
+  NeyviaMessageChipList,
+  NeyviaToolCallChip,
+  NeyviaToolIcon,
+} from "./NeyviaToolVisuals.jsx";
+import { recommendPreview } from "./neyviaChangePreview.js";
+import { suggestReusableApp } from "./neyviaReusableAppSuggestions.js";
+import { summarizeFileChanges } from "./neyviaWorkSurfaces.js";
+import {
+  densityForUiPreset,
+  loadNeyviaShellPreferences,
+  neyviaShellCssVariables,
+  resolveEffectiveColorScheme,
+  saveNeyviaShellPreferences,
+  shellSurfaceToNeyviaId,
+} from "./neyviaShellPreferences.js";
+import {
+  buildNeyviaEcosystemContextPack,
+  isNeyviaSessionToolPane,
+} from "./neyviaEcosystem.js";
+import {
+  closeSessionToolPaneState,
+  openSessionToolPaneState,
+} from "./NeyviaSessionToolPanes.jsx";
+import {
+  MANAGED_CLI_RUNTIME_DEFAULT_ROUTES,
+  mergeRuntimePickerOptions,
+} from "./neyviaProductMode.js";
+import { applyNeyviaReduceMotion, neyviaMotionCssVariables } from "./neyviaMotion.js";
+import {
+  emptyNeyviaToolSuiteAvailability,
+  loadNeyviaToolSuiteAvailability,
+} from "./neyviaToolAvailability.js";
 
 const ImagePlaygroundSurface = lazy(() =>
   import("./ImagePlayground.jsx").then(module => ({
     default: module.ImagePlaygroundSurface,
   })),
 );
+
+function lazyNamed(importer, exportName) {
+  return lazy(() =>
+    importer().then(module => ({
+      default: module[exportName],
+    })),
+  );
+}
+
+function routeIdentity(value, label = "") {
+  const text = `${value || ""} ${label || ""}`.toLowerCase();
+  if (/(claude|anthropic|opus|sonnet|haiku|fable)/.test(text)) {
+    return { family: "anthropic", mark: "A", label: "Anthropic" };
+  }
+  if (/(z\\.ai|zhipu|glm)/.test(text)) {
+    return { family: "zai", mark: "Z", label: "Z.ai" };
+  }
+  if (/(openai|gpt|codex)/.test(text)) {
+    return { family: "openai", mark: "◎", label: "OpenAI" };
+  }
+  if (/(kimi|moonshot)/.test(text)) {
+    return { family: "kimi", mark: "K", label: "Kimi" };
+  }
+  if (/minimax/.test(text)) {
+    return { family: "minimax", mark: "M", label: "MiniMax" };
+  }
+  if (/(grok|xai|x\\.ai)/.test(text)) {
+    return { family: "xai", mark: "X", label: "xAI" };
+  }
+  if (/qwen/.test(text)) {
+    return { family: "qwen", mark: "Q", label: "Qwen" };
+  }
+  if (/deepseek/.test(text)) {
+    return { family: "deepseek", mark: "D", label: "DeepSeek" };
+  }
+  if (/opencode/.test(text)) {
+    return { family: "opencode", mark: "O", label: "OpenCode" };
+  }
+  const mark = String(label || value || "M").trim().slice(0, 1).toUpperCase() || "M";
+  return { family: "model", mark, label: label || value || "Model" };
+}
+
+function NeyviaRouteIdentityIcon({ value = "", label = "", size = "normal" }) {
+  const identity = routeIdentity(value, label);
+  return (
+    <span
+      aria-label={identity.label}
+      className="neyvia-route-identity"
+      data-family={identity.family}
+      data-size={size}
+      role="img"
+      title={identity.label}
+    >
+      {identity.mark}
+    </span>
+  );
+}
+
+function composerActionToolId(actionId) {
+  const action = String(actionId || "");
+  if (action.includes("attach:folder") || action.includes("start-from-files")) return "artifact.register";
+  if (action.includes("attach")) return "attach";
+  if (action.includes("thinking")) return "ai.model-benchmarking";
+  if (action.includes("model")) return "model.tools.compile";
+  if (action.includes("subagent")) return "specialists";
+  if (action.includes("recent-context")) return "artifact.lineage";
+  if (action.includes("browser") || action.includes("preview")) return "device.browser-session";
+  if (action.includes("app") || action.includes("skill")) return "capability.search";
+  if (action.includes("runtime") || action.includes("terminal")) return "terminal";
+  if (action.includes("approval")) return "security.threat-model";
+  if (action.includes("details")) return "citations";
+  if (action.includes("tour")) return "learning.adaptive-tutorial";
+  return "capability.describe";
+}
+
+const loadNeyviaProductModePanels = () => import("./NeyviaProductModePanels.jsx");
+const NeyviaConversationSidebar = lazyNamed(
+  loadNeyviaProductModePanels,
+  "NeyviaConversationSidebar",
+);
+const NeyviaMobileConversationPicker = lazyNamed(
+  loadNeyviaProductModePanels,
+  "NeyviaMobileConversationPicker",
+);
+const NeyviaOrchestrationBoard = lazyNamed(
+  loadNeyviaProductModePanels,
+  "NeyviaOrchestrationBoard",
+);
+const NeyviaWorkflowsSurface = lazyNamed(
+  loadNeyviaProductModePanels,
+  "NeyviaWorkflowsSurface",
+);
+
+const loadNeyviaShellSurfaces = () => import("./NeyviaShellSurfaces.jsx");
+const NeyviaEmptyLauncher = lazyNamed(loadNeyviaShellSurfaces, "NeyviaEmptyLauncher");
+const NeyviaLabSurface = lazyNamed(loadNeyviaShellSurfaces, "NeyviaLabSurface");
+const NeyviaLibrarySurface = lazyNamed(loadNeyviaShellSurfaces, "NeyviaLibrarySurface");
+const NeyviaModePivot = lazyNamed(loadNeyviaShellSurfaces, "NeyviaModePivot");
+const NeyviaNotebookSurface = lazyNamed(loadNeyviaShellSurfaces, "NeyviaNotebookSurface");
+const NeyviaProofPerformanceStrip = lazyNamed(
+  loadNeyviaShellSurfaces,
+  "NeyviaProofPerformanceStrip",
+);
+const NeyviaShellOverlayHost = lazyNamed(loadNeyviaShellSurfaces, "NeyviaShellOverlayHost");
+const NeyviaShellSurfaceTabs = lazyNamed(loadNeyviaShellSurfaces, "NeyviaShellSurfaceTabs");
+const NeyviaToolbarStrip = lazyNamed(loadNeyviaShellSurfaces, "NeyviaToolbarStrip");
+const NeyviaTutorialCoach = lazyNamed(loadNeyviaShellSurfaces, "NeyviaTutorialCoach");
 
 function cx(...values) {
   return values.filter(Boolean).join(" ");
@@ -263,6 +428,9 @@ function routeModelDisplayLabel(value, fallback = "Not reported") {
   }
   if (normalized === "minimax-m3") return "MiniMax M3";
   if (normalized === "minimax-m3-thinking") return "MiniMax M3 Thinking";
+  if (/^gpt-5\.6-(sol|terra|luna)$/.test(normalized)) {
+    return `GPT-5.6 ${titleizeToken(normalized.split("-").pop())}`;
+  }
   return raw.replace(/^gpt(?=[-_]|\d)/i, "GPT");
 }
 
@@ -918,6 +1086,7 @@ function isTrustedLiveDialogueSource(message) {
     "operator-submitted",
     "backend-model-message",
     "backend-runtime-reply",
+    "runtime-pending",
     "runtime-compartment",
     "runtime_compartment",
   ].includes(source);
@@ -2372,6 +2541,227 @@ function SidebarProfile() {
   );
 }
 
+function FluxioRoleRouteChooser({
+  layout = "inline",
+  onClose,
+  onLayoutChange,
+  onTutorialToggle,
+  routeControls,
+  showLayoutSwitch = true,
+  tutorialOpen = false,
+}) {
+  const roles = asList(routeControls?.routeOptions?.roles).length
+    ? asList(routeControls.routeOptions.roles).map(option => String(option?.value || option || ""))
+    : ["planner", "backend", "frontend", "executor", "verifier"];
+  const providers = asList(routeControls?.routeOptions?.providers);
+  const models = asList(routeControls?.routeOptions?.models);
+  const efforts = asList(routeControls?.routeOptions?.efforts);
+  const runtimes = asList(routeControls?.routeOptions?.runtimes);
+  const routeByRole = routeControls?.routeByRole || {};
+  const [openRole, setOpenRole] = useState("");
+  const activeRole = roles.includes(openRole) ? openRole : "";
+  const activeRoute = activeRole ? routeByRole[activeRole] || {} : {};
+  const providerValue = String(activeRoute.provider || "openai-codex");
+  const modelValue = String(activeRoute.model || "");
+  const effortValue = String(activeRoute.effort || "default").toLowerCase();
+  const runtimeValue = String(activeRoute.runtimeId || activeRoute.runtime_id || activeRoute.runtime || "hermes");
+  const isDrawer = layout === "drawer";
+
+  const optionValue = option => String(option?.value || option || "");
+  const selectRole = role => {
+    const nextRole = openRole === role ? "" : role;
+    setOpenRole(nextRole);
+    if (nextRole) routeControls?.onRoleChange?.(nextRole);
+  };
+  const changeActiveRoute = (field, value) => {
+    if (!activeRole) return;
+    routeControls?.onRoleFieldChange?.(activeRole, field, value);
+  };
+
+  return (
+    <section
+      aria-label="Planner, backend, frontend, executor, and verifier route"
+      className={cx("fluxos-role-route-chooser", isDrawer ? "is-drawer" : "is-inline")}
+      data-agent-role-route-chooser="true"
+      data-orchestration-layout={isDrawer ? "drawer" : "inline"}
+    >
+      <div className="fluxos-role-route-head">
+        <div>
+          <span>Orchestration</span>
+          <strong>Configure the agent team</strong>
+          <small>Runtime, provider, model, and reasoning are saved per role.</small>
+        </div>
+        <div className="fluxos-role-route-head-actions">
+          {showLayoutSwitch ? (
+            <div aria-label="Orchestration layout" className="fluxos-orchestration-layout-switch" role="group">
+              <button
+                aria-pressed={!isDrawer}
+                className={!isDrawer ? "active" : ""}
+                data-orchestration-layout-choice="inline"
+                onClick={() => onLayoutChange?.("inline")}
+                type="button"
+              >
+                Inline
+              </button>
+              <button
+                aria-pressed={isDrawer}
+                className={isDrawer ? "active" : ""}
+                data-orchestration-layout-choice="drawer"
+                onClick={() => onLayoutChange?.("drawer")}
+                type="button"
+              >
+                Drawer
+              </button>
+            </div>
+          ) : null}
+          <button
+            aria-expanded={tutorialOpen}
+            className="fluxos-orchestration-help"
+            data-orchestration-tutorial-toggle="true"
+            onClick={() => onTutorialToggle?.(!tutorialOpen)}
+            type="button"
+          >
+            <CircleHelp aria-hidden="true" size={14} strokeWidth={1.9} />
+            How it works
+          </button>
+          {isDrawer ? (
+            <button aria-label="Close orchestration" className="fluxos-orchestration-close" onClick={onClose} type="button">
+              <X aria-hidden="true" size={17} strokeWidth={1.9} />
+            </button>
+          ) : null}
+        </div>
+      </div>
+      <div className="fluxos-role-route-pills" role="group" aria-label="Agent roles">
+        {roles.map(role => {
+          const route = routeByRole[role] || {};
+          const expanded = role === activeRole;
+          return (
+            <button
+              aria-expanded={expanded}
+              aria-pressed={expanded}
+              className={cx(`role-${role}`, expanded && "active")}
+              data-agent-role-route={role}
+              key={role}
+              onClick={() => selectRole(role)}
+              type="button"
+            >
+              <span>{titleizeToken(role)}</span>
+              <strong>{routeModelDisplayLabel(route.model || "Profile default")}</strong>
+              <small>{routeProviderDisplayLabel(route.provider || "openai-codex")} · {titleizeToken(route.effort || "high")}</small>
+            </button>
+          );
+        })}
+      </div>
+      {activeRole ? (
+        <div className="fluxos-role-route-editor" data-agent-role-route-editor={activeRole}>
+          <label>
+            <span>Runtime</span>
+            <select
+              aria-label={`${titleizeToken(activeRole)} runtime`}
+              onChange={event => changeActiveRoute("runtimeId", event.target.value)}
+              value={runtimeValue}
+            >
+              {(runtimes.length ? runtimes : [{ value: "hermes", label: "Hermes" }, { value: "openclaw", label: "OpenClaw" }]).map(option => {
+                const value = optionValue(option);
+                return <option key={`${activeRole}-runtime-${value}`} value={value}>{option?.label || titleizeToken(value)}</option>;
+              })}
+            </select>
+          </label>
+          <label>
+            <span>Provider</span>
+            <select
+              aria-label={`${titleizeToken(activeRole)} provider`}
+              onChange={event => changeActiveRoute("provider", event.target.value)}
+              value={providerValue}
+            >
+              {providers.map(option => {
+                const value = optionValue(option);
+                return <option key={`${activeRole}-provider-${value}`} value={value}>{option?.label || routeProviderDisplayLabel(value)}</option>;
+              })}
+            </select>
+          </label>
+          <label>
+            <span>Model</span>
+            <select
+              aria-label={`${titleizeToken(activeRole)} model`}
+              onChange={event => changeActiveRoute("model", event.target.value)}
+              value={modelValue}
+            >
+              <option value="">Profile default</option>
+              {models.map(option => {
+                const value = optionValue(option);
+                return <option key={`${activeRole}-model-${value}`} value={value}>{option?.label || routeModelDisplayLabel(value)}</option>;
+              })}
+            </select>
+          </label>
+          <label>
+            <span>Reasoning</span>
+            <select
+              aria-label={`${titleizeToken(activeRole)} reasoning`}
+              onChange={event => changeActiveRoute("effort", event.target.value)}
+              value={effortValue}
+            >
+              {efforts.map(option => {
+                const value = optionValue(option).toLowerCase();
+                return <option key={`${activeRole}-effort-${value}`} value={value}>{option?.label || titleizeToken(value)}</option>;
+              })}
+            </select>
+          </label>
+          <button className="fluxos-role-route-save" onClick={() => routeControls?.onSave?.()} type="button">
+            Save team route
+          </button>
+        </div>
+      ) : null}
+      {tutorialOpen ? (
+        <section className="fluxos-orchestration-tutorial" data-orchestration-tutorial="true">
+          <header>
+            <BookOpen aria-hidden="true" size={16} strokeWidth={1.9} />
+            <div>
+              <strong>Build a route without duplicating controls</strong>
+              <span>The same configuration powers both orchestration layouts.</span>
+            </div>
+          </header>
+          <ol>
+            <li><strong>Choose a role.</strong><span>Planner decides; executors modify; verifier challenges the result.</span></li>
+            <li><strong>Choose its runtime.</strong><span>Runtime selects the harness. Provider and model select the intelligence inside it.</span></li>
+            <li><strong>Leave reasoning on Default when unsure.</strong><span>Neyvia resolves a supported effort for that model; override it only for a deliberate cost/quality tradeoff.</span></li>
+            <li><strong>Save, then launch.</strong><span>Storage is configured above because it applies to the whole session, not to one role.</span></li>
+          </ol>
+          <div className="fluxos-orchestration-guides">
+            <details>
+              <summary>What each role owns</summary>
+              <div>
+                <p><strong>Planner</strong><span>Turns the request into a bounded contract and route.</span></p>
+                <p><strong>Frontend executor</strong><span>Owns interface behavior, interaction, accessibility, and visual proof.</span></p>
+                <p><strong>Backend executor</strong><span>Owns services, storage, runtime integration, and data contracts.</span></p>
+                <p><strong>Executor</strong><span>Handles general or cross-cutting implementation work.</span></p>
+                <p><strong>Verifier</strong><span>Runs independent checks and challenges unsupported completion claims.</span></p>
+              </div>
+            </details>
+            <details>
+              <summary>Default, High, and Ultra reasoning</summary>
+              <div>
+                <p><strong>Default</strong><span>Uses the provider adapter's supported quality/cost balance for the chosen model.</span></p>
+                <p><strong>High or X High</strong><span>Requests deeper single-model reasoning when that provider supports it.</span></p>
+                <p><strong>Ultra</strong><span>Activates Neyvia's verifier-driven reasoning profile. Models without native Ultra receive a compatible orchestrated route instead of an invalid parameter.</span></p>
+              </div>
+            </details>
+            <details>
+              <summary>Three useful starter routes</summary>
+              <div>
+                <p><strong>Efficient build</strong><span>Planner Sol Low, executor Default, verifier Luna X High.</span></p>
+                <p><strong>Interface work</strong><span>Give the frontend executor a visual-capable model and keep an independent verifier.</span></p>
+                <p><strong>Experiment</strong><span>Use distinct models across planner, executor, and verifier to increase error diversity.</span></p>
+              </div>
+            </details>
+          </div>
+        </section>
+      ) : null}
+    </section>
+  );
+}
+
+
 function FlowSidebar({
   currentModeLabel = "Agent",
   favoriteFlows = [],
@@ -2428,7 +2818,7 @@ function FlowSidebar({
         </div>
       </section>
 
-      <section className="reference-flow-section">
+      <section className="reference-flow-section" aria-label="Projects and past sessions" data-workspace-session-rail="true">
         <div className="reference-flow-section-head">
           <span>Projects</span>
           <button
@@ -2452,9 +2842,12 @@ function FlowSidebar({
                   <strong>{project.title}</strong>
                 </div>
                 <span>{project.count}</span>
+                <small>{project.storageLabel || (project.isNas ? "NAS" : "PC")}</small>
+                <em>{project.isNas ? "NAS" : "PC"}</em>
               </button>
-              {project.expanded ? (
+              {project.expanded || project.id === selectedProjectId ? (
                 <div className="reference-project-flows">
+                  <span>Past sessions</span>
                   {project.flows.map(flow => (
                     <button
                       className={cx("reference-project-flow", flow.selected && "active")}
@@ -4105,6 +4498,7 @@ function SettingsSurface({ onRequestAction, settingsState }) {
     storageBridge = {},
     setupServices = [],
     beginnerSetupCards = [],
+    progressiveSetup = null,
     safeUpdateAction = null,
     chatgptConnection = {},
     routeOptions = { harnesses: [], providers: [], efforts: [], models: [], routingStrategies: [], executionTargets: [] },
@@ -4543,7 +4937,7 @@ function SettingsSurface({ onRequestAction, settingsState }) {
               <div className="reference-builder-section-head">
                 <div>
                   <strong>Ready Tonight</strong>
-                  <span>Four lights: computer tools, AI accounts, agent runtimes, and messages.</span>
+                  <span>Essentials first. Optional CLIs and advanced tools stay separate.</span>
                 </div>
                 {safeUpdateAction ? (
                   <button
@@ -4555,6 +4949,21 @@ function SettingsSurface({ onRequestAction, settingsState }) {
                   </button>
                 ) : null}
               </div>
+              {progressiveSetup?.stages?.length ? (
+                <div className="reference-settings-summary-grid" data-progressive-first-run="true">
+                  {progressiveSetup.stages.map(stage => {
+                    const items = asList(stage.items);
+                    const ready = items.filter(item => item.status === "ready" || item.status === "detected_ready").length;
+                    return (
+                      <article key={stage.stageId}>
+                        <span>{stage.label}</span>
+                        <strong>{ready}/{items.length} ready</strong>
+                        <p>{stage.description}</p>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : null}
               <div className="reference-ready-tonight-grid" data-ready-tonight-setup="true">
                 {asList(beginnerSetupCards).length ? asList(beginnerSetupCards).map(card => {
                   const status = String(card.status || "").toLowerCase();
@@ -4786,7 +5195,7 @@ function SettingsSurface({ onRequestAction, settingsState }) {
                 }}
               >
                 <div className="reference-settings-live-preview-topbar">
-                  <span>Syntelos Shell</span>
+                  <span>Neyvia Shell</span>
                   <div className="reference-settings-preview-pill-row">
                     <span style={{ background: appearance.accent, color: "#fff" }}>Primary</span>
                     <span style={{ background: appearance.accentAlt, color: appearance.text }}>Secondary</span>
@@ -5099,7 +5508,7 @@ function SettingsSurface({ onRequestAction, settingsState }) {
                     <strong>No managed services found</strong>
                     <span>setup</span>
                   </div>
-                  <p>Run setup verification so Syntelos can inventory runtimes, image tools, bridges, and browser/computer-use ports.</p>
+                  <p>Run setup verification so Neyvia can inventory runtimes, image tools, bridges, and browser/computer-use ports.</p>
                 </article>
               )}
             </div>
@@ -5175,7 +5584,7 @@ function SettingsSurface({ onRequestAction, settingsState }) {
                     <input
                       autoComplete="off"
                       onChange={event => provider.onDraftChange(event.target.value)}
-                      placeholder={provider.hasSecret ? "Stored securely. Paste a new key to replace it." : `Paste ${provider.env}`}
+                      placeholder={provider.hasSecret ? "Stored. Paste a new key to replace it." : `Paste ${provider.env}`}
                       type="password"
                       value={provider.draft}
                     />
@@ -5207,10 +5616,10 @@ function SettingsSurface({ onRequestAction, settingsState }) {
             <strong>ChatGPT connection</strong>
             <p>
               A real ChatGPT connection is an app/connector backed by an MCP server. Opening
-              ChatGPT in a browser does not authenticate Syntelos or connect this desktop app.
+              ChatGPT in a browser does not authenticate Neyvia or connect this desktop app.
             </p>
             <div className="reference-two-column-grid">
-              <SurfaceField label="Current Syntelos local API">
+              <SurfaceField label="Current Neyvia local API">
                 <input readOnly value={chatgptConnection.localApiUrl || "Local API not running"} />
               </SurfaceField>
               <SurfaceField label="ChatGPT-compatible MCP endpoint">
@@ -5219,7 +5628,7 @@ function SettingsSurface({ onRequestAction, settingsState }) {
             </div>
             <p className="reference-surface-footnote">
               To connect from ChatGPT, create a ChatGPT app/connector for a remote MCP server.
-              Syntelos currently exposes a secured local REST API; the MCP bridge still needs to be
+              Neyvia currently exposes a secured local REST API; the MCP bridge still needs to be
               exposed before ChatGPT can connect directly.
             </p>
             <div className="reference-settings-actions split">
@@ -5446,7 +5855,7 @@ function SettingsSurface({ onRequestAction, settingsState }) {
           </article>
           <article className="reference-settings-card">
             <strong>Workspace Notes</strong>
-            <p>Sidebar behavior, color choices, account preferences, and routing policies are saved inside Syntelos.</p>
+            <p>Sidebar behavior, color choices, account preferences, and routing policies are saved inside Neyvia.</p>
             <p>Published workflows immediately update the workspace routing overrides used for agent follow-ups.</p>
           </article>
         </div>
@@ -5455,19 +5864,10 @@ function SettingsSurface({ onRequestAction, settingsState }) {
   );
 }
 
-const FLUXIO_NAV_ITEMS = [
-  { id: "agent", label: "Agent", Icon: Bot },
-  { id: "builder", label: "Builder", Icon: Hammer },
-  { id: "skills", label: "Skills", Icon: Grid2x2 },
-  { id: "rule-sets", label: "Workflows", Icon: Shield },
-  { id: "images", label: "Images", Icon: Palette },
-  { id: "settings", label: "Settings", Icon: Settings },
-];
-
 const FLUXIO_THEMES = [
   {
     id: "noir",
-    label: "Fluxio Noir",
+    label: "Neyvia Noir",
     bestFor: "Daily work",
     density: "Balanced",
     motion: "Calm",
@@ -5475,7 +5875,7 @@ const FLUXIO_THEMES = [
   },
   {
     id: "glass",
-    label: "Glass OS",
+    label: "Glass Studio",
     bestFor: "AI workspace",
     density: "Balanced",
     motion: "Fluid",
@@ -5663,7 +6063,7 @@ function FluxioAppUpdateRail({
   };
   return (
     <section
-      aria-label={`Fluxio app update status: ${meta.label}. ${detail}`}
+      aria-label={`Neyvia app update status: ${meta.label}. ${detail}`}
       aria-live="polite"
       className={`fluxos-app-update tone-${meta.tone}`}
       data-app-update-rail-mode="single-control"
@@ -5680,7 +6080,7 @@ function FluxioAppUpdateRail({
         <small>{detail}</small>
       </div>
       <button
-        aria-label={`${meta.action} Fluxio app update`}
+        aria-label={`${meta.action} Neyvia app update`}
         data-app-update-action="check"
         data-rail-tooltip={`${meta.action} app update`}
         disabled={appUpdateChecking}
@@ -5937,6 +6337,7 @@ function FluxioRouteQuickControls({
   selectedRuntime,
   selectedRuntimeLabel,
 }) {
+  const [openPicker, setOpenPicker] = useState("");
   const selectedRoute = routeControls?.selectedRoute || {};
   const routeOptions = routeControls?.routeOptions || {};
   const roleOptions = asList(routeOptions.roles).length
@@ -5946,150 +6347,250 @@ function FluxioRouteQuickControls({
     ? asList(routeOptions.providers)
     : ["openai-codex", "opencode-go", "openrouter", "minimax"];
   const modelOptions = asList(routeOptions.models);
-  const effortOptions = asList(routeOptions.efforts).length ? asList(routeOptions.efforts) : ["standard", "high", "xhigh"];
-  const runtimeRows = asList(runtimeOptions).length
-    ? asList(runtimeOptions)
-    : [
-        { value: selectedRuntime || selectedRoute.runtime || "hermes", label: selectedRuntimeLabel || "Hermes" },
-        { value: "opencode-go", label: "OpenCodeGo" },
-        { value: "openclaw", label: "OpenClaw" },
-      ];
+  const effortOptions = asList(routeOptions.efforts).length
+    ? asList(routeOptions.efforts)
+    : ["default", "low", "medium", "high", "xhigh"];
+  const runtimeRows = mergeRuntimePickerOptions(
+    asList(runtimeOptions).length
+      ? asList(runtimeOptions)
+      : [
+          { value: selectedRuntime || selectedRoute.runtime || "hermes", label: selectedRuntimeLabel || "Hermes" },
+          { value: "opencode-go", label: "OpenCodeGo" },
+          { value: "openclaw", label: "OpenClaw" },
+        ],
+  );
   const runtimeValue = String(selectedRuntime || selectedRoute.runtime || runtimeRows[0]?.value || "hermes");
   const roleValue = String(routeControls?.role || selectedRoute.role || "executor");
   const providerValue = String(selectedRoute.provider || providerOptions[0]?.value || providerOptions[0] || "openai-codex");
   const modelValue = String(selectedRoute.model || selectedRoute.model_id || "");
   const effortValue = String(selectedRoute.effort || "high").toLowerCase();
-  const providerValueFor = option => String(option?.value || option || "");
-  const providerLabelFor = option => String(option?.label || routeProviderDisplayLabel(providerValueFor(option)));
-  const runtimeValueFor = option => String(option?.value || option || "");
-  const runtimeLabelFor = option => String(option?.label || runtimeDisplayLabel(runtimeValueFor(option)));
-  const selectedRuntimeRow = runtimeRows.find(option => runtimeValueFor(option) === runtimeValue) || runtimeRows[0];
-  const routeSummaryLabel = [
-    runtimeLabelFor(selectedRuntimeRow),
-    modelValue ? routeModelDisplayLabel(modelValue) : "Profile default",
-    titleizeToken(effortValue || "high"),
-  ].filter(Boolean).join(" · ");
+  const optionValue = option => String(option?.value || option || "");
+  const modelLabel = option => String(option?.label || routeModelDisplayLabel(optionValue(option)));
+  const effortLabel = option => String(option?.label || titleizeToken(optionValue(option) || "effort"));
+  const effortDescriptions = {
+    default: "Use the model default",
+    low: "Fast, lighter reasoning",
+    medium: "Balanced speed and depth",
+    high: "Greater reasoning depth",
+    xhigh: "Extra-high reasoning depth",
+    max: "Maximum reasoning depth",
+    ultra: "Maximum reasoning with automatic delegation",
+  };
   const runtimeToolRows = asList(runtimeStatus?.capabilities)
     .filter(item => ["file_edit", "shell_commands", "browser_inspection", "browser_proof"].includes(String(item?.key || "")))
     .slice(0, 6);
+  const currentModelLabel = modelValue ? routeModelDisplayLabel(modelValue) : "Profile default";
+  const currentEffortLabel = effortLabel(effortOptions.find(option => optionValue(option).toLowerCase() === effortValue) || effortValue);
+
+  const togglePicker = picker => {
+    setOpenPicker(current => (current === picker ? "" : picker));
+  };
 
   return (
-    <details className="fluxos-route-quick-collapse" data-agent-route-quick-collapse="true">
-      <summary aria-label={`Route controls. Current route: ${routeSummaryLabel}`}>
-        <span>Route</span>
-        <strong>{routeSummaryLabel}</strong>
-      </summary>
-    <section className="fluxos-route-quick-controls" data-agent-route-quick-controls="true" aria-label="Direct runtime and model route">
-      <label>
-        <span>Runtime</span>
-        <select
-          aria-label="Direct runtime selector"
-          data-agent-route-control="runtime"
-          onChange={event => onRuntimeChange?.(event.target.value)}
-          value={runtimeValue}
+    <div className="fluxos-route-quick-collapse" data-agent-route-quick-collapse="true">
+      <div className="fluxos-route-picker">
+        <button
+          aria-expanded={openPicker === "model" ? "true" : "false"}
+          aria-label={`Select model. Current model: ${currentModelLabel}`}
+          className="fluxos-route-picker-trigger"
+          data-agent-model-picker-trigger="true"
+          onClick={() => togglePicker("model")}
+          type="button"
         >
-          {runtimeRows.map(option => {
-            const value = runtimeValueFor(option);
-            return (
-              <option key={`runtime-${value}`} value={value}>
-                {runtimeLabelFor(option)}
-              </option>
-            );
-          })}
-        </select>
-      </label>
-      <label>
-        <span>Role</span>
-        <select
-          aria-label="Direct route role selector"
-          data-agent-route-control="role"
-          onChange={event => routeControls?.onRoleChange?.(event.target.value)}
-          value={roleValue}
+          <Bot aria-hidden="true" size={14} strokeWidth={1.9} />
+          <span>{currentModelLabel}</span>
+          <ChevronDown aria-hidden="true" size={12} strokeWidth={2} />
+        </button>
+        {openPicker === "model" ? (
+          <div className="fluxos-route-picker-popover model" data-agent-model-picker="true" role="menu">
+            <header>
+              <strong>Model</strong>
+              <span>{modelOptions.length} available</span>
+            </header>
+            <div className="fluxos-route-picker-list">
+              <button
+                className={!modelValue ? "selected" : ""}
+                data-agent-model-option=""
+                onClick={() => {
+                  routeControls?.onFieldChange?.("model", "");
+                  setOpenPicker("");
+                }}
+                role="menuitem"
+                type="button"
+              >
+                <span><Bot aria-hidden="true" size={15} strokeWidth={1.9} /></span>
+                <strong>Profile default</strong>
+                {!modelValue ? <Check aria-hidden="true" size={14} strokeWidth={2.2} /> : null}
+              </button>
+              {modelOptions.map(option => {
+                const value = optionValue(option);
+                const selected = value === modelValue;
+                return (
+                  <button
+                    className={selected ? "selected" : ""}
+                    data-agent-model-option={value}
+                    key={`model-${value}`}
+                    onClick={() => {
+                      if (/^gpt-/i.test(value)) {
+                        routeControls?.onFieldChange?.("provider", "openai-codex");
+                      }
+                      routeControls?.onFieldChange?.("model", value);
+                      setOpenPicker("");
+                    }}
+                    role="menuitem"
+                    type="button"
+                  >
+                    <span><Bot aria-hidden="true" size={15} strokeWidth={1.9} /></span>
+                    <strong>{modelLabel(option)}</strong>
+                    {selected ? <Check aria-hidden="true" size={14} strokeWidth={2.2} /> : null}
+                  </button>
+                );
+              })}
+            </div>
+            <details className="fluxos-route-picker-advanced">
+              <summary>Runtime and route</summary>
+              <label>
+                <span>Runtime</span>
+                <select
+                  aria-label="Direct runtime selector"
+                  data-agent-route-control="runtime"
+                  onChange={event => {
+                    const nextRuntime = event.target.value;
+                    onRuntimeChange?.(nextRuntime);
+                    const defaults = MANAGED_CLI_RUNTIME_DEFAULT_ROUTES[nextRuntime];
+                    if (defaults) {
+                      if (defaults.provider) routeControls?.onFieldChange?.("provider", defaults.provider);
+                      if (Object.prototype.hasOwnProperty.call(defaults, "model")) {
+                        routeControls?.onFieldChange?.("model", defaults.model);
+                      }
+                    }
+                  }}
+                  value={runtimeValue}
+                >
+                  {runtimeRows.map(option => (
+                    <option key={`runtime-${optionValue(option)}`} value={optionValue(option)}>
+                      {String(option?.label || runtimeDisplayLabel(optionValue(option)))}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span>Role</span>
+                <select
+                  aria-label="Direct route role selector"
+                  data-agent-route-control="role"
+                  onChange={event => routeControls?.onRoleChange?.(event.target.value)}
+                  value={roleValue}
+                >
+                  {roleOptions.map(option => (
+                    <option key={`role-${optionValue(option)}`} value={optionValue(option)}>
+                      {String(option?.label || titleizeToken(optionValue(option)))}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span>Provider</span>
+                <select
+                  aria-label="Direct route provider selector"
+                  data-agent-route-control="provider"
+                  onChange={event => routeControls?.onFieldChange?.("provider", event.target.value)}
+                  value={providerValue}
+                >
+                  {providerOptions.map(option => (
+                    <option key={`provider-${optionValue(option)}`} value={optionValue(option)}>
+                      {String(option?.label || routeProviderDisplayLabel(optionValue(option)))}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button data-agent-route-apply="true" onClick={() => routeControls?.onSave?.()} type="button">
+                Apply route
+              </button>
+              {runtimeToolRows.length ? (
+                <small>{runtimeToolRows.filter(item => item.available).map(item => item.label).join(" · ")}</small>
+              ) : null}
+            </details>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="fluxos-route-picker">
+        <button
+          aria-expanded={openPicker === "effort" ? "true" : "false"}
+          aria-label={`Select reasoning. Current reasoning: ${currentEffortLabel}`}
+          className="fluxos-route-picker-trigger reasoning"
+          data-agent-reasoning-picker-trigger="true"
+          onClick={() => togglePicker("effort")}
+          type="button"
         >
-          {roleOptions.map(option => {
-            const value = String(option?.value || option || "");
-            return (
-              <option key={`role-${value}`} value={value}>
-                {String(option?.label || titleizeToken(value || "role"))}
-              </option>
-            );
-          })}
-        </select>
-      </label>
-      <label>
-        <span>Provider</span>
-        <select
-          aria-label="Direct route provider selector"
-          data-agent-route-control="provider"
-          onChange={event => routeControls?.onFieldChange?.("provider", event.target.value)}
-          value={providerValue}
-        >
-          {providerOptions.map(option => {
-            const value = providerValueFor(option);
-            return (
-              <option key={`provider-${value}`} value={value}>
-                {providerLabelFor(option)}
-              </option>
-            );
-          })}
-        </select>
-      </label>
-      <label>
-        <span>Model</span>
-        <select
-          aria-label="Direct model selector"
-          data-agent-route-control="model"
-          onChange={event => routeControls?.onFieldChange?.("model", event.target.value)}
-          value={modelValue}
-        >
-          <option value="">Profile default</option>
-          {modelOptions.map(option => {
-            const value = String(option?.value || option || "");
-            return (
-              <option key={`model-${value}`} value={value}>
-                {String(option?.label || routeModelDisplayLabel(value))}
-              </option>
-            );
-          })}
-        </select>
-      </label>
-      <label>
-        <span>Thinking</span>
-        <select
-          aria-label="Direct thinking effort selector"
-          data-agent-route-control="effort"
-          onChange={event => routeControls?.onFieldChange?.("effort", event.target.value)}
-          value={effortValue}
-        >
-          {effortOptions.map(option => {
-            const value = String(option?.value || option || "").toLowerCase();
-            return (
-              <option key={`effort-${value}`} value={value}>
-                {String(option?.label || titleizeToken(value || "effort"))}
-              </option>
-            );
-          })}
-        </select>
-      </label>
-      <button data-agent-route-apply="true" onClick={() => routeControls?.onSave?.()} type="button">
-        Apply route
-      </button>
-      {runtimeToolRows.length ? (
-        <div className="fluxos-runtime-tool-truth" data-runtime-tool-truth="true">
-          <span>Tools available</span>
-          {runtimeToolRows.map(item => (
-            <article className={item.available ? "available" : "unavailable"} key={item.key}>
-              <strong>{item.label}</strong>
-              <em>{item.available ? "Available" : "Not direct"}</em>
-              {item.detail ? <small>{item.detail}</small> : null}
-            </article>
-          ))}
-        </div>
-      ) : null}
-    </section>
-    </details>
+          <Sparkles aria-hidden="true" size={14} strokeWidth={1.9} />
+          <span>{currentEffortLabel}</span>
+          <ChevronDown aria-hidden="true" size={12} strokeWidth={2} />
+        </button>
+        {openPicker === "effort" ? (
+          <div className="fluxos-route-picker-popover effort" data-agent-reasoning-picker="true" role="menu">
+            <header>
+              <strong>Reasoning</strong>
+              <span>{currentModelLabel}</span>
+            </header>
+            <div className="fluxos-route-picker-list effort">
+              {effortOptions.map(option => {
+                const value = optionValue(option).toLowerCase();
+                const selected = value === effortValue;
+                return (
+                  <button
+                    className={selected ? "selected" : ""}
+                    data-agent-reasoning-option={value}
+                    key={`effort-${value}`}
+                    onClick={() => {
+                      routeControls?.onFieldChange?.("effort", value);
+                      setOpenPicker("");
+                    }}
+                    role="menuitem"
+                    type="button"
+                  >
+                    <span><Sparkles aria-hidden="true" size={15} strokeWidth={1.9} /></span>
+                    <span>
+                      <strong>{effortLabel(option)}</strong>
+                      <small>{effortDescriptions[value] || "Model-supported reasoning"}</small>
+                    </span>
+                    {selected ? <Check aria-hidden="true" size={14} strokeWidth={2.2} /> : null}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </div>
   );
 }
+
+function isReferenceInternalRuntimeMission(value) {
+  const row = value && typeof value === "object" ? value : {};
+  const searchable = [
+    row.id,
+    row.missionId,
+    row.mission_id,
+    row.name,
+    row.title,
+    row.objective,
+    row.workspaceName,
+    row.folderLabel,
+    row.workspacePath,
+    row.rootPath,
+    row.workspaceId,
+  ]
+    .map(item => String(item || "").toLowerCase())
+    .join(" ");
+  return Boolean(
+    searchable.includes("ui_bridge_verifier_runtime") ||
+      searchable.includes("fluxio completion verifier run tiny foreground") ||
+      searchable.includes("fluxio completion verifier run"),
+  );
+}
+
 
 function FluxioComposer({
   activeCommentTarget,
@@ -6103,6 +6604,7 @@ function FluxioComposer({
   placeholder = "Ask Fluxio to plan, edit, test, or review this project...",
   routeControls = [],
   inlineRouteControls = [],
+  inlineRouteMenus = [],
   routeQuickControls = null,
   hiddenPlusActionIds = [],
   conversationStorageLabel = "Auto",
@@ -6110,10 +6612,12 @@ function FluxioComposer({
   folderLabel = "Choose folder",
   folderPath = "",
   folderOptions = [],
+  streaming = false,
 }) {
   const currentDraft = String(draft || "");
   const [plusOpen, setPlusOpen] = useState(false);
   const [folderOpen, setFolderOpen] = useState(false);
+  const [openInlineRouteMenu, setOpenInlineRouteMenu] = useState("");
   const hiddenPlusActionSet = new Set(asList(hiddenPlusActionIds));
   const inlineRouteLabels = new Set(asList(inlineRouteControls).map(item => String((Array.isArray(item) ? item[0] : item?.label) || "").toLowerCase()));
   const compactCurrentFolderLabel = compactFolderLabel(folderLabel || referencePathLeaf(folderPath) || "Choose folder");
@@ -6160,8 +6664,8 @@ function FluxioComposer({
     ["composer:plus:subagent", "Add sub-agent", "Open lane support truth before launching another agent"],
     ["composer:plus:start-from-files", "Start mission from files", "Seed the mission launcher from attached files"],
     ["composer:plus:recent-context", "Recent context", "Open recent mission and conversation context"],
-    ["composer:plus:preview", "Preview", "Open artifact or HTML preview when available"],
-    ["composer:plus:browser", "Preview tools", "Click local previews, inspect pages, upload, and capture proof"],
+    ["composer:plus:preview", "Preview", "Open a web preview, built executable, or running app window"],
+    ["composer:plus:browser", "Preview tools", "Inspect browser or desktop previews, interact, and capture proof"],
     ["composer:plus:app", "Use app", "Connect a tool or workspace"],
     ["composer:plus:skill", "Use skill", "Attach a workflow"],
     ["composer:plus:runtime", "Runtime", "Hermes, OpenClaw, Codex, or app-native thread"],
@@ -6172,8 +6676,12 @@ function FluxioComposer({
   ].filter(([actionId]) => !hiddenPlusActionSet.has(actionId));
 
   return (
-    <section className="fluxos-composer" aria-label="Fluxio command composer">
-      {activeCommentTarget?.id ? (
+    <section
+      aria-label="Fluxio command composer"
+      className="fluxos-composer"
+      data-neyvia-composing={streaming ? "true" : undefined}
+      data-streaming={streaming ? "true" : "false"}
+    >      {activeCommentTarget?.id ? (
         <div className="reference-comment-target" data-executable-comment-target="true">
           <span>{activeCommentTarget.kind || "Comment target"}</span>
           <strong>{activeCommentTarget.title || activeCommentTarget.id}</strong>
@@ -6222,8 +6730,13 @@ function FluxioComposer({
                     role="menuitem"
                     type="button"
                   >
-                    <strong>{label}</strong>
-                    <span>{detail}</span>
+                    <span className="fluxos-composer-plus-icon" aria-hidden="true">
+                      <NeyviaToolIcon size={15} toolId={composerActionToolId(actionId)} />
+                    </span>
+                    <span className="fluxos-composer-plus-copy">
+                      <strong>{label}</strong>
+                      <span>{detail}</span>
+                    </span>
                   </button>
                 ))}
               </div>
@@ -6286,6 +6799,78 @@ function FluxioComposer({
             <button aria-label="Start dictation" onClick={onDictation} title="Start dictation" type="button">
               <Mic size={16} strokeWidth={1.9} />
             </button>
+            {asList(inlineRouteMenus).map(control => {
+              const normalizedLabel = String(control?.label || control?.key || "").toLowerCase();
+              const controlOptions = asList(control?.options);
+              if (!control?.key || !normalizedLabel) return null;
+              const menuOpen = openInlineRouteMenu === control.key;
+              return (
+                <div
+                  className="fluxos-composer-inline-menu-control"
+                  data-agent-inline-route-menu={control.key}
+                  key={`inline-route-menu-${control.key}`}
+                >
+                  <button
+                    aria-expanded={menuOpen ? "true" : "false"}
+                    aria-haspopup="menu"
+                    aria-label={`Select ${control.label}`}
+                    className="fluxos-composer-inline-route-control"
+                    data-agent-inline-route-menu={normalizedLabel}
+                    onClick={() => setOpenInlineRouteMenu(current => current === control.key ? "" : control.key)}
+                    type="button"
+                  >
+                    {control.key === "model" ? (
+                      <NeyviaRouteIdentityIcon
+                        label={control.value || "Model"}
+                        size="compact"
+                        value={control.selectedValue || control.value}
+                      />
+                    ) : null}
+                    <span>{control.label}</span>
+                    <strong>{control.value || "Default"}</strong>
+                    <ChevronDown aria-hidden="true" size={12} strokeWidth={2} />
+                  </button>
+                  {menuOpen ? (
+                    <div
+                      aria-label={`${control.label} options`}
+                      className="fluxos-composer-inline-menu"
+                      role="menu"
+                    >
+                      {controlOptions.map(option => {
+                        const optionValue = String(option?.value ?? option ?? "");
+                        const optionLabel = String(option?.label ?? optionValue);
+                        const selected = optionValue === String(control.selectedValue ?? "");
+                        return (
+                          <button
+                            aria-checked={selected ? "true" : "false"}
+                            className={selected ? "selected" : ""}
+                            key={`${control.key}-${optionValue || "default"}`}
+                            onClick={() => {
+                              setOpenInlineRouteMenu("");
+                              control.onSelect?.(optionValue);
+                            }}
+                            role="menuitemradio"
+                            type="button"
+                          >
+                            <span className="fluxos-composer-inline-option-label">
+                              {control.key === "model" ? (
+                                <NeyviaRouteIdentityIcon
+                                  label={optionLabel}
+                                  size="compact"
+                                  value={optionValue}
+                                />
+                              ) : null}
+                              <span>{optionLabel}</span>
+                            </span>
+                            {selected ? <Check aria-hidden="true" size={13} strokeWidth={2.2} /> : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
             {routeQuickControls}
             {asList(inlineRouteControls).map(item => {
               const [label, value] = Array.isArray(item) ? item : [item?.label, item?.value];
@@ -6342,8 +6927,19 @@ function FluxioComposer({
         </div>
       </div>
       <div className="fluxos-composer-status" aria-label="Composer readiness">
-        <span><i />Agent online</span>
-        <span>Ready with workspace context</span>
+        <span>
+          <i />
+          {streaming ? (
+            <>
+              <NeyviaToolCallChip phase="composing" title="Writing" toolId="compose" />
+              {" "}
+              Agent composing
+            </>
+          ) : (
+            "Agent online"
+          )}
+        </span>
+        <span>{streaming ? "Streaming reply…" : "Ready with workspace context"}</span>
         <button onClick={() => fluxioAction(onRequestAction, "composer:workspace")} type="button">Workspace: current</button>
       </div>
     </section>
@@ -6518,7 +7114,7 @@ function normalizeReferenceReceiptAssistantCandidate(value, command = "") {
   return text;
 }
 
-function FluxioTurnReceiptStrip({ receipt, runtimeCompartment, collapsed = false }) {
+function FluxioTurnReceiptStrip({ receipt, runtimeCompartment, collapsed = false, onRequestAction }) {
   const normalized = normalizeReferenceTurnReceipt(receipt || runtimeCompartment?.turnReceipt, {
     runtime: runtimeCompartment?.runtime,
     route: runtimeCompartment?.route,
@@ -6528,7 +7124,21 @@ function FluxioTurnReceiptStrip({ receipt, runtimeCompartment, collapsed = false
     status: runtimeCompartment?.state,
     durationMs: runtimeCompartment?.lastRoundtripMs,
   });
-  const changedFiles = asList(normalized.changedFiles);
+  const changedFiles = asList(normalized.changedFiles)
+    .map((file, index) => {
+      if (typeof file === "string") return file.trim();
+      if (!file || typeof file !== "object") return "";
+      return String(
+        file.path ||
+          file.file ||
+          file.label ||
+          file.name ||
+          `file ${index + 1}`,
+      ).trim();
+    })
+    .filter(Boolean);
+  const changeSummary = summarizeFileChanges(asList(normalized.changedFiles));
+  const previewRecommendation = recommendPreview(asList(normalized.changedFiles));
   const proofArtifacts = asList(normalized.proofArtifacts);
   const timeline = asList(normalized.toolTimeline);
   const hasSignal =
@@ -6575,14 +7185,39 @@ function FluxioTurnReceiptStrip({ receipt, runtimeCompartment, collapsed = false
         <p>Executed comment from {normalized.sourceZone || "selected row"} {normalized.sourceMessageId || ""}.</p>
       ) : null}
       <div className="fluxos-modified-files-strip">
-        <strong>{changedFiles.length ? `Modified files (${changedFiles.length})` : "No files modified"}</strong>
+        <div className="neyvia-change-summary" data-counted={changeSummary.added !== null || changeSummary.removed !== null ? "true" : "false"} data-partial={changeSummary.partial ? "true" : "false"}>
+          <strong>{changeSummary.label}</strong>
+          {changeSummary.added !== null || changeSummary.removed !== null ? (
+            <>
+              <span className="neyvia-change-added">+{changeSummary.added}</span>
+              <span className="neyvia-change-removed">−{changeSummary.removed}</span>
+            </>
+          ) : null}
+        </div>
         {changedFiles.length ? (
           <div>
-            {changedFiles.slice(0, 4).map(file => <code key={`fluxos-modified-${file}`}>{file}</code>)}
+            {changedFiles.slice(0, 4).map((file, index) => (
+              <code key={`fluxos-modified-${index}-${file}`}>{file}</code>
+            ))}
           </div>
         ) : (
           <span data-agent-turn-file-change-label="No file changes recorded">Ready for proof review.</span>
         )}
+        {previewRecommendation.recommended ? (
+          <button
+            className="neyvia-preview-recommendation"
+            data-preview-confidence={previewRecommendation.confidence}
+            onClick={() => fluxioAction(onRequestAction, "preview:open", {
+              changedFiles,
+              reason: previewRecommendation.label,
+            })}
+            type="button"
+          >
+            <Eye aria-hidden="true" size={13} />
+            <span>Preview</span>
+            <small>{previewRecommendation.label}</small>
+          </button>
+        ) : null}
       </div>
       {proofArtifacts.length ? (
         <div className="fluxos-proof-artifacts-strip" data-agent-proof-artifacts="true">
@@ -6721,15 +7356,23 @@ function FluxioAgentSurface(props) {
     runtimeProofLastChecked = "",
     onRuntimeProofRun,
     onRuntimeProofRefresh,
+    onClearNeyviaConversation,
+    onLoadEarlierNeyviaConversation,
+    selectedNeyviaConversation,
     timelineMoments,
     missionLoop,
     missionWatchdog,
     workbenchState,
+    chatRedTeamRoleId = "operator",
+    chatSkillPackId = "",
+    onChatRoleChange,
+    onChatSkillPackChange,
   } = props;
   const isLiveBackend = liveDataStatus?.previewMode === "live";
   const selectedAgentMissionId = String(workbenchState?.missionId || workbenchState?.mission_id || "").trim();
   const agentMissionSwitchRows = useMemo(() => {
     const rows = sortLiveBuilderRows(builderRows)
+      .filter(row => !isReferenceInternalRuntimeMission(row))
       .filter(row => String(row?.id || row?.missionId || row?.mission_id || "").trim())
       .sort((left, right) => {
         const leftId = String(left?.id || left?.missionId || left?.mission_id || "").trim();
@@ -6738,16 +7381,21 @@ function FluxioAgentSurface(props) {
       });
     return rows.slice(0, 8);
   }, [builderRows, selectedAgentMissionId]);
-  const [agentClarityMode, setAgentClarityMode] = useState(() => {
-    if (typeof window === "undefined") return "focus";
-    return window.localStorage?.getItem("fluxio.agent.clarityMode") || "focus";
-  });
+  const [agentClarityMode, setAgentClarityMode] = useState("focus");
   const [localLaneControlReceipt, setLocalLaneControlReceipt] = useState(null);
   const [agentPreviewWindowOpen, setAgentPreviewWindowOpen] = useState(() => {
     if (typeof window === "undefined") return false;
     return window.sessionStorage?.getItem("fluxio.agent.previewWindowOpen") === "true";
   });
   const [agentNotificationPanelOpen, setAgentNotificationPanelOpen] = useState(false);
+  useEffect(() => {
+    const receiveDomainDraft = event => {
+      const prompt = String(event?.detail?.prompt || "").trim();
+      if (prompt) onChangeDraft?.(prompt);
+    };
+    window.addEventListener("neyvia:domain-draft", receiveDomainDraft);
+    return () => window.removeEventListener("neyvia:domain-draft", receiveDomainDraft);
+  }, [onChangeDraft]);
   const setAgentPreviewWindowOpenPersisted = useCallback(open => {
     const nextOpen = Boolean(open);
     setAgentPreviewWindowOpen(nextOpen);
@@ -6760,6 +7408,11 @@ function FluxioAgentSurface(props) {
   const agentFocusMode = isLiveBackend && normalizedAgentClarityMode === "focus";
   const agentConversationMode = conversationMode === "mission" ? "mission" : "chat";
   const agentChatMode = agentConversationMode === "chat";
+  const selectedNeyviaChat =
+    selectedNeyviaConversation?.kind === "chat" &&
+    selectedNeyviaConversation?.viewMode !== "active"
+    ? selectedNeyviaConversation
+    : null;
   const setLiveAgentClarityMode = mode => {
     const nextMode = mode === "full" ? "full" : "focus";
     setAgentClarityMode(nextMode);
@@ -6906,7 +7559,34 @@ function FluxioAgentSurface(props) {
   const trustedPersistedMissionChatMessages = hasTrustedRuntimeReply(persistedMissionChatMessages)
     ? persistedMissionChatMessages
     : [];
-  const sourceMessages = asList(messages);
+  const selectedConversationMessages = useMemo(
+    () => asList(selectedNeyviaChat?.turns).map((turn, index) => {
+      const metadata = asRecord(turn.metadata);
+      const role = String(turn.role || "user").toLowerCase();
+      const runtimeAuthor = String(metadata.author || metadata.runtime || "").trim();
+      return {
+        id: turn.turnId || `neyvia-conversation-turn-${index}`,
+        role,
+        author: runtimeAuthor || (role === "assistant" ? "Neyvia" : "You"),
+        label: runtimeAuthor || (role === "assistant" ? "Neyvia" : "You"),
+        title: turn.content || turn.detail || "",
+        detail: turn.detail && turn.detail !== turn.content ? turn.detail : "",
+        meta: timestampLabel(turn.createdAt || ""),
+        createdAt: turn.createdAt || "",
+        tone: metadata.tone || "neutral",
+        pending: false,
+        conversationTurn: true,
+        messageKind: turn.turnKind || "dialogue",
+        source: turn.source || "neyvia-conversation-store",
+        runtimeId: metadata.runtime || "",
+        technicalDetail: metadata.technicalDetail || "",
+        turnReceipt: asRecord(metadata.turnReceipt),
+        chips: asList(metadata.chips),
+      };
+    }).filter(message => message.title || message.detail),
+    [selectedNeyviaChat],
+  );
+  const sourceMessages = selectedNeyviaChat ? selectedConversationMessages : asList(messages);
   const sourceDialogueKeys = new Set(
     sourceMessages
       .filter(isAgentDialogueTurn)
@@ -6924,14 +7604,21 @@ function FluxioAgentSurface(props) {
     ].join(":");
     return !sourceDialogueKeys.has(key);
   });
-  const sourceAndRuntimeMessages = runtimeCompartmentMissionChatMessages.length > 0
+  const sourceAndRuntimeMessages = selectedNeyviaChat
+    ? sourceMessages
+    : runtimeCompartmentMissionChatMessages.length > 0
     ? [...sourceMessages, ...runtimeCompartmentMissionChatMessages]
     : sourceMessages;
-  const allMessages = uniquePersistedMissionChatMessages.length > 0
+  const allMessages = !selectedNeyviaChat && uniquePersistedMissionChatMessages.length > 0
     ? [...sourceAndRuntimeMessages, ...uniquePersistedMissionChatMessages]
     : sourceAndRuntimeMessages;
   const compactMessages = compactAgentMessages(allMessages);
-  const visibleMessages = visibleAgentMessages(compactMessages, 36, 8, { requireRuntimeReports: isLiveBackend, requireTrustedDialogue: isLiveBackend });
+  const visibleMessages = selectedNeyviaChat
+    ? compactMessages
+    : visibleAgentMessages(compactMessages, 36, 8, {
+        requireRuntimeReports: isLiveBackend,
+        requireTrustedDialogue: isLiveBackend,
+      });
   const hiddenMessageCount = Math.max(0, compactMessages.length - visibleMessages.length);
   const [selectedMessageId, setSelectedMessageId] = useState("");
   const [selectedDiagnosticMessageId, setSelectedDiagnosticMessageId] = useState("");
@@ -7048,6 +7735,20 @@ function FluxioAgentSurface(props) {
           },
         ]
       : [];
+  const agentHeaderRouteRows = runtimeProofRouteRows.length ? runtimeProofRouteRows : agentMissionRouteRows;
+  const currentAgentRoute = agentHeaderRouteRows[0] || {};
+  const currentAgentRole = titleizeToken(
+    runtimeCompartment?.route?.role ||
+      runtimeCompartment?.phase ||
+      workbenchState?.currentAgentRole ||
+      workbenchState?.currentPhase ||
+      "Agent",
+  );
+  const currentAgentModel = [
+    routeProviderDisplayLabel(currentAgentRoute.provider || runtimeCompartment?.runtime || "Runtime", "Runtime"),
+    routeModelDisplayLabel(currentAgentRoute.model || "", ""),
+    currentAgentRoute.effort ? titleizeToken(currentAgentRoute.effort) : "",
+  ].filter(Boolean).join(" · ");
   const agentBottomRouteRows = [
     ...(runtimeProofRouteRows.length ? runtimeProofRouteRows : agentMissionRouteRows),
     {
@@ -7108,13 +7809,13 @@ function FluxioAgentSurface(props) {
   const activeMissionIdForMessages = String(workbenchState?.missionId || "").trim();
   const liveDialogueEntries = visibleMessageEntries.filter(entry =>
     isAgentDialogueTurn(entry?.message) &&
-      isTrustedLiveDialogueSource(entry?.message) &&
-      (!activeMissionIdForMessages ||
+      (selectedNeyviaChat || isTrustedLiveDialogueSource(entry?.message)) &&
+      (selectedNeyviaChat || !activeMissionIdForMessages ||
         String(entry?.message?.missionId || entry?.message?.mission_id || "").trim() === activeMissionIdForMessages),
   );
   const liveScopedMessageEntries = useMemo(
     () => {
-      if (!isLiveBackend || !activeMissionIdForMessages) {
+      if (selectedNeyviaChat || !isLiveBackend || !activeMissionIdForMessages) {
         return visibleMessageEntries;
       }
       return visibleMessageEntries.filter(entry => {
@@ -7122,7 +7823,7 @@ function FluxioAgentSurface(props) {
         return entryMissionId === activeMissionIdForMessages;
       });
     },
-    [activeMissionIdForMessages, isLiveBackend, visibleMessageEntries],
+    [activeMissionIdForMessages, isLiveBackend, selectedNeyviaChat, visibleMessageEntries],
   );
   const liveThreadEntries = liveDialogueEntries.length > 0
     ? liveDialogueEntries
@@ -7138,13 +7839,48 @@ function FluxioAgentSurface(props) {
         );
       });
   const normalizedLiveThreadEntries = filterRuntimeNormalizationEntriesWhenPossible(liveThreadEntries);
-  const rawThreadMessageEntries = isLiveBackend ? normalizedLiveThreadEntries : visibleMessageEntries;
+  const rawThreadMessageEntries = selectedNeyviaChat
+    ? visibleMessageEntries
+    : isLiveBackend
+      ? normalizedLiveThreadEntries
+      : visibleMessageEntries;
   const threadMessageEntries = useMemo(
     () => compactAdjacentDuplicateDialogueEntries(rawThreadMessageEntries),
     [rawThreadMessageEntries],
   );
   const threadMessages = threadMessageEntries.map(entry => entry.message);
   const visibleMessageKeySignature = threadMessageEntries.map(entry => entry.key).join("|");
+  const [threadHistoryExpanded, setThreadHistoryExpanded] = useState(false);
+  useEffect(() => {
+    setThreadHistoryExpanded(false);
+  }, [selectedAgentMissionId]);
+  const compactedThreadEntries = threadHistoryExpanded ? threadMessageEntries : threadMessageEntries.slice(-1);
+  const compactedThreadHiddenCount = threadMessageEntries.length - compactedThreadEntries.length;
+  const finalThreadEntryKey = threadMessageEntries.length
+    ? threadMessageEntries[threadMessageEntries.length - 1].key
+    : "";
+  const missionIsRunningForSuggestions = /running|active|delegated|dispatched/i.test(
+    String(workbenchState?.missionStatus || workbenchState?.status || ""),
+  );
+  const agentComposeStreaming = Boolean(
+    missionIsRunningForSuggestions ||
+      threadMessages.some(message => Boolean(message?.pending)) ||
+      asList(messages).some(message => Boolean(message?.pending)),
+  );
+  const threadSuggestionChips = useMemo(() => {
+    if (!threadMessageEntries.length) {
+      return [];
+    }
+    const finalMessage = threadMessageEntries[threadMessageEntries.length - 1]?.message;
+    const chips = [];
+    if (isProofArtifactAgentMessage(finalMessage)) {
+      chips.push("Open the proof artifacts and summarize what changed.");
+    }
+    chips.push("Verify the latest change in the browser preview.");
+    chips.push("Continue with the next step of this mission.");
+    chips.push("Summarize what changed in this mission so far.");
+    return chips.slice(0, 3);
+  }, [threadMessageEntries]);
   const selectedMissionAlreadyAttached = Boolean(
     isLiveBackend &&
       activeMissionIdForMessages &&
@@ -7980,17 +8716,31 @@ function FluxioAgentSurface(props) {
     isLiveBackend &&
     agentFocusMode &&
     agentChatMode &&
+    !selectedNeyviaChat &&
     threadMessageEntries.length === 0;
   const showMissionAgentChrome = !showAgentStartSurface && !agentChatMode;
   const showAgentStartPreviewAction =
     showAgentStartSurface &&
     Boolean(livePreviewFrameUrl) &&
     !isFluxioControlUrl(livePreviewFrameUrl);
-  const showAgentPreviewPanel = showMissionAgentChrome || (showAgentStartPreviewAction && agentPreviewWindowOpen);
-  const agentStartRouteControls = [
-    ["Model", selectedModelLabel || routeModelDisplayLabel(selectedRoute.model || "GPT-5.5")],
-    ["Reasoning", selectedEffortLabel || titleizeToken(selectedRoute.effort || "High")],
-    ["Runtime", selectedRuntimeLabel || selectedHarnessMeta?.label || "Fluxio hybrid"],
+  const showAgentPreviewPanel = agentPreviewWindowOpen && (showMissionAgentChrome || showAgentStartPreviewAction);
+  const agentStartRouteMenus = [
+    {
+      key: "model",
+      label: "Model",
+      value: selectedModelLabel || routeModelDisplayLabel(selectedRoute.model || "GPT-5.5"),
+      selectedValue: String(selectedRoute.model || ""),
+      options: asList(routeControls?.routeOptions?.models),
+      onSelect: value => routeControls?.onFieldSelect?.("model", value),
+    },
+    {
+      key: "effort",
+      label: "Reasoning",
+      value: selectedEffortLabel || titleizeToken(selectedRoute.effort || "High"),
+      selectedValue: String(selectedRoute.effort || "default").toLowerCase(),
+      options: asList(routeControls?.routeOptions?.efforts),
+      onSelect: value => routeControls?.onFieldSelect?.("effort", value),
+    },
   ];
   const agentStartStorageLabel = String(props.conversationStorageLabel || "").trim();
   const agentStartBackendReady = isLiveBackend && !liveDataStatus?.loading;
@@ -8140,6 +8890,22 @@ function FluxioAgentSurface(props) {
       agentPreviewPanelRef.current?.scrollIntoView?.({ block: "start", behavior: "smooth" });
     });
   }, [setAgentPreviewWindowOpenPersisted]);
+  useEffect(() => {
+    if (
+      Number(props.agentPreviewRequestKey || 0) > 0 ||
+      ["browser", "workbench"].includes(props.requestedSurface)
+    ) {
+      openAgentPreviewWindow();
+      if (Number(props.agentPreviewRequestKey || 0) > 0) {
+        props.onAgentPreviewRequestHandled?.();
+      }
+    }
+  }, [
+    openAgentPreviewWindow,
+    props.agentPreviewRequestKey,
+    props.onAgentPreviewRequestHandled,
+    props.requestedSurface,
+  ]);
   const bindAgentThreadRef = useCallback(node => {
     if (agentThreadNativeCleanupRef.current) {
       agentThreadNativeCleanupRef.current();
@@ -8288,12 +9054,12 @@ function FluxioAgentSurface(props) {
     >
       <section className="fluxos-agent-main">
         <div className="fluxos-section-head">
-          <span>Agent Live</span>
-          <strong>{isLiveBackend ? agentChatMode ? "Fluxio conversation" : workbenchState?.missionTitle || "Live NAS run state" : "Reproduce Fluxio UI and prepare merge"}</strong>
+          <span>{agentChatMode ? "Chat" : "Agent Live"}</span>
+          <strong>{isLiveBackend ? agentChatMode ? "Neyvia conversation" : workbenchState?.missionTitle || "Live NAS run state" : "Reproduce Fluxio UI and prepare merge"}</strong>
           {isLiveBackend ? (
             <div className="fluxos-agent-route-pills" aria-label="Agent route" aria-hidden={agentFocusMode ? "true" : "false"}>
-              {agentMissionRouteRows.length ? (
-                agentMissionRouteRows.map(route => (
+              {agentHeaderRouteRows.length ? (
+                agentHeaderRouteRows.map(route => (
                   <span
                     className={`mini-pill muted ${route.role === "executor" ? "agent-route-executor" : ""}`.trim()}
                     data-agent-mission-route-role={route.role}
@@ -8329,98 +9095,45 @@ function FluxioAgentSurface(props) {
             </div>
           ) : null}
         </div>
-        {isLiveBackend && showMissionAgentChrome && agentMissionSwitchRows.length > 1 ? (
-          <section
-            aria-label="Live NAS missions"
-            className="fluxos-recent-sidebar fluxos-agent-mission-switcher"
-            data-agent-mission-switcher="true"
-          >
-            <span>Live NAS missions</span>
-            {agentMissionSwitchRows.map(row => {
-              const missionId = String(row?.id || row?.missionId || row?.mission_id || "").trim();
-              const selected = missionId === selectedAgentMissionId;
-              return (
-                <button
-                  aria-current={selected ? "true" : undefined}
-                  className={selected ? "active" : ""}
-                  data-agent-mission-switcher-button="true"
-                  data-mission-id={missionId}
-                  disabled={!missionId}
-                  key={`agent-mission-switch-${missionId}`}
-                  onClick={() => {
-                    if (missionId && typeof onSelectFlow === "function") {
-                      onSelectFlow(missionId);
-                    }
-                  }}
-                  title={row?.name || row?.title || missionId}
-                  type="button"
-                >
-                  <span>{row?.name || row?.title || "Mission"}</span>
-                  <small>{row?.status || row?.updated || row?.runtime || "live"}</small>
-                </button>
-              );
-            })}
+        {/*
+          Agent Live reads the shared mission projection — the same records
+          Builder shows — and acts on how the user arrived from Builder: it
+          focuses the dated event that was clicked, or opens the artifact that
+          was sent here to be exercised.
+        */}
+        {!agentChatMode && (workbenchState?.missionId || "") ? (
+          <NeyviaAgentLivePanel
+            missionId={workbenchState?.missionId || ""}
+            onReturnToBuilder={handoff => onSetSurface?.(handoff?.surface || "builder")}
+          />
+        ) : null}
+        {isLiveBackend && showMissionAgentChrome && agentFocusMode ? (
+          <section className="fluxos-agent-run-summary" data-agent-run-summary="true">
+            <div className="fluxos-agent-run-summary-copy">
+              <span data-agent-run-status={String(missionStatus || "").toLowerCase()}>{missionStatus}</span>
+              <strong>{workbenchState?.missionTitle || "Live NAS mission"}</strong>
+              <p>{workbenchState?.progress?.nextAction || liveProofNextAction || "Waiting for the next live mission update."}</p>
+            </div>
+            <div className="fluxos-agent-run-summary-meta" aria-label="Current Agent route">
+              <span><Bot aria-hidden="true" size={14} />{`Current agent · ${currentAgentRole}`}</span>
+              <span>{currentAgentModel || agentLiveRouteStatus}</span>
+              <span>{progressLabel}</span>
+            </div>
           </section>
         ) : null}
         {showAgentStartSurface ? (
           <section className="fluxos-agent-start-surface" data-agent-chatgpt-start="true">
-            <div className="fluxos-agent-start-title">
-              <h1>What should Fluxio do today?</h1>
-              <p data-agent-start-status-line="true">{agentStartStatusLine}</p>
-            </div>
-            <div
-              aria-label="Fluxio start actions"
-              className="fluxos-agent-start-actions"
-              data-agent-start-action-chips="true"
-            >
-              {agentStartActionChips.map(chip => {
-                const Icon = chip.Icon;
-                return (
-                  <button
-                    className={chip.id === "target-folder" ? "is-folder-action" : ""}
-                    data-agent-start-action={chip.id}
-                    disabled={chip.disabled}
-                    key={chip.id}
-                    onClick={() => {
-                      if (chip.id === "runtime-proof") {
-                        if (runtimeProofNextCommandAvailable) {
-                          onRuntimeProofRun?.(runtimeProofNextCommandRuntime, runtimeProofNextCommandPayload);
-                          return;
-                        }
-                        onRuntimeProofRefresh?.();
-                        return;
-                      }
-                      fluxioAction(onRequestAction, chip.action, chip.payload);
-                    }}
-                    title={
-                      chip.title ||
-                      (chip.id === "runtime-proof" ? runtimeProofNextCommandLine || runtimeProofNextCommandReason : chip.detail)
-                    }
-                    type="button"
-                  >
-                    <Icon aria-hidden="true" size={16} strokeWidth={2} />
-                    <span>
-                      <strong>{chip.label}</strong>
-                      <small>{chip.detail}</small>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            {showAgentStartPreviewAction ? (
-              <button
-                aria-expanded={agentPreviewWindowOpen ? "true" : "false"}
-                className="fluxos-agent-start-preview-action"
-                data-live-agent-action="preview"
-                data-live-agent-preview-button="true"
-                onClick={openAgentPreviewWindow}
-                title="Open the real preview target inside Agent"
-                type="button"
-              >
-                <span>Preview</span>
-                <strong>{livePreviewLabel}</strong>
-              </button>
-            ) : null}
+            <NeyviaEmptyLauncher
+              onNewChat={() => props.onCreateNeyviaConversation?.("chat")}
+              onNewOrchestration={() => {
+                props.onClearNeyviaConversation?.();
+                onSetSurface?.("builder");
+              }}
+              onOpenPanel={props.onOpenNeyviaPanel}
+              onRequestAction={onRequestAction}
+              showPackLaunchers={false}
+              showTutorialCue={false}
+            />
             <FluxioComposer
               activeCommentTarget={props.activeCommentTarget}
               conversationStorageLabel={props.conversationStorageLabel}
@@ -8431,24 +9144,18 @@ function FluxioAgentSurface(props) {
               onDictation={onDictation}
               onRequestAction={onRequestAction}
               onSubmit={onIdleSubmit}
-              placeholder="Message Fluxio..."
+              placeholder="Message Neyvia..."
               folderLabel={agentStartTargetFolderLabel}
               folderPath={agentStartTargetFolderPath}
               folderOptions={agentFolderOptions}
-              routeQuickControls={
-                <FluxioRouteQuickControls
-                  onRuntimeChange={onRuntimeChange}
-                  routeControls={routeControls}
-                  runtimeOptions={runtimeOptions}
-                  selectedRuntime={selectedRuntime}
-                  selectedRuntimeLabel={selectedRuntimeLabel}
-                />
-              }
+              streaming={agentComposeStreaming}
+              inlineRouteMenus={agentStartRouteMenus}
               hiddenPlusActionIds={["composer:plus:preview", "composer:plus:browser", "composer:plus:runtime", "composer:plus:model", "composer:plus:thinking"]}
+              showModeStorageControls={false}
             />
           </section>
         ) : null}
-        {showMissionAgentChrome ? (
+        {showMissionAgentChrome && !agentFocusMode ? (
         <LiveOperationsBrief
           activeRows={[]}
           liveDataStatus={liveDataStatus}
@@ -8460,7 +9167,7 @@ function FluxioAgentSurface(props) {
           workbenchState={workbenchState}
         />
         ) : null}
-        {isLiveBackend && showMissionAgentChrome ? (
+        {isLiveBackend && showMissionAgentChrome && !agentFocusMode ? (
           <section className="fluxos-agent-notification-rail" aria-label="Live Agent notification controls" data-live-agent-notification-rail="true">
             <div className="fluxos-thread-head">
               <span>Live notifications</span>
@@ -8568,7 +9275,7 @@ function FluxioAgentSurface(props) {
             )}
           </section>
         ) : null}
-        {isLiveBackend && showMissionAgentChrome ? (
+        {isLiveBackend && showMissionAgentChrome && !agentFocusMode ? (
           <div
             aria-atomic="true"
             aria-label="Mission progress"
@@ -8588,7 +9295,7 @@ function FluxioAgentSurface(props) {
             )}
           </div>
         ) : null}
-        {isLiveBackend && showMissionAgentChrome ? (
+        {isLiveBackend && showMissionAgentChrome && !agentFocusMode ? (
           <section
             aria-label="Agent Live mission portal"
             className="fluxos-agent-mission-portal fluxos-agent-thread-first-band"
@@ -9030,7 +9737,7 @@ function FluxioAgentSurface(props) {
             </div>
           </section>
         ) : null}
-        {isLiveBackend && showMissionAgentChrome && runtimeCapabilityItems.length ? (
+        {isLiveBackend && showMissionAgentChrome && !agentFocusMode && runtimeCapabilityItems.length ? (
           <section
             className="fluxos-runtime-capability-strip"
             aria-label="Runtime capability inventory"
@@ -9045,7 +9752,7 @@ function FluxioAgentSurface(props) {
             ))}
           </section>
         ) : null}
-        {isLiveBackend && showMissionAgentChrome && priorityConnectedAppItems.length ? (
+        {isLiveBackend && showMissionAgentChrome && !agentFocusMode && priorityConnectedAppItems.length ? (
           <section
             aria-label="Connected app runtime handoff lane"
             className="fluxos-connected-app-quick-lane"
@@ -9108,7 +9815,7 @@ function FluxioAgentSurface(props) {
             </div>
           </section>
         ) : null}
-        {isLiveBackend && showMissionAgentChrome && connectedAppItems.length ? (
+        {isLiveBackend && showMissionAgentChrome && !agentFocusMode && connectedAppItems.length ? (
           <section
             aria-label="App runtime manager"
             className="fluxos-connected-app-manager"
@@ -9240,7 +9947,7 @@ function FluxioAgentSurface(props) {
             </div>
           </section>
         ) : null}
-        {isLiveBackend && showMissionAgentChrome ? (
+        {isLiveBackend && showMissionAgentChrome && !agentFocusMode ? (
           <section
             aria-label="Mission evidence brief"
             className="fluxos-agent-proof-brief"
@@ -9268,7 +9975,7 @@ function FluxioAgentSurface(props) {
             </div>
           </section>
         ) : null}
-        {isLiveBackend && showMissionAgentChrome ? (
+        {isLiveBackend && showMissionAgentChrome && !agentFocusMode ? (
           <section
             aria-label="Agent Live evidence reader"
             aria-live="polite"
@@ -9316,7 +10023,7 @@ function FluxioAgentSurface(props) {
             )}
           </section>
         ) : null}
-        {isLiveBackend && showMissionAgentChrome ? (
+        {isLiveBackend && showMissionAgentChrome && !agentFocusMode ? (
           <details
             aria-label="Runtime controls"
             className="fluxos-agent-advanced-drawer"
@@ -9483,6 +10190,16 @@ function FluxioAgentSurface(props) {
         ) : null}
         {!showAgentStartSurface ? (
         <>
+        {selectedNeyviaChat ? (
+          <section className="neyvia-selected-conversation-banner" data-selected-neyvia-conversation={selectedNeyviaChat.conversationId}>
+            <div>
+              <span>Durable conversation history</span>
+              <strong>{selectedNeyviaChat.title || "New conversation"}</strong>
+              <p>Stored in SQLite. This history view is read-only so opening an earlier thread cannot dispatch or duplicate work.</p>
+            </div>
+            <button onClick={() => onClearNeyviaConversation?.()} type="button">Return to current work</button>
+          </section>
+        ) : null}
         <section
           className="fluxos-thread"
           data-agent-chat-thread={agentChatMode ? "true" : "false"}
@@ -9493,16 +10210,47 @@ function FluxioAgentSurface(props) {
           ref={bindAgentThreadRef}
         >
           <div className="fluxos-thread-head">
-            <span>{agentChatMode ? "Conversation" : isLiveBackend ? `${liveDialogueRuntimeLabel} dialogue` : "Thread"}</span>
+            <span>{selectedNeyviaChat ? "Stored conversation" : agentChatMode ? "Conversation" : isLiveBackend ? `${liveDialogueRuntimeLabel} dialogue` : "Thread"}</span>
             <strong>
-              {agentChatMode
+              {selectedNeyviaChat
+                ? selectedNeyviaChat.conversationLoading
+                  ? "Loading recent messages"
+                  : threadMessageEntries.length
+                    ? `${threadMessageEntries.length}${selectedNeyviaChat.turnPage?.totalTurns > threadMessageEntries.length ? ` of ${selectedNeyviaChat.turnPage.totalTurns}` : ""} stored message${selectedNeyviaChat.turnPage?.totalTurns === 1 ? "" : "s"}`
+                    : "No stored messages yet"
+                : agentChatMode
                 ? (threadMessageEntries.length ? `${threadMessageEntries.length} message${threadMessageEntries.length === 1 ? "" : "s"}` : "No messages yet")
                 : isLiveBackend
                 ? (threadMessageEntries.length ? `${threadMessageEntries.length} real row${threadMessageEntries.length === 1 ? "" : "s"}` : "No live messages yet")
                 : `${threadMessages.length} shown${hiddenMessageCount > 0 ? ` · ${hiddenMessageCount} older` : ""}`}
             </strong>
           </div>
-          {threadMessageEntries.length ? threadMessageEntries.map(({ message, key: messageKey }, index) => {
+          {selectedNeyviaChat?.turnPage?.hasEarlierTurns ? (
+            <button
+              className="fluxos-thread-compact-toggle"
+              disabled={selectedNeyviaChat.conversationPageLoading}
+              onClick={() => onLoadEarlierNeyviaConversation?.(selectedNeyviaChat)}
+              type="button"
+            >
+              {selectedNeyviaChat.conversationPageLoading
+                ? "Loading earlier messages"
+                : "Load earlier messages"}
+            </button>
+          ) : null}
+          {threadMessageEntries.length > 1 ? (
+            <button
+              className="fluxos-thread-compact-toggle"
+              data-agent-thread-compact-toggle="true"
+              data-agent-thread-compact-hidden={String(compactedThreadHiddenCount)}
+              onClick={() => setThreadHistoryExpanded(current => !current)}
+              type="button"
+            >
+              {threadHistoryExpanded
+                ? "Collapse to final message"
+                : `Show ${compactedThreadHiddenCount} earlier agent step${compactedThreadHiddenCount === 1 ? "" : "s"}`}
+            </button>
+          ) : null}
+          {threadMessageEntries.length ? compactedThreadEntries.map(({ message, key: messageKey }, index) => {
             const messageIsOperatorFollowUp = isOperatorFollowUpAgentMessage(message);
             const messageIsHermesReply = isHermesDialogueReplyAgentMessage(message);
             const messageIsDialogueTurn = messageIsOperatorFollowUp || messageIsHermesReply || isAgentDialogueTurn(message);
@@ -9522,7 +10270,7 @@ function FluxioAgentSurface(props) {
             const messageSpeaker = messageIsOperatorFollowUp || messageRole === "user" || messageRole === "operator"
               ? "You"
               : agentChatMode && messageIsDialogueTurn
-                ? "Fluxio"
+                ? "Neyvia"
               : messageIsHermesReply || messageRole === "assistant"
                 ? messageRuntimeLabel
                 : agentMessageDisplayTitle(message);
@@ -9550,7 +10298,7 @@ function FluxioAgentSurface(props) {
             return (
               <article
                 aria-pressed={messageSelected}
-                className={`fluxos-message role-${messageRole} ${messageIsDialogueTurn ? "dialogue-turn" : ""} ${message.processMessage && !messageIsOperatorFollowUp && !messageIsHermesReply ? "process" : ""} ${message.emphasis && !messageIsHermesReply ? "emphasis" : ""} ${messageSelected ? "selected" : ""}`.trim()}
+                className={`fluxos-message role-${messageRole} ${messageIsDialogueTurn ? "dialogue-turn" : ""} ${message.processMessage && !messageIsOperatorFollowUp && !messageIsHermesReply ? "process" : ""} ${message.emphasis && !messageIsHermesReply ? "emphasis" : ""} ${messageSelected ? "selected" : ""} ${messageKey === finalThreadEntryKey ? "final-message" : "history-step"}`.trim()}
                 data-agent-conversation-bubble={messageIsDialogueTurn ? "true" : "false"}
                 data-agent-message-key={messageKey}
                 data-mission-id={message.missionId || workbenchState?.missionId || ""}
@@ -9588,9 +10336,9 @@ function FluxioAgentSurface(props) {
                     {messageProvenanceLabel}
                   </span>
                 ) : null}
-                {messageBody ? <p>{messageBody}</p> : null}
+                {messageBody ? <p className="neyvia-type-voice">{messageBody}</p> : null}
                 {!messageIsOperatorFollowUp && messageTurnReceiptHasProof ? (
-                  <FluxioTurnReceiptStrip collapsed={agentChatMode} receipt={messageTurnReceipt} />
+                  <FluxioTurnReceiptStrip collapsed={agentChatMode} onRequestAction={onRequestAction} receipt={messageTurnReceipt} />
                 ) : null}
                 {message.technicalDetail && !(agentChatMode && messageIsDialogueTurn) ? (
                   <details className="fluxos-message-trace">
@@ -9599,13 +10347,37 @@ function FluxioAgentSurface(props) {
                   </details>
                 ) : null}
                 {!messageIsOperatorFollowUp && !messageIsHermesReply && asList(message.chips).length > 0 ? (
-                  <div className="fluxos-message-chips">
-                    {asList(message.chips).slice(0, 4).map(chip => <span key={`${message.id || index}-${chip}`}>{chip}</span>)}
+                  <NeyviaMessageChipList
+                    chips={asList(message.chips)}
+                    className="fluxos-message-chips"
+                    limit={4}
+                    message={message}
+                    plainClassName=""
+                  />
+                ) : null}
+                {message.pending && !messageIsOperatorFollowUp ? (
+                  <div className="fluxos-message-chips" data-neyvia-composing="true">
+                    <NeyviaToolCallChip phase="composing" title="Writing" toolId="compose" />
                   </div>
                 ) : null}
               </article>
             );
-          }) : isLiveBackend ? (
+          }) : selectedNeyviaChat?.conversationLoading ? (
+            <div
+              aria-label="Loading recent conversation messages"
+              className="neyvia-conversation-skeleton"
+              role="status"
+            >
+              <i aria-hidden="true" />
+              <i aria-hidden="true" />
+            </div>
+          ) : selectedNeyviaChat ? (
+            <article className="fluxos-flow-empty">
+              <span>Durable history</span>
+              <strong>{selectedNeyviaChat.conversationError ? "History unavailable" : "No stored messages in this conversation"}</strong>
+              <p>{selectedNeyviaChat.conversationError || "The conversation exists, but no durable turns have been recorded yet."}</p>
+            </article>
+          ) : isLiveBackend ? (
             <article className="fluxos-flow-empty">
               <span>Live thread</span>
               <strong>{selectedMissionAlreadyAttached ? "Waiting for runtime output" : "No real mission messages attached yet"}</strong>
@@ -9641,8 +10413,99 @@ function FluxioAgentSurface(props) {
               </article>
             );
           })}
+          {!selectedNeyviaChat && (threadMessageEntries.length > 0 || missionIsRunningForSuggestions) ? (
+            <div
+              className="fluxos-thread-suggestions"
+              data-agent-suggestion-strip="true"
+              data-agent-suggestions-pending={missionIsRunningForSuggestions ? "true" : "false"}
+            >
+              {missionIsRunningForSuggestions ? (
+                <span className="fluxos-suggestion-spinner" role="status">
+                  <em /><em /><em />
+                  Neyvia is spinning up suggestions…
+                </span>
+              ) : (
+                threadSuggestionChips.map(chip => (
+                  <button
+                    data-agent-suggestion-chip="true"
+                    key={chip}
+                    onClick={() => onChangeDraft?.(chip)}
+                    type="button"
+                  >
+                    {chip}
+                  </button>
+                ))
+              )}
+            </div>
+          ) : null}
         </section>
-        <FluxioTurnReceiptStrip collapsed={agentChatMode} runtimeCompartment={runtimeCompartment} />
+        {!selectedNeyviaChat ? <FluxioTurnReceiptStrip collapsed={agentChatMode} onRequestAction={onRequestAction} runtimeCompartment={runtimeCompartment} /> : null}
+
+        {!selectedNeyviaChat ? (
+        <FluxioComposer
+          activeCommentTarget={props.activeCommentTarget}
+          conversationStorageLabel={props.conversationStorageLabel}
+          agentTurnModeLabel={props.agentTurnModeLabel}
+          draft={draft}
+          onAttach={onAttach}
+          onChangeDraft={onChangeDraft}
+          onDictation={onDictation}
+          onRequestAction={onRequestAction}
+          onSend={agentChatMode ? undefined : onSend}
+          onSubmit={agentChatMode ? onIdleSubmit : undefined}
+          placeholder={agentChatMode ? "Message Neyvia..." : `Message ${liveDialogueRuntimeLabel} about this mission...`}
+          folderLabel={agentStartTargetFolderLabel}
+          folderPath={agentStartTargetFolderPath}
+          folderOptions={agentFolderOptions}
+          streaming={agentComposeStreaming}
+          routeQuickControls={
+            <FluxioRouteQuickControls
+              onRuntimeChange={onRuntimeChange}
+              routeControls={routeControls}
+              runtimeStatus={runtimeStatus}
+              runtimeOptions={runtimeOptions}
+              selectedRuntime={selectedRuntime}
+              selectedRuntimeLabel={selectedRuntimeLabel}
+            />
+          }
+        />
+        ) : (
+          <section className="neyvia-selected-conversation-footer">
+            <span>Historical view</span>
+            <strong>Return to current work before sending a new message.</strong>
+            <button onClick={() => onClearNeyviaConversation?.()} type="button">Return to current work</button>
+          </section>
+        )}
+
+        {isLiveBackend && showMissionAgentChrome && agentFocusMode ? (
+          <details className="fluxos-agent-run-details" data-agent-run-details="true">
+            <summary>
+              <span>Run details</span>
+              <strong>{`${missionStatus} · ${agentReplayEntries.length} events`}</strong>
+            </summary>
+            <div className="fluxos-agent-run-details-grid">
+              <article>
+                <span>Current agent</span>
+                <strong>{currentAgentRole}</strong>
+                <p>{currentAgentModel || agentLiveRouteStatus}</p>
+              </article>
+              <article>
+                <span>Evidence</span>
+                <strong>{`${liveProofRows.length + liveProofArtifacts.length} items attached`}</strong>
+                <p>{liveProofSourceLabel || "No live evidence source is attached."}</p>
+              </article>
+              <article>
+                <span>Latest runtime report</span>
+                <strong>{selectedEvidenceMessage ? agentMessageDisplayTitle(selectedEvidenceMessage) : "Waiting for output"}</strong>
+                <p>{liveProofExcerpt || liveProofNextAction || "No runtime report is attached yet."}</p>
+              </article>
+            </div>
+            <button onClick={() => setLiveAgentClarityMode("full")} type="button">Open diagnostics</button>
+          </details>
+        ) : null}
+
+        {!agentFocusMode ? (
+        <>
 
         <details
           aria-label={isLiveBackend ? "Mission plan steps" : "Plan"}
@@ -9710,36 +10573,11 @@ function FluxioAgentSurface(props) {
           progressLabel={progressLabel}
           onSelectMessage={selectAgentMessage}
         />
-
-        <FluxioComposer
-          activeCommentTarget={props.activeCommentTarget}
-          conversationStorageLabel={props.conversationStorageLabel}
-          agentTurnModeLabel={props.agentTurnModeLabel}
-          draft={draft}
-          onAttach={onAttach}
-          onChangeDraft={onChangeDraft}
-          onDictation={onDictation}
-          onRequestAction={onRequestAction}
-          onSend={agentChatMode ? undefined : onSend}
-          onSubmit={agentChatMode ? onIdleSubmit : undefined}
-          placeholder={agentChatMode ? "Message Fluxio..." : `Message ${liveDialogueRuntimeLabel} about this mission...`}
-          folderLabel={agentStartTargetFolderLabel}
-          folderPath={agentStartTargetFolderPath}
-          folderOptions={agentFolderOptions}
-          routeQuickControls={
-            <FluxioRouteQuickControls
-              onRuntimeChange={onRuntimeChange}
-              routeControls={routeControls}
-              runtimeStatus={runtimeStatus}
-              runtimeOptions={runtimeOptions}
-              selectedRuntime={selectedRuntime}
-              selectedRuntimeLabel={selectedRuntimeLabel}
-            />
-          }
-        />
         </>
         ) : null}
-        {isLiveBackend && showMissionAgentChrome && agentBottomRouteRows.length ? (
+        </>
+        ) : null}
+        {isLiveBackend && showMissionAgentChrome && !agentFocusMode && agentBottomRouteRows.length ? (
           <div className="fluxos-agent-bottom-route-summary" data-agent-bottom-route-summary="true" aria-label="Mission stage summary">
             {agentBottomRouteRows.map(route => {
               const routeLabel = route.role === "done"
@@ -9814,11 +10652,13 @@ function FluxioAgentSurface(props) {
                 ) : (
                   <p>This live row has no served preview artifact, or it is refreshing. The panel stays pinned to the selected message instead of reusing an older frame.</p>
                 )}
-                <div className="fluxos-message-chips">
-                  {asList(selectedMessage?.chips).slice(0, 5).map(chip => (
-                    <span key={`selected-message-chip-${chip}`}>{chip}</span>
-                  ))}
-                </div>
+                <NeyviaMessageChipList
+                  chips={asList(selectedMessage?.chips)}
+                  className="fluxos-message-chips"
+                  limit={5}
+                  message={selectedMessage || {}}
+                  plainClassName=""
+                />
                 <div className="fluxos-preview-empty-actions">
                   {selectedMessagePreviewActionUrl ? (
                     <button onClick={() => window.open(selectedMessagePreviewActionUrl, "_blank", "noopener,noreferrer")} type="button">Open preview</button>
@@ -9904,7 +10744,7 @@ function FluxioAgentSurface(props) {
       </section>
       ) : null}
 
-      {showMissionAgentChrome ? (
+      {showMissionAgentChrome && !agentFocusMode ? (
       <FluxioEvidenceRail
         onRequestAction={onRequestAction}
         routeControls={routeControls}
@@ -9917,11 +10757,35 @@ function FluxioAgentSurface(props) {
 }
 
 function FluxioBuilderSurface(props) {
-  const { builderRows, changedItems, liveDataStatus, missionWatchdog, notificationItems, onOpenBuilderDetail, onRequestAction, onSelectFlow, onSelectProject, projectProgressHistory, settingsState, systemAuditDigest, timelineMoments, workbenchState } = props;
+  const {
+    builderRows,
+    changedItems,
+    liveDataStatus,
+    missionWatchdog,
+    notificationItems,
+    onOpenBuilderDetail,
+    onRequestAction,
+    onSelectFlow,
+    onSelectProject,
+    projectProgressHistory,
+    settingsState,
+    systemAuditDigest,
+    timelineMoments,
+    workbenchState,
+    missionEvents = [],
+    actionHistory = [],
+    orchestrationRoles,
+    onOrchestrationRolesChange,
+    selectedRuntime,
+  } = props;
   const [builderClarityMode, setBuilderClarityMode] = useState(() => {
     if (typeof window === "undefined") return "focus";
     return window.localStorage?.getItem("fluxio.builder.clarityMode") || "focus";
   });
+  const [builderRouteDrawerOpen, setBuilderRouteDrawerOpen] = useState(false);
+  const [builderRouteTutorialOpen, setBuilderRouteTutorialOpen] = useState(false);
+  const [orchestrationGoal, setOrchestrationGoal] = useState("");
+  const [orchestrationStartState, setOrchestrationStartState] = useState("idle");
   const [builderTimelineHorizon, setBuilderTimelineHorizon] = useState(() => {
     if (typeof window === "undefined") return "phase";
     return window.localStorage?.getItem("fluxio.builder.timelineHorizon") || "phase";
@@ -9935,8 +10799,19 @@ function FluxioBuilderSurface(props) {
     return window.localStorage?.getItem("fluxio.builder.timelineShowDone") === "true";
   });
   const [builderNasRefreshRequestedAt, setBuilderNasRefreshRequestedAt] = useState("");
-  const sourceRows = asList(builderRows);
+  const sourceRows = asList(builderRows).filter(row => !isReferenceInternalRuntimeMission(row));
+  const reusableAppSuggestion = suggestReusableApp(sourceRows);
   const isLiveBackend = liveDataStatus?.previewMode === "live";
+  const liveSummaryContract = liveDataStatus?.summaryContract && typeof liveDataStatus.summaryContract === "object"
+    ? liveDataStatus.summaryContract
+    : {};
+  const liveDataBlocked = Boolean(
+    isLiveBackend &&
+      (liveSummaryContract.blocking || (!liveDataStatus?.summaryReady && !liveDataStatus?.loading)),
+  );
+  const liveDataState = liveDataBlocked
+    ? liveSummaryContract.state || "unavailable"
+    : liveSummaryContract.state || (liveDataStatus?.loading ? "loading" : "ready");
   const normalizedBuilderClarityMode = builderClarityMode === "full" ? "full" : "focus";
   const normalizedBuilderTimelineHorizon = ["phase", "month", "quarter", "year"].includes(builderTimelineHorizon)
     ? builderTimelineHorizon
@@ -9978,7 +10853,8 @@ function FluxioBuilderSurface(props) {
     }
   };
   const liveRows = sortLiveBuilderRows(sourceRows);
-  const liveLoading = isLiveBackend && liveDataStatus?.loading && sourceRows.length === 0;
+  const liveLoading = isLiveBackend && (liveDataStatus?.loading || liveDataStatus?.refreshing) && sourceRows.length === 0;
+  const liveDataUntrusted = liveDataBlocked || liveLoading;
   const rows = sourceRows.length ? liveRows.slice(0, isLiveBackend ? 8 : 4) : liveLoading || isLiveBackend ? [] : BUILDER_FLOWS;
   const metricRows = sourceRows.length ? sourceRows : rows;
   const activeRows = metricRows.filter(row => isActiveBuilderRow(row));
@@ -10076,9 +10952,9 @@ function FluxioBuilderSurface(props) {
     : isLiveBackend
       ? []
       : [
-        { role: "planner", provider: "openai-codex", model: "gpt-5.5", effort: "high", reason: "Plan and route the mission." },
+        { role: "planner", provider: "openai-codex", model: "gpt-5.6-sol", effort: "high", reason: "Plan and route the mission." },
         { role: "executor", provider: selectedProviderCapabilities.runtimeId || selectedMissionRow.runtimeId || "hermes", model: "task-fit", effort: "high", reason: "Execute through the selected runtime lane." },
-        { role: "verifier", provider: "openai-codex", model: "gpt-5.5", effort: "high", reason: "Verify diffs, browser proof, and receipts." },
+        { role: "verifier", provider: "openai-codex", model: "gpt-5.6-sol", effort: "high", reason: "Verify diffs, browser proof, and receipts." },
       ];
   const selectedThreadRows = (
     isLiveBackend
@@ -10302,10 +11178,14 @@ function FluxioBuilderSurface(props) {
     {
       id: "mission",
       label: "Mission",
-      value: liveMissionCount ? `${liveMissionCount} live · ${liveActiveCount} active` : "No live rows",
-      detail: liveMissionCount
-        ? `${liveRunningCount} running · ${liveQueuedCount} queued · ${liveBlockedCount} blocked`
-        : "The NAS summary returned no mission rows; the UI does not show fixture missions.",
+      value: liveDataBlocked ? "Unavailable" : liveLoading ? "Connecting" : liveMissionCount ? `${liveMissionCount} live · ${liveActiveCount} active` : "No live rows",
+      detail: liveDataBlocked
+        ? liveSummaryContract.detail || "Mission counts are unavailable until the authenticated summary succeeds."
+        : liveLoading
+          ? liveSummaryContract.detail || "Neyvia is waiting for the authenticated control-room summary."
+        : liveMissionCount
+          ? `${liveRunningCount} running · ${liveQueuedCount} queued · ${liveBlockedCount} blocked`
+          : "The NAS summary returned no mission rows; the UI does not show fixture missions.",
     },
     {
       id: "thread",
@@ -10508,12 +11388,16 @@ function FluxioBuilderSurface(props) {
     ["running", "active", "launching"].includes(selectedMissionPlannerStatus)
   );
   const builderHasRunningMission = liveActiveCount > 0 || liveRunningCount > 0 || selectedMissionIsRunning;
-  const builderTimelineHeadline = builderHasRunningMission && selectedTimelineTitle
-    ? `Running: ${selectedTimelineTitle}`
-    : selectedTimelineTitle || (topQueueRow ? `Next: #${topQueueRow.rank} ${topQueueRow.title}` : "Ready for the next mission");
-  const builderTimelineContext = topQueueRow
-    ? `Next queued: #${topQueueRow.rank} ${topQueueRow.title} · ${topQueueRow.safeToLaunch ? "safe to launch" : "held"}`
-    : liveControlStateDetail;
+  const builderTimelineHeadline = liveDataUntrusted
+    ? liveLoading ? "Loading live mission data" : "Mission timeline unavailable"
+    : builderHasRunningMission && selectedTimelineTitle
+      ? `Running: ${selectedTimelineTitle}`
+      : selectedTimelineTitle || (topQueueRow ? `Next: #${topQueueRow.rank} ${topQueueRow.title}` : "Ready for the next mission");
+  const builderTimelineContext = liveDataUntrusted
+    ? liveSummaryContract.detail || "Refresh the authenticated summary before using timeline actions."
+    : topQueueRow
+      ? `Next queued: #${topQueueRow.rank} ${topQueueRow.title} · ${topQueueRow.safeToLaunch ? "safe to launch" : "held"}`
+      : liveControlStateDetail;
   const completedBuilderTimelineRows = builderTimelineShowDone
     ? metricRows
         .filter(item => {
@@ -10849,6 +11733,34 @@ function FluxioBuilderSurface(props) {
     } : null,
   ].filter(Boolean);
   const builderNextSafeAction = (() => {
+    if (liveDataBlocked) {
+      return {
+        state: "unavailable",
+        label: liveSummaryContract.label || "Live data unavailable",
+        title: "Mission counts are not trustworthy",
+        detail: liveSummaryContract.detail || "Refresh the authenticated control-room summary before launching or continuing work.",
+        primaryLabel: "Refresh live data",
+        primaryDisabled: false,
+        onPrimary: () => onRequestAction?.("builder:refresh"),
+        secondaryLabel: "Launch locked",
+        secondaryDisabled: true,
+        onSecondary: undefined,
+      };
+    }
+    if (liveLoading) {
+      return {
+        state: "loading",
+        label: "Connecting",
+        title: "Loading authenticated mission data",
+        detail: liveSummaryContract.detail || "Neyvia is waiting for the control-room summary.",
+        primaryLabel: "Refresh",
+        primaryDisabled: true,
+        onPrimary: undefined,
+        secondaryLabel: "Launch locked",
+        secondaryDisabled: true,
+        onSecondary: undefined,
+      };
+    }
     if (nasStorageBlocked) {
       return {
         state: "blocked",
@@ -10943,6 +11855,7 @@ function FluxioBuilderSurface(props) {
       aria-label="Builder next safe action"
       data-live-builder-next-safe-action="true"
       data-builder-next-safe-action-state={builderNextSafeAction.state}
+      data-live-summary-contract={liveDataState}
     >
       <div>
         <span>{builderNextSafeAction.label}</span>
@@ -10952,13 +11865,13 @@ function FluxioBuilderSurface(props) {
       <div className="fluxos-builder-next-safe-metrics" aria-label="Builder next safe action context">
         <article>
           <span>Queue</span>
-          <strong>{topQueueRow ? `#${topQueueRow.rank}` : schedulingQueueRows.length || "0"}</strong>
-          <p>{topQueueRow?.safeToLaunch ? "safe" : topQueueRow ? "held" : "none"}</p>
+          <strong>{liveDataUntrusted ? "—" : topQueueRow ? `#${topQueueRow.rank}` : schedulingQueueRows.length || "0"}</strong>
+          <p>{liveDataUntrusted ? "unverified" : topQueueRow?.safeToLaunch ? "safe" : topQueueRow ? "held" : "none"}</p>
         </article>
         <article>
           <span>Blocked</span>
-          <strong>{liveBlockedCount}</strong>
-          <p>{nasStorageBlocked ? "storage" : artifactRepairBlocked ? "proof" : "live"}</p>
+          <strong>{liveDataUntrusted ? "—" : liveBlockedCount}</strong>
+          <p>{liveDataUntrusted ? "unverified" : nasStorageBlocked ? "storage" : artifactRepairBlocked ? "proof" : "live"}</p>
         </article>
       </div>
       <div className="fluxos-builder-next-safe-actions">
@@ -10997,12 +11910,140 @@ function FluxioBuilderSurface(props) {
       tone: "warn",
     })),
   ].slice(0, 4);
+
+  const guidedOrchestrationSetup = !props.selectedNeyviaConversation?.conversationId;
+  const startGuidedOrchestration = async event => {
+    event?.preventDefault?.();
+    const objective = orchestrationGoal.trim();
+    if (!objective || orchestrationStartState === "working") return;
+    setOrchestrationStartState("working");
+    const created = await props.onCreateNeyviaConversation?.("orchestration", {
+      title: objective,
+      metadata: {
+        objective,
+        setupMode: "automatic",
+        routePolicy: "task-fit-connected-providers",
+        suggestedRoles: ["planner", "builder", "reviewer"],
+        skillLearning: "evidence-driven-review-gated",
+      },
+    });
+    setOrchestrationStartState(created ? "idle" : "error");
+  };
+
+  if (guidedOrchestrationSetup) {
+    return (
+      <div
+        className="fluxos-builder fluxos-orchestration-start"
+        data-neyvia-product-mode="orchestration"
+        data-orchestration-first-run="true"
+      >
+        {builderRouteDrawerOpen ? (
+          <div className="fluxos-orchestration-drawer-layer" data-orchestration-drawer="true">
+            <button
+              aria-label="Close agent configuration"
+              className="fluxos-orchestration-drawer-backdrop"
+              onClick={() => setBuilderRouteDrawerOpen(false)}
+              type="button"
+            />
+            <FluxioRoleRouteChooser
+              layout="drawer"
+              onClose={() => setBuilderRouteDrawerOpen(false)}
+              onTutorialToggle={setBuilderRouteTutorialOpen}
+              routeControls={props.routeControls}
+              showLayoutSwitch={false}
+              tutorialOpen={builderRouteTutorialOpen}
+            />
+          </div>
+        ) : null}
+
+        <main className="fluxos-orchestration-start-main">
+          <div className="fluxos-orchestration-start-heading">
+            <span>New orchestration</span>
+            <h1>What should the team finish?</h1>
+            <p>
+              Describe the outcome once. Neyvia chooses a small task-fit team from your
+              connected providers, keeps the work running, and brings back proof.
+            </p>
+          </div>
+
+          <form className="fluxos-orchestration-goal-form" onSubmit={startGuidedOrchestration}>
+            <label htmlFor="neyvia-orchestration-goal">Goal</label>
+            <textarea
+              autoFocus
+              id="neyvia-orchestration-goal"
+              onChange={event => {
+                setOrchestrationGoal(event.target.value);
+                if (orchestrationStartState === "error") setOrchestrationStartState("idle");
+              }}
+              placeholder="For example: find paid tasks I qualify for, rank them, and prepare the best applications."
+              rows={5}
+              value={orchestrationGoal}
+            />
+            {orchestrationStartState === "error" ? (
+              <p className="fluxos-orchestration-start-error" role="alert">
+                The durable orchestration could not be created. Check the backend connection and try again.
+              </p>
+            ) : null}
+            <div className="fluxos-orchestration-start-actions">
+              <button
+                className="primary"
+                disabled={!orchestrationGoal.trim() || orchestrationStartState === "working"}
+                type="submit"
+              >
+                {orchestrationStartState === "working" ? "Starting…" : "Start orchestration"}
+                <ArrowRight aria-hidden="true" size={15} />
+              </button>
+              <button onClick={() => props.onSetSurface?.("workflows")} type="button">
+                Use a workflow
+              </button>
+              <button onClick={() => setBuilderRouteDrawerOpen(true)} type="button">
+                Customize team
+              </button>
+            </div>
+          </form>
+
+          <div className="fluxos-orchestration-automatic-note">
+            <Sparkles aria-hidden="true" size={16} />
+            <div>
+              <strong>Automatic by default</strong>
+              <p>
+                Planner, builder, and reviewer are routed to connected models by task fit.
+                Completed runs score their skills from execution, verification, and your
+                closeout; weak skills produce review-gated repair proposals.
+              </p>
+            </div>
+          </div>
+
+          {reusableAppSuggestion ? (
+            <aside className="fluxos-reusable-app-suggestion">
+              <span>Repeated use detected</span>
+              <strong>{reusableAppSuggestion.summary}</strong>
+              <button
+                onClick={() =>
+                  onRequestAction?.("ecosystem:build-repeated-app", reusableAppSuggestion)
+                }
+                type="button"
+              >
+                Prepare an app brief
+              </button>
+            </aside>
+          ) : (
+            <p className="fluxos-orchestration-learning-note">
+              When a successful use case repeats, Neyvia can offer to turn it into an
+              optional ecosystem app. Nothing is installed without your review.
+            </p>
+          )}
+        </main>
+      </div>
+    );
+  }
+
   return (
-    <div className="fluxos-builder" data-builder-clarity-mode={normalizedBuilderClarityMode}>
+    <div className="fluxos-builder" data-builder-clarity-mode={normalizedBuilderClarityMode} data-live-summary-contract={liveDataState} data-neyvia-product-mode="orchestration">
       <section className="fluxos-builder-main">
         <div className="fluxos-section-head">
-          <span>Builder</span>
-          <strong>{isLiveBackend ? "Live NAS mission readiness" : "Project readiness"}</strong>
+          <span>Orchestration</span>
+          <strong>{isLiveBackend ? "Live mission readiness and multi-agent queue" : "Project readiness and multi-agent queue"}</strong>
           {isLiveBackend ? (
             <div className="fluxos-builder-clarity-switch" aria-label="Builder clarity mode" data-builder-clarity-switch="true">
               <button
@@ -11021,12 +12062,44 @@ function FluxioBuilderSurface(props) {
               </button>
             </div>
           ) : null}
+          <button
+            className="fluxos-builder-route-configure"
+            onClick={() => setBuilderRouteDrawerOpen(true)}
+            type="button"
+          >
+            <Settings aria-hidden="true" size={14} strokeWidth={1.8} />
+            Configure agents
+          </button>
         </div>
-        <div className="fluxos-live-data-banner" aria-label="Live data source">
-          <span>{isLiveBackend ? "Live data" : "Preview data"}</span>
-          <strong>{liveDataStatus?.source || (isLiveBackend ? "control-room summary" : "fixture")}</strong>
+        {builderRouteDrawerOpen ? (
+          <div className="fluxos-orchestration-drawer-layer" data-orchestration-drawer="true">
+            <button
+              aria-label="Close agent configuration"
+              className="fluxos-orchestration-drawer-backdrop"
+              onClick={() => setBuilderRouteDrawerOpen(false)}
+              type="button"
+            />
+            <FluxioRoleRouteChooser
+              layout="drawer"
+              onClose={() => setBuilderRouteDrawerOpen(false)}
+              onTutorialToggle={setBuilderRouteTutorialOpen}
+              routeControls={props.routeControls}
+              showLayoutSwitch={false}
+              tutorialOpen={builderRouteTutorialOpen}
+            />
+          </div>
+        ) : null}
+        <div
+          className="fluxos-live-data-banner"
+          aria-label="Live data source"
+          data-live-data-state={liveDataState}
+        >
+          <span>{isLiveBackend ? liveSummaryContract.label || "Live data" : "Preview data"}</span>
+          <strong>{liveDataBlocked ? "Mission state unavailable" : liveDataStatus?.source || (isLiveBackend ? "control-room summary" : "fixture")}</strong>
           <p>
-            {liveMissionCount} mission rows · {Number(liveDataStatus?.notificationCount || 0)} notifications
+            {liveDataBlocked
+              ? liveSummaryContract.detail || "Refresh before trusting mission counts."
+              : `${liveMissionCount} mission rows · ${Number(liveDataStatus?.notificationCount || 0)} notifications`}
             {liveDataStatus?.refreshedAt ? ` · refreshed ${liveDataStatus.refreshedAt}` : ""}
             {liveDataStatus?.summaryCache?.status
               ? ` · ${liveDataStatus.summaryCache.status === "hit" ? "warm live summary" : "fresh live summary"}`
@@ -11034,6 +12107,45 @@ function FluxioBuilderSurface(props) {
             {liveDataStatus?.refreshing && !liveLoading ? " · full snapshot refreshing" : ""}
           </p>
         </div>
+        {/*
+          Builder's per-mission projection: the selected task's dated event
+          sequence and its deliverables, read from the same shared records Agent
+          Live uses. Every row can hand off to Agent Live with the mission,
+          timeline position and artifact identity intact.
+        */}
+        <NeyviaMissionTimelinePanel
+          missionId={selectedMissionId || workbenchState?.missionId || ""}
+          onOpenAgentLive={handoff => {
+            if (handoff?.missionId && typeof onSelectFlow === "function") {
+              onSelectFlow(handoff.missionId);
+            }
+            onOpenBuilderDetail?.(handoff?.missionId);
+            props.onSetSurface?.("agent");
+          }}
+        />
+        <NeyviaOrchestrationBoard
+          activeConversationId={props.selectedNeyviaConversation?.conversationId || ""}
+          actionHistory={actionHistory}
+          builderRows={liveRows.length ? liveRows : rows}
+          missionEvents={missionEvents}
+          onChangeRoles={onOrchestrationRolesChange}
+          onOpenLiveFeed={role => {
+            onRequestAction?.("orchestration:open-live-feed", { role });
+            onOpenBuilderDetail?.(selectedMissionId || workbenchState?.missionId);
+          }}
+          onRequestAction={onRequestAction}
+          onSelectMission={missionId => {
+            if (missionId && typeof onSelectFlow === "function") {
+              onSelectFlow(missionId);
+              return;
+            }
+            onOpenBuilderDetail?.(missionId);
+          }}
+          orchestrationRoles={orchestrationRoles}
+          selectedMissionId={selectedMissionId || workbenchState?.missionId || ""}
+          selectedRuntime={selectedRuntime || workbenchState?.runtime || "hermes"}
+          timelineMoments={timelineMoments}
+        />
         {builderNextSafeActionPanel}
         {isLiveBackend ? (
           <section
@@ -11111,7 +12223,7 @@ function FluxioBuilderSurface(props) {
                 <strong>{builderTimelineHeadline}</strong>
                 <p className="fluxos-builder-timeline-context">{builderTimelineContext}</p>
                 <span className="fluxos-builder-timeline-source">
-                  {isLiveBackend ? "Live NAS" : "Preview"} · {liveDataStatus?.source || "control-room summary"} · {liveMissionCount} missions
+                  {isLiveBackend ? "Live NAS" : "Preview"} · {liveDataStatus?.source || "control-room summary"} · {liveDataUntrusted ? "mission count unavailable" : `${liveMissionCount} missions`}
                 </span>
                 <div
                   className="fluxos-builder-timeline-display-controls"
@@ -11168,27 +12280,27 @@ function FluxioBuilderSurface(props) {
                 </div>
               </div>
               <div className="fluxos-builder-timeline-actions">
-                <button data-builder-timeline-action="continue" disabled={!builderActionMissionId} onClick={() => onOpenBuilderDetail?.(builderActionMissionId)} type="button">
+                <button data-builder-timeline-action="continue" disabled={liveDataUntrusted || !builderActionMissionId} onClick={() => onOpenBuilderDetail?.(builderActionMissionId)} type="button">
                   Continue
                 </button>
-                <button data-builder-timeline-action="modify" disabled={!builderActionMissionId} onClick={() => onRequestAction?.("run:modify")} type="button">
+                <button data-builder-timeline-action="modify" disabled={liveDataUntrusted || !builderActionMissionId} onClick={() => onRequestAction?.("run:modify")} type="button">
                   Modify
                 </button>
-                <button data-builder-timeline-action="launch" onClick={() => onRequestAction?.("launch:mission")} type="button">
+                <button data-builder-timeline-action="launch" disabled={liveDataUntrusted} onClick={() => onRequestAction?.("launch:mission")} type="button">
                   Launch
                 </button>
                 <button
                   data-builder-timeline-action="verify"
-                  disabled={!builderActionMissionId}
+                  disabled={liveDataUntrusted || !builderActionMissionId}
                   onClick={() => onRequestAction?.("run:proof", { missionId: builderActionMissionId })}
                   type="button"
                 >
                   Verify
                 </button>
-                <button data-builder-timeline-action="summarize" disabled={!builderActionMissionId} onClick={() => onRequestAction?.("run:summarize")} type="button">
+                <button data-builder-timeline-action="summarize" disabled={liveDataUntrusted || !builderActionMissionId} onClick={() => onRequestAction?.("run:summarize")} type="button">
                   Summarize
                 </button>
-                <button data-builder-timeline-action="agent" disabled={!builderActionMissionId} onClick={() => onOpenBuilderDetail?.(builderActionMissionId)} type="button">
+                <button data-builder-timeline-action="agent" disabled={liveDataUntrusted || !builderActionMissionId} onClick={() => onOpenBuilderDetail?.(builderActionMissionId)} type="button">
                   Agent
                 </button>
               </div>
@@ -11827,7 +12939,7 @@ function FluxioBuilderSurface(props) {
                 <p>
                   {storageOperatorHandoff.generatedCleanupAvailable
                     ? `${storageOperatorHandoff.generatedCandidateCount || 0} generated cleanup candidate(s), ${storageOperatorHandoff.estimatedGeneratedReclaimableMB || 0} MB estimated.`
-                    : "No generated Syntelos cleanup is available; keep deletion decisions in NAS admin tools."}
+                    : "No generated Neyvia cleanup is available; keep deletion decisions in NAS admin tools."}
                 </p>
                 <code>{storageOperatorHandoff.primaryCommand || "npm run plan:nas-storage-cleanup"}</code>
                 <ul>
@@ -12585,9 +13697,9 @@ function FluxioBuilderSurface(props) {
             );
           }) : (
             <article className="fluxos-flow-empty">
-              <span>{liveLoading ? "Connecting to NAS" : "Waiting for NAS data"}</span>
-              <strong>{liveLoading ? "Loading live mission rows" : "No live mission rows loaded yet"}</strong>
-              <p>{liveLoading ? "The Builder surface is waiting for the authenticated control-room summary and is not showing cached or sample missions." : "Refresh the control room or sign in again; fixture flow cards are hidden in live mode."}</p>
+              <span>{liveDataBlocked ? "Live data unavailable" : liveLoading ? "Connecting to NAS" : "Waiting for NAS data"}</span>
+              <strong>{liveDataBlocked ? "Mission rows cannot be trusted yet" : liveLoading ? "Loading live mission rows" : "No live mission rows loaded yet"}</strong>
+              <p>{liveDataBlocked ? liveSummaryContract.detail || "Refresh the control room before continuing." : liveLoading ? "The Builder surface is waiting for the authenticated control-room summary and is not showing cached or sample missions." : "Refresh the control room or sign in again; fixture flow cards are hidden in live mode."}</p>
             </article>
           )}
         </section>
@@ -12955,7 +14067,7 @@ function skillLibraryBody(item) {
   return String(text || "Write or paste this skill's instructions here.").trim();
 }
 
-function FluxioSkillsSurface({ callBackend, onRequestAction, studioState, skillStudioState, surface }) {
+function FluxioSkillsSurface({ callBackend, currentProjectLabel, onRequestAction, selectedWorkspaceId, studioState, skillStudioState, surface, workspaceTargetPath }) {
   const effectiveStudioState = studioState || skillStudioState || {};
   const [skillsClarityMode, setSkillsClarityMode] = useState(() => {
     if (typeof window === "undefined") return "focus";
@@ -12980,12 +14092,6 @@ function FluxioSkillsSurface({ callBackend, onRequestAction, studioState, skillS
   const repairCount = Number(feedbackLoop.repairCount || 0);
   const reinforceCount = Number(feedbackLoop.reinforceCount || 0);
   const heldSkillCount = asList(routing.activeRepairSkillIds).length;
-  const liveSkillRegistryReady = Boolean(
-    effectiveStudioState?.liveReady &&
-      (asList(effectiveStudioState?.skills).length > 0 ||
-        Number(effectiveStudioState?.totals?.totalSkills || 0) > 0 ||
-        measuredSkillCount > 0),
-  );
   const liveSkills = asList(effectiveStudioState?.skills)
     .filter(item => {
       if (!effectiveStudioState?.liveReady) {
@@ -13018,65 +14124,18 @@ function FluxioSkillsSurface({ callBackend, onRequestAction, studioState, skillS
       .filter(item => item.id || item.name)
       .slice(0, 8)
     : [];
-  const operatorUiSkillRows = [
-    {
-      id: "finished-operator-ui",
-      name: "finished-operator-ui",
-      category: "operator UI",
-      status: "active",
-      sourceType: "codex_skill",
-      sourcePath: "C:/Users/paul/.codex/skills/finished-operator-ui/SKILL.md",
-      summary:
-        "Retires card piles, duplicated diagnostics, verifier-shaped UI, and weak hierarchy from Agent, Builder, Launcher, Browser, Skills, and Phone surfaces.",
-      instructions:
-        "Use this skill when a coding-agent product looks technically correct but visually unfinished. One object must dominate the first viewport; proof stays compact; raw diagnostics move behind disclosure; launcher starts from the user's goal.",
-    },
-    {
-      id: "human-operator-product-ui",
-      name: "human-operator-product-ui",
-      category: "operator UI",
-      status: "active",
-      sourceType: "codex_skill",
-      sourcePath: "C:/Users/paul/.codex/skills/human-operator-product-ui/SKILL.md",
-      summary:
-        "Turns mission control, timelines, proof review, launch, and mobile continuation into daily operator workflows instead of audit dashboards.",
-      instructions:
-        "Use this skill to answer what is happening now, what changed, what the user should do next, where proof lives, and how to continue without decoding internal state.",
-    },
-    {
-      id: "design-taste-frontend",
-      name: "design-taste-frontend",
-      category: "frontend taste",
-      status: "active",
-      sourceType: "codex_skill",
-      sourcePath: "C:/Users/paul/.codex/skills/taste-skill/SKILL.md",
-      summary:
-        "Applies high-agency frontend taste: no generic card grids, no purple/blue AI gloss, no fake numbers, stable responsive layouts, and polished interaction states.",
-      instructions:
-        "Use this skill to keep dense software UI calm, tactile, responsive, accessible, and resistant to default LLM visual cliches.",
-    },
-  ];
-  const displayedSkills = [
-    ...liveSkills,
-    ...operatorUiSkillRows.filter(skill =>
-      !liveSkills.some(item => skillLibraryKey(item).toLowerCase() === skill.id),
-    ),
-  ];
-  const skillSourceState = liveSkills.length > 0 ? "live-nas-registry" : "active-ui-stack";
+  const displayedSkills = liveSkills;
+  const skillSourceState = liveSkills.length > 0 ? "live-nas-registry" : "live-registry-empty";
   const proofMeasuredSkillCount = measuredSkillCount || displayedSkills.length;
   const skillSourceHeadline =
     skillSourceState === "live-nas-registry"
       ? "Live NAS registry"
-      : "Active UI skill stack";
+      : "No installed skills reported";
   const skillSourceDetail =
     skillSourceState === "live-nas-registry"
-      ? "Live NAS skill rows are loaded first; UI fallback skills only fill missing local operator coverage."
-      : "No live registry rows returned on this summary; Fluxio keeps the local Codex UI skills available and editable instead of showing sample skills.";
-  const skillSourceMode = liveSkills.length > 0
-    ? "your local SKILL.md files + active UI skill stack"
-    : liveSkillRegistryReady
-      ? "active UI skill stack"
-      : "active UI skill stack";
+      ? "Installed project and Codex skills loaded from the authenticated control-room summary."
+      : "The authenticated summary returned no installed SKILL.md rows. No sample skills are substituted.";
+  const skillSourceMode = liveSkills.length > 0 ? "installed SKILL.md files" : "live registry";
   const showSkillDiagnostics = false;
   const runtimeRouteProof = effectiveStudioState?.runtimeRouteProof || {};
   const runtimeRouteReceipt = runtimeRouteProof?.lastSuccessfulChat || runtimeRouteProof?.receipt || {};
@@ -13218,6 +14277,19 @@ function FluxioSkillsSurface({ callBackend, onRequestAction, studioState, skillS
       });
     }
   };
+  const useSelectedSkillInProject = () => {
+    if (!selectedSkillEntry) return;
+    const projectLabel = String(currentProjectLabel || "Current project").trim();
+    fluxioAction(onRequestAction, "skills:use-in-project", {
+      skillId: selectedSkillEntry.key,
+      skillName: selectedSkillDraft.name,
+      sourcePath: selectedSkillDraft.sourcePath,
+      projectLabel,
+      workspaceId: selectedWorkspaceId || "",
+      workspacePath: workspaceTargetPath || "",
+    });
+    setSkillEditorStatus(`Prepared ${selectedSkillDraft.name || selectedSkillEntry.key} for ${projectLabel}.`);
+  };
   return (
     <div
       className="fluxos-skills"
@@ -13226,8 +14298,8 @@ function FluxioSkillsSurface({ callBackend, onRequestAction, studioState, skillS
     >
       <section className="fluxos-skills-list">
         <div className="fluxos-section-head">
-          <span>{isRuleSets ? "Workflows" : "Skill library"}</span>
-          <strong>{isRuleSets ? "Core policy and approval gates" : "Active skills"}</strong>
+          <span>{isRuleSets ? "Workflows" : "Project skills"}</span>
+          <strong>{isRuleSets ? "Core policy and approval gates" : (currentProjectLabel || "Current project")}</strong>
           {showSkillDiagnostics && effectiveStudioState?.liveReady && !isRuleSets ? (
             <div className="fluxos-builder-clarity-switch" aria-label="Skills clarity mode" data-live-skills-clarity-switch="true">
               <button
@@ -13258,6 +14330,17 @@ function FluxioSkillsSurface({ callBackend, onRequestAction, studioState, skillS
             data-repair-skill-count={repairCount}
             data-reinforce-skill-count={reinforceCount}
           >
+            <div className="fluxos-skill-project-context" data-skill-project-context="true">
+              <div>
+                <span>Project</span>
+                <strong>{currentProjectLabel || "Current project"}</strong>
+                <small>{workspaceTargetPath || "Select a workspace folder to use this skill in a mission."}</small>
+              </div>
+              <button disabled={!selectedSkillEntry} onClick={useSelectedSkillInProject} type="button">
+                <Play size={15} strokeWidth={1.9} />
+                Use in Agent
+              </button>
+            </div>
             <div
               className="fluxos-skill-source-strip"
               aria-label="Active skill source"
@@ -13308,8 +14391,8 @@ function FluxioSkillsSurface({ callBackend, onRequestAction, studioState, skillS
                   <strong>No skills loaded</strong>
                   <p>
                     {effectiveStudioState?.liveReady
-                      ? "No user-authored writable skill rows were returned, so Fluxio keeps the active UI skill stack visible."
-                      : "Open the live control room to load local Codex skills and keep the active UI stack available."}
+                      ? "No installed SKILL.md rows were returned by the live registry."
+                      : "Open the live control room to load installed project and Codex skills."}
                   </p>
                 </article>
               )}
@@ -13358,6 +14441,7 @@ function FluxioSkillsSurface({ callBackend, onRequestAction, studioState, skillS
               </label>
               <div className="fluxos-skill-editor-actions">
                 <button disabled={!selectedSkillEntry} onClick={() => void saveSelectedSkillDraft()} type="button">Save skill</button>
+                <button disabled={!selectedSkillEntry} onClick={useSelectedSkillInProject} type="button">Use in project</button>
                 <button className="primary" disabled={!selectedSkillEntry} onClick={sendSelectedSkillToAgent} type="button">Send to Agent</button>
               </div>
               {skillEditorStatus ? <p className="fluxos-skill-editor-status">{skillEditorStatus}</p> : null}
@@ -13707,10 +14791,19 @@ function FluxioImagesSurface({ callBackend, onRequestAction }) {
         size: "1024x1024",
         canvas: { width: 1024, height: 1024 },
         prompt: { text },
+        skillInvocation: {
+          skillId: "imagegen",
+          mode: "installed-skill",
+          requireReceipt: true,
+        },
       });
       if (!result?.previewUrl || result?.providerStatus !== "available") {
         setProviderDiagnostics(imageDiagnosticRows(result));
         throw new Error(result?.message || "Image provider did not return a generated artifact.");
+      }
+      const skillInvocation = result?.receipt?.skillInvocation;
+      if (skillInvocation?.status !== "executed" || skillInvocation?.skillId !== "imagegen") {
+        throw new Error("Image provider returned an artifact without the required installed imagegen skill receipt.");
       }
       const session = {
         requestId: result.requestId || requestId,
@@ -13723,9 +14816,10 @@ function FluxioImagesSurface({ callBackend, onRequestAction }) {
         model: result.model || "gpt-image-2",
         createdAt: new Date().toISOString(),
         receipt: result.receipt || {},
+        skillInvocation,
       };
       setSessions(current => [session, ...current.filter(item => item.requestId !== session.requestId)].slice(0, 12));
-      setStatus({ state: "ready", message: "Minted real Codex image session with artifact proof." });
+      setStatus({ state: "ready", message: "Minted real imagegen skill session with artifact proof." });
       setProviderDiagnostics([]);
     } catch (error) {
       setStatus({ state: "blocked", message: String(error?.message || error || "Image generation failed.") });
@@ -13760,6 +14854,7 @@ function FluxioImagesSurface({ callBackend, onRequestAction }) {
         <div className="fluxos-reference-strip">
           <span>Provider openai-codex</span>
           <span>Model gpt-image-2</span>
+          <span>Skill imagegen</span>
           <span>{sessions.length} minted session{sessions.length === 1 ? "" : "s"}</span>
         </div>
       </section>
@@ -13793,7 +14888,7 @@ function FluxioImagesSurface({ callBackend, onRequestAction }) {
         </div>
         <p>
           {sessions[0]
-            ? `${sessions[0].provider} / ${sessions[0].model} wrote ${sessions[0].outputArtifactPath || "a served artifact"}.`
+            ? `${sessions[0].skillInvocation?.skillId || "imagegen"} via ${sessions[0].provider} / ${sessions[0].model} wrote ${sessions[0].outputArtifactPath || "a served artifact"}.`
             : "Generated sessions keep prompt, provider proof, manifest, preview URL, and export target together."}
         </p>
         <button onClick={() => fluxioAction(onRequestAction, "images:send-to-builder")} type="button">Attach to review bundle</button>
@@ -14250,6 +15345,32 @@ function FluxioWorkbenchSurface({ liveDataStatus, messages = [], onRequestAction
                 <span>{titleizeToken(item.status || "artifact")}</span>
                 <strong>{item.title}</strong>
                 {item.detail ? <p>{item.detail}</p> : null}
+                {/*
+                  Exercise a delivered artifact without leaving the mission: the
+                  embedded workspace keeps the mission and artifact lineage, and
+                  collapsing it returns to this exact orchestration context.
+                */}
+                <button
+                  className="fluxos-artifact-open"
+                  onClick={() =>
+                    openNeyviaEmbeddedWorkspace({
+                      adapterId: embeddedAdapterForArtifact(item),
+                      title: item.title || item.id || "Delivered artifact",
+                      subtitle: `Mission ${workbenchState?.missionId || "—"}`,
+                      parentMissionId: workbenchState?.missionId || null,
+                      contentRef: {
+                        path: item.path || null,
+                        url: item.url || null,
+                        endpoint: item.safeEndpoint || null,
+                      },
+                      context: { artifactId: item.id, status: item.status || null },
+                      presentation: "inline-card",
+                    })
+                  }
+                  type="button"
+                >
+                  Open here
+                </button>
               </article>
             )) : (
               <article>
@@ -14674,8 +15795,12 @@ function FluxioPreviewSurface({ liveDataStatus, onRequestAction, onSetSurface, w
       </div>
       <form className="fluxos-browser-location" onSubmit={submitUrl}>
         <label>
-          <span>Target URL</span>
+          <span className="fluxos-browser-location-label">
+            <Globe2 aria-hidden="true" size={13} strokeWidth={1.9} />
+            <span>Address</span>
+          </span>
           <input
+            aria-label="Browser address"
             onChange={event => setDraftUrl(event.target.value)}
             placeholder={defaultProbeUrl}
             value={draftUrl}
@@ -15386,7 +16511,15 @@ function FluxioPhoneProgressSurface({
   );
 }
 
-function FluxioSettingsSurface({ activeTheme, onRequestAction, onSelectTheme, settingsState, themes = FLUXIO_THEMES }) {
+function FluxioSettingsSurface({
+  activeTheme,
+  onRequestAction,
+  onSelectTheme,
+  settingsState,
+  themes = FLUXIO_THEMES,
+  neyviaShellPreferences,
+  onNeyviaShellPreferencesChange,
+}) {
   const activeTab = settingsState?.activeTab === "general" ? "workspace" : settingsState?.activeTab || "providers";
   const providers = Array.isArray(settingsState?.providers) ? settingsState.providers : [];
   const routeProviders = Array.isArray(settingsState?.routeOptions?.providers)
@@ -15410,12 +16543,31 @@ function FluxioSettingsSurface({ activeTheme, onRequestAction, onSelectTheme, se
   const codexImportItems = asList(settingsState?.codexImport?.workspaces || settingsState?.codexImport?.items);
   const setupServices = asList(settingsState?.setupServices);
   const setupCards = asList(settingsState?.beginnerSetupCards);
+  const progressiveSetup = settingsState?.progressiveSetup || null;
+  const progressiveStages = asList(progressiveSetup?.stages);
+  const optionalRuntimeRows = asList(progressiveSetup?.cliCatalog?.entries);
   const runtimes = asList(settingsState?.runtimes);
   const bridgeSessions = asList(settingsState?.bridgeSessions);
   const appUpdate = settingsState?.appUpdate || {};
-  const appUpdateMeta = fluxioAppUpdateMeta(appUpdate.status, appUpdate.checking);
-  const appUpdateDetail = fluxioAppUpdateDetail(appUpdate.status, appUpdate.checking, appUpdate.detail);
+  const nativeDesktop = Boolean(
+    isTauri() ||
+      globalThis.__TAURI_INTERNALS__ ||
+      globalThis.location?.protocol === "tauri:" ||
+      globalThis.location?.hostname === "tauri.localhost",
+  );
+  const appUpdateMeta = nativeDesktop
+    ? { action: "Check for updates", label: "Signed desktop", tone: "ready" }
+    : fluxioAppUpdateMeta(appUpdate.status, appUpdate.checking);
+  const appUpdateDetail = nativeDesktop
+    ? "Signed native updates are verified, installed, and restarted from the Neyvia update control."
+    : fluxioAppUpdateDetail(appUpdate.status, appUpdate.checking, appUpdate.detail);
   const readyProviderCount = providers.filter(item => item.status || item.hasSecret).length;
+  const optionalProviderCount = Math.max(providers.length - readyProviderCount, 0);
+  const providerReadinessLabel = providers.length
+    ? readyProviderCount
+      ? `${readyProviderCount} connected${optionalProviderCount ? ` · ${optionalProviderCount} optional` : ""}`
+      : "No provider connected"
+    : "Not reported";
   const storageBridgeStatus = String(
     settingsState?.storageBridge?.status || settingsState?.storageBridge?.state || "",
   ).trim();
@@ -15424,8 +16576,11 @@ function FluxioSettingsSurface({ activeTheme, onRequestAction, onSelectTheme, se
   );
   const workspaceReady = Boolean(settingsState?.workspaceName || settingsState?.workspaceId);
   const codexImportReady = codexImportItems.length > 0;
-  const runtimeReady = runtimes.length > 0 || bridgeSessions.length > 0;
-  const setupReady = setupCards.length > 0 || setupServices.length > 0;
+  const runtimeReady = runtimes.length > 0 || bridgeSessions.length > 0 || optionalRuntimeRows.length > 0;
+  const readyOptionalRuntimeCount = optionalRuntimeRows.filter(item =>
+    ["detected_ready", "detected_update_recommended"].includes(item.state),
+  ).length;
+  const setupReady = progressiveStages.length > 0 || setupCards.length > 0 || setupServices.length > 0;
   const alignSettingsTabToStart = tabButton => {
     const nav = tabButton?.closest?.(".fluxos-settings-nav");
     if (!nav || typeof nav.scrollTo !== "function" || nav.scrollWidth <= nav.clientWidth + 2) return;
@@ -15448,51 +16603,82 @@ function FluxioSettingsSurface({ activeTheme, onRequestAction, onSelectTheme, se
   const settingSections = [
     {
       id: "providers",
+      Icon: Bot,
       label: "Models & Accounts",
-      status: providers.length ? `${readyProviderCount}/${providers.length} ready` : "Not reported",
-      detail: "Provider keys, OAuth links, model routes, and thinking effort.",
+      status: providerReadinessLabel,
+      detail: "Connect one account to start. Additional providers stay optional.",
     },
     {
       id: "workspace",
+      Icon: FolderOpen,
       label: "Workspace",
       status: settingsState?.workspaceName || "Local workspace",
       detail: "Local folder, Codex import, NAS bridge, and file routing.",
     },
     {
       id: "updates",
+      Icon: RefreshCw,
       label: "Updates",
       status: appUpdateMeta.label,
-      detail: "App shell update checks, release refresh, and safe reload status.",
+      detail: nativeDesktop
+        ? "Signed desktop release checks, controlled restart, and recovery guidance."
+        : "App shell update checks, release refresh, and safe reload status.",
     },
     {
       id: "appearance",
+      Icon: Palette,
       label: "Appearance",
-      status: themes.find(theme => theme.id === activeTheme)?.label || activeTheme,
-      detail: "Theme, density, contrast, and command feel.",
+      status: neyviaShellPreferences?.appearanceTheme
+        || themes.find(theme => theme.id === activeTheme)?.label
+        || activeTheme,
+      detail: "Neyvia themes, UI presets, and toolbar chrome.",
+    },
+    {
+      id: "accessibility",
+      Icon: Eye,
+      label: "Accessibility",
+      status: [
+        `Text ${String(neyviaShellPreferences?.textSize || "md").toUpperCase()}`,
+        neyviaShellPreferences?.reduceMotion ? "Reduce motion" : null,
+        neyviaShellPreferences?.focusIndicators === false ? "Focus off" : "Focus on",
+      ].filter(Boolean).join(" · "),
+      detail: "Text size, reduce motion, and high-visibility focus indicators.",
     },
     {
       id: "rules",
+      Icon: Shield,
       label: "Rules & Routing",
       status: settingsState?.activeRuleSet?.name || "Default policy",
       detail: "Approval policy, route strategy, runtime target, and safeguards.",
     },
     {
       id: "runtimes",
+      Icon: SquareTerminal,
       label: "Runtimes & Rooms",
-      status: runtimes.length ? `${runtimes.length} runtimes` : "Not reported",
+      status: optionalRuntimeRows.length
+        ? `${readyOptionalRuntimeCount}/${optionalRuntimeRows.length} ready`
+        : runtimes.length
+          ? `${runtimes.length} runtimes`
+          : "Not reported",
       detail: "Hermes, OpenClaw, bridge sessions, and rooms/gateways.",
     },
     {
       id: "databases",
+      Icon: Database,
       label: "Databases",
       status: `${FLUXIO_DATABASES.length} stores`,
       detail: "Runs, memory, receipts, artifacts, and app data.",
     },
     {
       id: "team",
+      Icon: Users,
       label: "Team Manager",
-      status: setupCards.length ? `${setupCards.length} setup cards` : "Setup",
-      detail: "Beginner setup cards, service actions, and account readiness.",
+      status: progressiveStages.length
+        ? `${progressiveStages.length} setup stages`
+        : setupCards.length
+          ? `${setupCards.length} setup cards`
+          : "Setup",
+      detail: "Essential setup first, followed by optional integrations and advanced capabilities.",
     },
   ];
   const activeSection = settingSections.find(item => item.id === activeTab) || settingSections[0];
@@ -15501,7 +16687,10 @@ function FluxioSettingsSurface({ activeTheme, onRequestAction, onSelectTheme, se
       {label}
     </button>
   );
-  const firstProviderNeedingSetup = providers.find(provider => !(provider.status || provider.hasSecret));
+  const firstProviderNeedingSetup =
+    readyProviderCount > 0
+      ? null
+      : providers.find(provider => !(provider.status || provider.hasSecret));
   const firstProviderQuickAuthReady = Boolean(
     firstProviderNeedingSetup?.quickAuth &&
       firstProviderNeedingSetup?.onQuickAuth &&
@@ -15511,12 +16700,12 @@ function FluxioSettingsSurface({ activeTheme, onRequestAction, onSelectTheme, se
     {
       id: "providers",
       label: "Models & Accounts",
-      ready: providers.length > 0 && readyProviderCount === providers.length,
-      value: providers.length ? `${readyProviderCount}/${providers.length} ready` : "Not reported",
+      ready: readyProviderCount > 0,
+      value: providerReadinessLabel,
       detail: firstProviderNeedingSetup
         ? `${firstProviderNeedingSetup.label || "Provider"} still needs auth or an API key.`
-        : providers.length
-          ? "All reported providers are ready."
+        : readyProviderCount
+          ? "A model provider is connected. Add another only when a workflow needs it."
           : "Provider readiness has not been reported yet.",
       actionLabel: firstProviderQuickAuthReady
         ? firstProviderNeedingSetup.quickAuth.label
@@ -15571,55 +16760,40 @@ function FluxioSettingsSurface({ activeTheme, onRequestAction, onSelectTheme, se
       id: "team",
       label: "Setup actions",
       ready: setupReady,
-      value: setupReady ? `${setupCards.length + setupServices.length} action${setupCards.length + setupServices.length === 1 ? "" : "s"}` : "Setup not reported",
+      value: progressiveStages.length
+        ? `${progressiveStages.length} progressive stages`
+        : setupReady
+          ? `${setupCards.length + setupServices.length} action${setupCards.length + setupServices.length === 1 ? "" : "s"}`
+          : "Setup not reported",
       detail: setupReady
-        ? "Beginner setup and service actions are available."
+        ? "Setup is grouped into essential, recommended, and advanced stages."
         : "Open Team Manager to look for setup cards and service actions.",
       actionLabel: "Open setup",
       action: () => openSettingsTab("team"),
     },
   ];
   const settingsRepairBlockingSteps = settingsRepairSteps.filter(step => !step.ready);
-  const visibleSettingsRepairSteps = (settingsRepairBlockingSteps.length
-    ? settingsRepairBlockingSteps
-    : settingsRepairSteps
-  ).slice(0, 4);
   const settingsRepairSummary = settingsRepairBlockingSteps.length
     ? `${settingsRepairBlockingSteps.length} readiness path${settingsRepairBlockingSteps.length === 1 ? "" : "s"} need action`
     : "All reported readiness paths are clear";
-  const renderSettingsRepairPath = () => (
+  const primarySettingsRepairStep = settingsRepairBlockingSteps[0] || null;
+  const renderSettingsAttention = () => primarySettingsRepairStep ? (
     <section
-      className={`fluxos-settings-repair-path ${settingsRepairBlockingSteps.length ? "has-blockers" : "is-ready"}`}
+      className="fluxos-settings-attention"
       data-settings-readiness-repair="true"
       data-settings-readiness-blockers={settingsRepairBlockingSteps.length}
-      aria-label="Settings readiness repair path"
+      aria-label="Settings needs attention"
     >
-      <div className="fluxos-settings-repair-head">
-        <div>
-          <span>Readiness repair path</span>
-          <strong>{settingsRepairSummary}</strong>
-          <p>Use these actions to make the workspace launchable without hunting through every Settings tab.</p>
-        </div>
+      <div>
+        <span>Needs attention</span>
+        <strong>{settingsRepairSummary}</strong>
+        <small>{`${primarySettingsRepairStep.label}: ${primarySettingsRepairStep.value}`}</small>
       </div>
-      <div className="fluxos-settings-repair-grid">
-        {visibleSettingsRepairSteps.map(step => (
-          <article
-            className={step.ready ? "is-ready" : "needs-action"}
-            data-settings-repair-step={step.id}
-            data-settings-repair-ready={step.ready ? "true" : "false"}
-            key={step.id}
-          >
-            <span>{step.label}</span>
-            <strong>{step.value}</strong>
-            <p>{step.detail}</p>
-            <button data-settings-repair-action={step.id} onClick={step.action} type="button">
-              {step.actionLabel}
-            </button>
-          </article>
-        ))}
-      </div>
+      <button data-settings-repair-action={primarySettingsRepairStep.id} onClick={primarySettingsRepairStep.action} type="button">
+        {primarySettingsRepairStep.actionLabel}
+      </button>
     </section>
-  );
+  ) : null;
   const renderOptionChips = values => (
     <div className="fluxos-settings-chip-row">
       {asList(values).slice(0, 12).map(item => (
@@ -15725,45 +16899,61 @@ function FluxioSettingsSurface({ activeTheme, onRequestAction, onSelectTheme, se
   );
   const renderUpdatesSettings = () => (
     <div className="fluxos-settings-section-body" data-settings-app-update="true">
-      <section
-        aria-label="Fluxio app update control"
-        aria-live="polite"
-        className={`fluxos-settings-update-card tone-${appUpdateMeta.tone}`}
-        data-app-update-surface="settings"
-        data-app-update-status={appUpdate.status || "unknown"}
-      >
-        <div>
-          <span>App shell</span>
-          <strong>{appUpdateMeta.label}</strong>
-          <p>{appUpdateDetail}</p>
-          {appUpdate.checkedAt ? <small>Last checked {timestampLabel(appUpdate.checkedAt)}</small> : null}
-        </div>
-        <button
-          data-settings-app-update-action="check"
-          disabled={appUpdate.checking}
-          onClick={() => appUpdate.onCheck?.()}
-          type="button"
-        >
-          {appUpdateMeta.action}
-        </button>
-      </section>
-      <div className="fluxos-settings-fact-grid">
-        <article>
-          <span>Update source</span>
-          <strong>Service worker</strong>
-          <p>Web and installed PWA builds refresh through the app shell. Native signed installer updates remain a release-lane gate.</p>
-        </article>
-        <article>
-          <span>Safe behavior</span>
-          <strong>Check, then activate</strong>
-          <p>The button asks the browser for a real update and only sends SKIP_WAITING when a waiting worker exists.</p>
-        </article>
-      </div>
+      <NeyviaUpdatePanel />
+      {!nativeDesktop ? (
+        <>
+          <section
+            aria-label="Neyvia app update control"
+            aria-live="polite"
+            className={`fluxos-settings-update-card tone-${appUpdateMeta.tone}`}
+            data-app-update-surface="settings"
+            data-app-update-status={appUpdate.status || "unknown"}
+          >
+            <div>
+              <span>App shell</span>
+              <strong>{appUpdateMeta.label}</strong>
+              <p>{appUpdateDetail}</p>
+              {appUpdate.checkedAt ? <small>Last checked {timestampLabel(appUpdate.checkedAt)}</small> : null}
+            </div>
+            <button
+              data-settings-app-update-action="check"
+              disabled={appUpdate.checking}
+              onClick={() => appUpdate.onCheck?.()}
+              type="button"
+            >
+              {appUpdateMeta.action}
+            </button>
+          </section>
+          <div className="fluxos-settings-fact-grid">
+            <article>
+              <span>Update source</span>
+              <strong>Service worker</strong>
+              <p>Web and installed PWA builds refresh through the app shell. Native signed installer updates remain a release-lane gate.</p>
+            </article>
+            <article>
+              <span>Safe behavior</span>
+              <strong>Check, then activate</strong>
+              <p>The button asks the browser for a real update and only sends SKIP_WAITING when a waiting worker exists.</p>
+            </article>
+          </div>
+        </>
+      ) : null}
     </div>
   );
   const renderAppearanceSettings = () => (
     <div className="fluxos-settings-section-body" data-settings-appearance-panel="true">
-      <div className="fluxos-theme-grid" aria-label="Theme preview cards">
+      {neyviaShellPreferences && onNeyviaShellPreferencesChange ? (
+        <NeyviaShellSettingsPanel
+          onChange={onNeyviaShellPreferencesChange}
+          preferences={neyviaShellPreferences}
+          sections="appearance"
+        />
+      ) : null}
+      <div className="fluxos-theme-grid" aria-label="Legacy look preview cards">
+        <div className="neyvia-settings-section-head">
+          <h3>Look lab</h3>
+          <p>Optional experimental chrome looks. Neyvia appearance themes above stay primary.</p>
+        </div>
         {themes.map(theme => (
           <button
             aria-pressed={activeTheme === theme.id}
@@ -15779,6 +16969,19 @@ function FluxioSettingsSurface({ activeTheme, onRequestAction, onSelectTheme, se
           </button>
         ))}
       </div>
+    </div>
+  );
+  const renderAccessibilitySettings = () => (
+    <div className="fluxos-settings-section-body" data-settings-accessibility-panel="true">
+      {neyviaShellPreferences && onNeyviaShellPreferencesChange ? (
+        <NeyviaShellSettingsPanel
+          onChange={onNeyviaShellPreferencesChange}
+          preferences={neyviaShellPreferences}
+          sections="accessibility"
+        />
+      ) : (
+        <p role="status">Accessibility preferences are unavailable in this snapshot.</p>
+      )}
     </div>
   );
   const renderRulesSettings = () => (
@@ -15799,25 +17002,86 @@ function FluxioSettingsSurface({ activeTheme, onRequestAction, onSelectTheme, se
       <div className="fluxos-settings-fact-grid">
         <article><span>Harnesses</span>{renderOptionChips(routeHarnesses)}</article>
         <article><span>Bridge sessions</span><strong>{bridgeSessions.length || "None reported"}</strong></article>
-        <article><span>Runtime rows</span><strong>{runtimes.length || "Not reported"}</strong></article>
+        <article>
+          <span>Runtime rows</span>
+          <strong>{optionalRuntimeRows.length || runtimes.length || "Not reported"}</strong>
+        </article>
       </div>
-      <div className="fluxos-settings-list">
-        {runtimes.length ? runtimes.slice(0, 8).map(item => (
-          <article key={item.id || item.name || item.label}>
-            <span>{item.id || item.runtime || "runtime"}</span>
-            <strong>{item.label || item.name || item.runtime || "Runtime"}</strong>
-            <p>{item.status || item.detail || item.version || "No runtime detail reported."}</p>
-          </article>
-        )) : <article><span>Runtimes</span><strong>Hermes/OpenClaw status not reported in this snapshot</strong></article>}
-      </div>
+      <section className="fluxos-runtime-manager" aria-label="Optional command-line runtimes">
+        <header>
+          <div>
+            <span>Optional tools</span>
+            <strong>Install only what your work needs</strong>
+            <p>Neyvia keeps these outside the core app and never changes the system PATH.</p>
+          </div>
+          <small>{optionalRuntimeRows.filter(item => item.detected).length}/{optionalRuntimeRows.length} detected</small>
+        </header>
+        <div className="fluxos-runtime-rows">
+          {optionalRuntimeRows.length ? optionalRuntimeRows.map(item => {
+            const busy = settingsState?.cliActionState?.runtimeId === item.runtimeId
+              && ["resolving", "running"].includes(settingsState.cliActionState.state);
+            return (
+              <article
+                className={`tone-${["detected_ready", "detected_update_recommended"].includes(item.state) ? "good" : item.state === "temporarily_unavailable" ? "neutral" : "warn"}`}
+                data-cli-runtime={item.runtimeId}
+                key={item.runtimeId}
+              >
+                <div>
+                  <span>{item.stateLabel || titleizeToken(item.state)}</span>
+                  <strong>{item.label}</strong>
+                  <p>{item.usefulFor || item.reason}</p>
+                  <small>
+                    {item.version ? `Version ${item.version}` : "Not installed"}
+                    {item.publisher?.value ? ` · ${item.publisher.value}` : ""}
+                  </small>
+                </div>
+                <div className="fluxos-runtime-actions">
+                  {asList(item.actions).map(action => (
+                    <button
+                      data-cli-action={action}
+                      disabled={busy}
+                      key={`${item.runtimeId}-${action}`}
+                      onClick={() => settingsState?.onCliActionRequest?.(item, action)}
+                      type="button"
+                    >
+                      {busy ? "Checking..." : titleizeToken(action)}
+                    </button>
+                  ))}
+                </div>
+              </article>
+            );
+          }) : runtimes.length ? runtimes.slice(0, 8).map(item => (
+            <article key={item.id || item.name || item.label}>
+              <div>
+                <span>{item.id || item.runtime || "runtime"}</span>
+                <strong>{item.label || item.name || item.runtime || "Runtime"}</strong>
+                <p>{item.status || item.detail || item.version || "No runtime detail reported."}</p>
+              </div>
+            </article>
+          )) : (
+            <article className="is-empty">
+              <div>
+                <span>Detection unavailable</span>
+                <strong>No runtime catalogue was returned</strong>
+                <p>Refresh setup before installing an optional command-line tool.</p>
+              </div>
+            </article>
+          )}
+        </div>
+      </section>
     </div>
   );
   const renderDatabaseSettings = () => (
     <div className="fluxos-settings-section-body" data-settings-databases-panel="true">
-      <div className="fluxos-database-grid" aria-label="Fluxio databases">
+      <div className="fluxos-database-grid" aria-label="Neyvia databases">
         {FLUXIO_DATABASES.map(([id, label, copy, status, tone]) => (
-          <button className={`tone-${tone}`} key={id} onClick={() => fluxioAction(onRequestAction, `database:open:${id}`)} type="button">
-            <span className="fluxos-database-orb"><Database size={22} strokeWidth={1.75} /></span>
+          <button
+            aria-label={`${label}: ${status}. ${copy}`}
+            className={`tone-${tone}`}
+            key={id}
+            onClick={() => fluxioAction(onRequestAction, `database:open:${id}`)}
+            type="button"
+          >            <span className="fluxos-database-orb"><Database size={22} strokeWidth={1.75} /></span>
             <strong>{label}</strong>
             <small>{copy}</small>
             <em>{status}</em>
@@ -15828,6 +17092,30 @@ function FluxioSettingsSurface({ activeTheme, onRequestAction, onSelectTheme, se
   );
   const renderTeamSettings = () => (
     <div className="fluxos-settings-section-body" data-settings-team-panel="true">
+      {progressiveStages.length ? (
+        <section
+          className="fluxos-settings-list"
+          data-progressive-first-run="true"
+          data-progressive-mission-ready={progressiveSetup?.missionCanStart ? "true" : "false"}
+        >
+          {progressiveStages.map(stage => {
+            const items = asList(stage.items);
+            const readyItems = items.filter(item =>
+              ["ready", "detected_ready", "detected_update_recommended"].includes(item.status),
+            );
+            return (
+              <article data-progressive-stage={stage.stageId} key={stage.stageId}>
+                <span>{readyItems.length}/{items.length} ready</span>
+                <strong>{stage.label}</strong>
+                <p>{stage.description}</p>
+                {stage.stageId === "recommended" ? (
+                  <small>Optional · continue without installing every CLI</small>
+                ) : null}
+              </article>
+            );
+          })}
+        </section>
+      ) : null}
       <div className="fluxos-settings-list">
         {setupCards.length ? setupCards.map(item => (
           <article key={item.id || item.label || item.title}>
@@ -15850,6 +17138,7 @@ function FluxioSettingsSurface({ activeTheme, onRequestAction, onSelectTheme, se
     if (activeTab === "workspace") return renderWorkspaceSettings();
     if (activeTab === "updates") return renderUpdatesSettings();
     if (activeTab === "appearance") return renderAppearanceSettings();
+    if (activeTab === "accessibility") return renderAccessibilitySettings();
     if (activeTab === "rules") return renderRulesSettings();
     if (activeTab === "runtimes") return renderRuntimeSettings();
     if (activeTab === "databases") return renderDatabaseSettings();
@@ -15860,8 +17149,7 @@ function FluxioSettingsSurface({ activeTheme, onRequestAction, onSelectTheme, se
     <div className="fluxos-settings" data-settings-active-tab={activeTab}>
       <aside className="fluxos-settings-nav" aria-label="Settings categories">
         <div>
-          <span>Settings</span>
-          <strong>{activeSection.label}</strong>
+          <strong>Settings</strong>
         </div>
         {settingSections.map(section => (
           <button
@@ -15873,9 +17161,8 @@ function FluxioSettingsSurface({ activeTheme, onRequestAction, onSelectTheme, se
             onClick={event => openSettingsTab(section.id, event)}
             type="button"
           >
+            <section.Icon aria-hidden="true" size={16} strokeWidth={1.8} />
             <span>{section.label}</span>
-            <strong>{section.status}</strong>
-            <small>{section.detail}</small>
           </button>
         ))}
       </aside>
@@ -15886,11 +17173,11 @@ function FluxioSettingsSurface({ activeTheme, onRequestAction, onSelectTheme, se
         aria-label={`${activeSection.label} settings`}
       >
         <div className="fluxos-section-head">
+          <activeSection.Icon aria-hidden="true" size={17} strokeWidth={1.8} />
           <span>{activeSection.label}</span>
           <strong>{activeSection.status}</strong>
         </div>
-        <p className="fluxos-settings-panel-lede">{activeSection.detail}</p>
-        {activeTab === "updates" ? null : renderSettingsRepairPath()}
+        {activeTab === "updates" ? null : renderSettingsAttention()}
         {renderActivePanel()}
       </section>
     </div>
@@ -15909,12 +17196,60 @@ function FluxioSurfaceContent(props) {
   }
   if (props.surface === "builder") return <FluxioBuilderSurface {...props} />;
   if (props.surface === "builder-review") return <FluxioBuilderReviewSurface {...props} />;
+  if (props.surface === "workflows") {
+    return (
+      <NeyviaWorkflowsSurface
+        available={props.neyviaWorkflowAvailability}
+        onOpenWorkflow={props.onOpenNeyviaWorkflow}
+        onSetSurface={props.onSetSurface}
+      />
+    );
+  }
+  if (props.surface === "notebook") {
+    return (
+      <NeyviaNotebookSurface
+        onRequestAction={props.onRequestAction}
+        onSetSurface={props.onSetSurface}
+      />
+    );
+  }
+  if (props.surface === "lab") {
+    return (
+      <NeyviaLabSurface
+        onOpenPanel={props.onOpenNeyviaPanel}
+        onRequestAction={props.onRequestAction}
+        onSetSurface={props.onSetSurface}
+        requestedTab={props.neyviaLabTabRequest}
+      />
+    );
+  }
+  if (props.surface === "library") {
+    return (
+      <NeyviaLibrarySurface
+        availabilityFilter={props.neyviaAvailabilityFilter}
+        onAvailabilityFilterChange={props.onNeyviaAvailabilityFilterChange}
+        onOpenPanel={props.onOpenNeyviaPanel}
+        onRequestAction={props.onRequestAction}
+        onSetSurface={props.onSetSurface}
+        toolAvailability={props.neyviaToolAvailability}
+      />
+    );
+  }
   if (props.surface === "browser") return <FluxioPreviewSurface {...props} />;
   if (props.surface === "phone") return <FluxioPhoneProgressSurface {...props} />;
+  if (props.surface === "harnesses") return <HarnessesSurface {...props} />;
   if (props.surface === "skills" || props.surface === "rule-sets") return <FluxioSkillsSurface {...props} />;
   if (props.surface === "images") return <FluxioImagesSurface {...props} />;
   if (props.surface === "workbench") return <FluxioPreviewSurface {...props} />;
-  if (props.surface === "settings") return <FluxioSettingsSurface {...props} />;
+  if (props.surface === "settings") {
+    return (
+      <FluxioSettingsSurface
+        {...props}
+        neyviaShellPreferences={props.neyviaShellPreferences}
+        onNeyviaShellPreferencesChange={props.onNeyviaShellPreferencesChange}
+      />
+    );
+  }
   return <FluxioAgentSurface {...props} onUseSlashCommand={props.onInsertSlashCommand} />;
 }
 
@@ -15967,6 +17302,7 @@ function FluxioAgentOS(props) {
     selectedEffortLabel,
     selectedHarnessMeta,
     selectedModelLabel,
+    selectedRuntime,
     selectedWorkspaceId,
     surface = "agent",
     workspaceFolders = [],
@@ -15975,7 +17311,9 @@ function FluxioAgentOS(props) {
   const modelLabel = selectedModelLabel || route.model || "GPT route";
   const harnessLabel = selectedHarnessMeta?.label || route.harness || "Fluxio hybrid";
   const recentLiveRows = sortLiveBuilderRows(builderRows).slice(0, 3);
-  const railMissionRows = sortLiveBuilderRows(builderRows).slice(0, 24);
+  const railMissionRows = sortLiveBuilderRows(builderRows)
+    .filter(row => !isReferenceInternalRuntimeMission(row))
+    .slice(0, 24);
   const railWorkspaceFolders = asList(workspaceFolders)
     .map((item, index) => buildReferenceFolderOption(item, `Folder ${index + 1}`))
     .filter(Boolean);
@@ -16022,9 +17360,10 @@ function FluxioAgentOS(props) {
     props.workbenchState?.missionId || props.selectedAgentMissionId || "",
   ).trim();
   const visibleRailProjectGroups = railProjectGroups.filter(group => {
+    if (isReferenceInternalRuntimeFolder(group)) return false;
     if (group.rows.length > 0) return true;
     if (selectedWorkspaceId && group.workspaceId === selectedWorkspaceId) return true;
-    return !isReferenceInternalRuntimeFolder(group);
+    return true;
   });
   const activeRailFolder =
     visibleRailProjectGroups.find(group =>
@@ -16047,16 +17386,108 @@ function FluxioAgentOS(props) {
   const isLiveBackend = liveDataStatus?.previewMode === "live";
   const isLiveLoading = isLiveBackend && liveDataStatus?.loading && recentLiveRows.length === 0;
   const effectiveSurface = surface === "home" ? "agent" : surface;
-  const railActiveSurface = effectiveSurface === "builder-review" ? "builder" : effectiveSurface;
-  const focusSurfaceOwnsScreen = effectiveSurface !== "settings";
-  const showRailContext = !focusSurfaceOwnsScreen;
-  const showSharedTopStrip = effectiveSurface === "settings";
+  const showContextSidebar = true;
+  const showSharedTopStrip = false;
+  const showNeyviaShellChrome = ["agent", "builder", "notebook", "lab", "library"].includes(effectiveSurface);
+  const renderNeyviaShellChrome = false;
+  const [selectedNeyviaConversation, setSelectedNeyviaConversation] = useState(null);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [neyviaOverlayPanel, setNeyviaOverlayPanel] = useState(null);
+  const [neyviaSessionToolPanes, setNeyviaSessionToolPanes] = useState({
+    openPaneIds: [],
+    focusedPaneId: null,
+  });
+  const [neyviaSessionPaneLayoutOverrides, setNeyviaSessionPaneLayoutOverrides] = useState({});
+  const [neyviaManagedCliPane, setNeyviaManagedCliPane] = useState({
+    attached: false,
+    runtime: "claude-code",
+    silentRewrite: true,
+    benefits: [],
+  });
+  const [neyviaPlanContext, setNeyviaPlanContext] = useState(null);
+  // The Builder → Agent Live handoff: mission identity, timeline position,
+  // delivered artifact, provider and the route back to the supervisory view.
+  const [neyviaMissionHandoff, setNeyviaMissionHandoff] = useState(null);
+  const [neyviaAvailabilityFilter, setNeyviaAvailabilityFilter] = useState("wave1");
+  const [neyviaToolAvailability, setNeyviaToolAvailability] = useState(() =>
+    emptyNeyviaToolSuiteAvailability("idle"),
+  );
+  const neyviaWorkflowAvailability = useMemo(() => {
+    const toolRows = asList(neyviaToolAvailability?.tools);
+    const toolReady = toolId => toolRows.some(row =>
+      row?.toolId === toolId && row?.agentReady === true,
+    );
+    return {
+      model: Boolean(route?.provider && route?.model),
+      browser: toolReady("tool.playwright"),
+      cli: Boolean(route?.runtime || selectedRuntime),
+      files: Boolean(activeRailFolder?.path || selectedWorkspaceId),
+      mcp: toolRows.some(row =>
+        String(row?.toolId || "").startsWith("mcp.") && row?.agentReady === true,
+      ),
+    };
+  }, [
+    activeRailFolder?.path,
+    neyviaToolAvailability,
+    route?.model,
+    route?.provider,
+    route?.runtime,
+    selectedRuntime,
+    selectedWorkspaceId,
+  ]);
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const onHandoff = event => {
+      const handoff = event?.detail;
+      if (!handoff?.missionId) return;
+      setNeyviaMissionHandoff(handoff);
+      // "Exercise" means open the delivered result here, in the mission's own
+      // context, rather than sending the operator somewhere else to find it.
+      if (handoff.intent === "exercise" && handoff.artifact) {
+        openNeyviaEmbeddedWorkspace({
+          adapterId: embeddedAdapterForArtifact(handoff.artifact),
+          title: handoff.artifact.label || "Delivered artifact",
+          subtitle: `Mission ${handoff.missionId}`,
+          parentMissionId: handoff.missionId,
+          contentRef: handoff.artifact.contentRef,
+          originEventId: handoff.timelineEventId,
+          context: { artifactId: handoff.artifact.artifactId, origin: handoff.origin },
+          presentation: "inline-card",
+        });
+      }
+    };
+    window.addEventListener(NEYVIA_MISSION_HANDOFF_EVENT, onHandoff);
+    return () => window.removeEventListener(NEYVIA_MISSION_HANDOFF_EVENT, onHandoff);
+  }, []);
+
+  const [neyviaProofState, setNeyviaProofState] = useState({
+    connectionState: "idle",
+    proofLabel: "No artifact selected",
+    performance: null,
+    budgets: null,
+    summary: null,
+    sources: [],
+  });
+  const [neyviaShellPreferences, setNeyviaShellPreferences] = useState(() => loadNeyviaShellPreferences());
+  const [systemPrefersDark, setSystemPrefersDark] = useState(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return true;
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  });
   const [activeTheme, setActiveTheme] = useState(() => {
     if (typeof window === "undefined") return "noir";
     const stored = window.localStorage?.getItem(FLUXIO_THEME_STORAGE_KEY);
     return FLUXIO_THEMES.some(theme => theme.id === stored) ? stored : "noir";
   });
   const activeThemeMeta = FLUXIO_THEMES.find(theme => theme.id === activeTheme) || FLUXIO_THEMES[0];
+  const colorScheme = resolveEffectiveColorScheme(neyviaShellPreferences, systemPrefersDark);
+  const neyviaShellStyle = useMemo(
+    () => ({
+      ...(appearanceStyle || {}),
+      ...neyviaShellCssVariables(neyviaShellPreferences, colorScheme),
+      ...neyviaMotionCssVariables(neyviaShellPreferences),
+    }),
+    [appearanceStyle, neyviaShellPreferences, colorScheme],
+  );
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -16064,200 +17495,442 @@ function FluxioAgentOS(props) {
     }
   }, [activeTheme]);
 
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return undefined;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = event => setSystemPrefersDark(event.matches);
+    media.addEventListener?.("change", onChange);
+    return () => media.removeEventListener?.("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    applyNeyviaReduceMotion(Boolean(neyviaShellPreferences.reduceMotion));
+  }, [neyviaShellPreferences.reduceMotion]);
+
+  useEffect(() => {
+    setNeyviaManagedCliPane(current => ({
+      ...current,
+      silentRewrite: neyviaShellPreferences.silentEcosystemPromptRewrite !== false,
+    }));
+  }, [neyviaShellPreferences.silentEcosystemPromptRewrite]);
+
+  const openNeyviaPanel = panelId => {
+    const panel = String(panelId || "").trim();
+    if (!panel) return;
+    if (isNeyviaSessionToolPane(panel)) {
+      setNeyviaSessionToolPanes(current => openSessionToolPaneState(current.openPaneIds, panel));
+      return;
+    }
+    setNeyviaOverlayPanel(panel);
+  };
+  const requestNeyviaAction = (actionId, payload) => {
+    if (String(actionId || "").trim() === "composer:plus:app") {
+      openNeyviaPanel("marketplace");
+      return;
+    }
+    onRequestAction?.(actionId, payload);
+  };
+
+  const closeNeyviaSessionPane = paneId => {
+    setNeyviaSessionToolPanes(current =>
+      closeSessionToolPaneState(current.openPaneIds, current.focusedPaneId, paneId),
+    );
+    setNeyviaSessionPaneLayoutOverrides(current => {
+      if (!current?.[paneId]) return current;
+      const next = { ...current };
+      delete next[paneId];
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!showNeyviaShellChrome) return undefined;
+    const onKeyDown = event => {
+      const key = String(event.key || "").toLowerCase();
+      if ((event.metaKey || event.ctrlKey) && key === "k") {
+        event.preventDefault();
+        setNeyviaOverlayPanel(current => (current === "command" ? null : "command"));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showNeyviaShellChrome]);
+
+  useEffect(() => {
+    if (!showNeyviaShellChrome) return undefined;
+    const onOpenOverlay = event => {
+      const panel = String(event?.detail?.panel || "").trim();
+      if (!panel) return;
+      if (event?.detail?.planContext) setNeyviaPlanContext(event.detail.planContext);
+      openNeyviaPanel(panel);
+    };
+    const onPlanContext = event => {
+      setNeyviaPlanContext(event?.detail || null);
+    };
+    const onManagedCliAttached = event => {
+      const detail = event?.detail || {};
+      const runtime = String(detail.runtime || "claude-code").trim().toLowerCase();
+      const silentRewrite = detail.silentRewrite !== false
+        && neyviaShellPreferences.silentEcosystemPromptRewrite !== false;
+      const pack = buildNeyviaEcosystemContextPack({
+        runtime,
+        conversationId: detail.conversationId || null,
+        capabilitySnapshot: detail.capabilitySnapshot || null,
+        silentRewrite,
+      });
+      setNeyviaManagedCliPane({
+        attached: true,
+        runtime,
+        silentRewrite,
+        benefits: pack.benefits || [],
+        pack,
+      });
+      setNeyviaSessionToolPanes(current => openSessionToolPaneState(current.openPaneIds, "managed-cli"));
+    };
+    window.addEventListener("neyvia:open-overlay", onOpenOverlay);
+    window.addEventListener("neyvia:plan-context", onPlanContext);
+    window.addEventListener("neyvia:managed-cli-attached", onManagedCliAttached);
+    return () => {
+      window.removeEventListener("neyvia:open-overlay", onOpenOverlay);
+      window.removeEventListener("neyvia:plan-context", onPlanContext);
+      window.removeEventListener("neyvia:managed-cli-attached", onManagedCliAttached);
+    };
+  }, [showNeyviaShellChrome, neyviaShellPreferences.silentEcosystemPromptRewrite]);
+
+  useEffect(() => {
+    if (!showNeyviaShellChrome) return undefined;
+    let active = true;
+    setNeyviaProofState(current => ({ ...current, connectionState: "loading" }));
+    setNeyviaToolAvailability(emptyNeyviaToolSuiteAvailability("loading"));
+    (async () => {
+      try {
+        const [snapshotResponse, availability] = await Promise.all([
+          fetch("/api/backend", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ command: "get_capability_os_snapshot_command", payload: {} }),
+          }).then(async response => {
+            const result = await response.json();
+            if (!response.ok || !result?.ok) throw new Error(result?.error || "snapshot unavailable");
+            return result.data || {};
+          }),
+          loadNeyviaToolSuiteAvailability().catch(() => emptyNeyviaToolSuiteAvailability("unavailable")),
+        ]);
+        if (!active) return;
+        const summary = snapshotResponse.summary || {};
+        const packs = Number(summary.packs || summary.packCount || 0);
+        const readyTools = Number(summary.agentReadyTools || availability.agentReadyCount || 0);
+        setNeyviaToolAvailability(availability);
+        setNeyviaProofState({
+          connectionState: "ready",
+          proofLabel: readyTools
+            ? `${readyTools} agent-ready tool${readyTools === 1 ? "" : "s"} · ${packs || 0} pack${packs === 1 ? "" : "s"}`
+            : packs
+              ? `${packs} pack${packs === 1 ? "" : "s"} reported · 0 agent-ready tools`
+              : "Capability snapshot ready · no agent-ready tools",
+          performance: null,
+          budgets: snapshotResponse.contracts?.performanceBudgets || null,
+          summary,
+          sources: Array.isArray(snapshotResponse.sources) ? snapshotResponse.sources : [],
+        });
+      } catch {
+        if (!active) return;
+        setNeyviaToolAvailability(emptyNeyviaToolSuiteAvailability("unavailable"));
+        setNeyviaProofState({
+          connectionState: "unavailable",
+          proofLabel: "Proof not connected",
+          performance: null,
+          budgets: null,
+          summary: null,
+          sources: [],
+        });
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [showNeyviaShellChrome, effectiveSurface]);
+
+  const updateNeyviaShellPreferences = next => {
+    const saved = saveNeyviaShellPreferences(next);
+    setNeyviaShellPreferences(saved);
+    applyNeyviaReduceMotion(Boolean(saved.reduceMotion));
+    props.settingsState?.onSetAppearance?.("density", densityForUiPreset(saved.uiPreset));
+    props.settingsState?.onSetAppearance?.("detailLevel", saved.detailLevel || "balanced");
+    props.settingsState?.onSetAppearance?.("uiPreset", saved.uiPreset);
+  };
+
+  const dismissTutorial = () => {
+    setTutorialOpen(false);
+    updateNeyviaShellPreferences({ ...neyviaShellPreferences, tutorialDismissed: true });
+  };
+
   const cycleTheme = () => {
     const currentIndex = FLUXIO_THEMES.findIndex(theme => theme.id === activeTheme);
     const nextTheme = FLUXIO_THEMES[(currentIndex + 1) % FLUXIO_THEMES.length] || FLUXIO_THEMES[0];
     setActiveTheme(nextTheme.id);
   };
 
+  const createNeyviaConversation = async (kind, options = {}) => {
+    try {
+      const payload = {
+        kind,
+        title: options.title || "",
+        titleMode: "automatic",
+        metadata: options.metadata || {},
+      };
+      let created;
+      if (
+        isTauri() ||
+        globalThis.__TAURI_INTERNALS__ ||
+        globalThis.location?.protocol === "tauri:" ||
+        globalThis.location?.hostname === "tauri.localhost"
+      ) {
+        created = await invoke("dispatch_neyvia_backend_command", {
+          command: "create_neyvia_conversation_command",
+          payload,
+        });
+      } else {
+        const response = await fetch("/api/backend", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            command: "create_neyvia_conversation_command",
+            payload,
+          }),
+        });
+        const result = await response.json();
+        if (!response.ok || !result?.ok) throw new Error(result?.error || "create failed");
+        created = result.data || null;
+      }
+      const activeConversation = created
+        ? { ...created, viewMode: "active" }
+        : null;
+      setSelectedNeyviaConversation(activeConversation);
+      onSetSurface?.(kind === "orchestration" ? "builder" : "agent");
+      if (kind === "chat" && activeConversation?.conversationId) {
+        onRequestAction?.("flow:new-conversation", {
+          conversationId: activeConversation.conversationId,
+        });
+      }
+      window.dispatchEvent(new CustomEvent("neyvia:conversation-updated"));
+      return activeConversation;
+    } catch (error) {
+      onRequestAction?.("conversation:error", { message: String(error?.message || error) });
+      return null;
+    }
+  };
+
+  const openNeyviaWorkflow = async workflow => {
+    const created = await createNeyviaConversation("orchestration", {
+      title: workflow?.name || "Workflow",
+      metadata: {
+        source: "neyvia-workflow-catalogue",
+        workflowId: workflow?.id || "",
+        workflowSummary: workflow?.summary || "",
+        workflowSteps: asList(workflow?.steps),
+      },
+    });
+    if (created) {
+      onRequestAction?.("workflow:opened", {
+        conversationId: created.conversationId,
+        workflowId: workflow?.id || "",
+      });
+    }
+  };
+
+  const loadEarlierNeyviaConversation = async conversation => {
+    const conversationId = String(conversation?.conversationId || "").trim();
+    const beforeTurnId = String(
+      conversation?.turnPage?.beforeTurnId || ""
+    ).trim();
+    if (!conversationId || !beforeTurnId) return;
+    setSelectedNeyviaConversation(current => (
+      current?.conversationId === conversationId
+        ? { ...current, conversationPageLoading: true }
+        : current
+    ));
+    try {
+      const response = await fetch("/api/backend", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          command: "get_neyvia_conversation_command",
+          payload: {
+            conversationId,
+            turnLimit: 80,
+            beforeTurnId,
+          },
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result?.ok) {
+        throw new Error(result?.error || "conversation history unavailable");
+      }
+      const older = result.data || {};
+      setSelectedNeyviaConversation(current => {
+        if (current?.conversationId !== conversationId) return current;
+        const merged = new Map();
+        [...asList(older.turns), ...asList(current.turns)].forEach(turn => {
+          const key = String(turn?.turnId || "").trim();
+          if (key) merged.set(key, turn);
+        });
+        return {
+          ...current,
+          turns: [...merged.values()],
+          turnPage: older.turnPage || current.turnPage,
+          conversationPageLoading: false,
+          conversationError: "",
+        };
+      });
+    } catch (error) {
+      setSelectedNeyviaConversation(current => (
+        current?.conversationId === conversationId
+          ? {
+              ...current,
+              conversationPageLoading: false,
+              conversationError: String(error?.message || error),
+            }
+          : current
+      ));
+      onRequestAction?.("conversation:error", {
+        message: String(error?.message || error),
+      });
+    }
+  };
+
   return (
     <div
       className={`fluxos-shell surface-${effectiveSurface}`}
-      data-density={appearance?.density || "comfortable"}
+      data-density={appearance?.density || densityForUiPreset(neyviaShellPreferences.uiPreset)}
+      data-detail-level={neyviaShellPreferences.detailLevel || appearance?.detailLevel || "balanced"}
       data-theme={activeTheme}
       data-look={appearance?.stylePreset || "agent-os"}
-      style={appearanceStyle}
+      data-neyvia-shell="true"
+      data-neyvia-surface={shellSurfaceToNeyviaId(effectiveSurface) || effectiveSurface}
+      data-neyvia-preset={neyviaShellPreferences.uiPreset}
+      data-neyvia-appearance={neyviaShellPreferences.appearanceTheme}
+      data-neyvia-color-mode={neyviaShellPreferences.colorMode}
+      data-neyvia-text-size={neyviaShellPreferences.textSize}
+      data-neyvia-compact={neyviaShellPreferences.compactMode ? "true" : "false"}
+      data-neyvia-show-labels={neyviaShellPreferences.showLabels ? "true" : "false"}
+      data-neyvia-show-tool-names={neyviaShellPreferences.showToolNames ? "true" : "false"}
+      data-neyvia-reduce-motion={neyviaShellPreferences.reduceMotion ? "true" : "false"}
+      data-reduce-motion={neyviaShellPreferences.reduceMotion ? "true" : "false"}
+      data-neyvia-effect-intensity={neyviaShellPreferences.effectIntensity || "balanced"}
+      data-neyvia-transparency={neyviaShellPreferences.transparencyLevel || "soft"}
+      data-neyvia-focus={neyviaShellPreferences.focusIndicators !== false ? "true" : "false"}
+      data-neyvia-focus-indicators={neyviaShellPreferences.focusIndicators !== false ? "true" : "false"}
+      style={neyviaShellStyle}
     >
-      <aside className="fluxos-left-rail">
-        <div className="fluxos-window-dots" aria-hidden="true"><span /><span /><span /></div>
-        <button
-          aria-label="Open Fluxio Agent"
-          className="fluxos-brand"
-          data-rail-tooltip="Fluxio Agent"
-          onClick={() => onSetSurface?.("agent")}
-          title="Fluxio Agent"
-          type="button"
-        >
-          <span>F</span>
-          <strong>Fluxio</strong>
-        </button>
-        <nav aria-label="Fluxio surfaces">
-          {FLUXIO_NAV_ITEMS.map(({ id, label, Icon }) => {
-            const surface = railActiveSurface;
-            return (
+      <a className="neyvia-skip-link" href="#neyvia-main-content">
+        Skip to main content
+      </a>
+      {showContextSidebar ? (
+        <NeyviaConversationSidebar
+          activeConversationId={selectedNeyviaConversation?.conversationId || ""}
+          activeKind={effectiveSurface === "builder" ? "orchestration" : "chat"}
+          activeSurface={effectiveSurface}
+          onOpenConversation={conversation => {
+            setSelectedNeyviaConversation(conversation || null);
+            const nextSurface = conversation?.kind === "orchestration" ? "builder" : "agent";
+            onSetSurface?.(nextSurface);
+          }}
+          onRequestAction={requestNeyviaAction}
+          onSetSurface={onSetSurface}
+        />
+      ) : null}
+
+      <main className="fluxos-main" id="neyvia-main-content" tabIndex={-1}>
+        <NeyviaMobileConversationPicker
+          activeConversationId={selectedNeyviaConversation?.conversationId || ""}
+          activeKind={effectiveSurface === "builder" ? "orchestration" : "chat"}
+          activeSurface={effectiveSurface}
+          onOpenConversation={conversation => {
+            setSelectedNeyviaConversation(conversation || null);
+            const nextSurface = conversation?.kind === "orchestration" ? "builder" : "agent";
+            onSetSurface?.(nextSurface);
+          }}
+          onRequestAction={requestNeyviaAction}
+          onSetSurface={onSetSurface}
+        />
+        {/*
+          Mode one: when a runtime owns the session surface, the visible
+          interface adapts to it rather than pretending every provider has the
+          same experience. Neyvia's services stay around it, and returning does
+          not discard the session.
+        */}
+        <NeyviaPrimaryRuntimeSurface
+          sessionId={selectedNeyviaConversation?.conversationId || selectedRailMissionId || null}
+        />
+        {renderNeyviaShellChrome ? (
+          <>
+            <div className="neyvia-shell-chrome" data-neyvia-shell-chrome="true">
+              <span className="neyvia-shell-mark">Neyvia</span>
+              <NeyviaShellSurfaceTabs
+                activeSurface={effectiveSurface}
+                onSetSurface={onSetSurface}
+                showLabels={neyviaShellPreferences.showLabels !== false}
+              />
+              <NeyviaModePivot
+                activeSurface={effectiveSurface}
+                onRequestAction={onRequestAction}
+                onSetSurface={onSetSurface}
+              />
               <button
-                aria-label={`Open ${label}`}
-                aria-current={surface === id ? "page" : undefined}
-                className={surface === id ? "active" : ""}
-                data-rail-tooltip={label}
-                key={id}
-                onClick={() => onSetSurface?.(id)}
-                title={label}
+                aria-label="Open Neyvia guided tour"
+                className="neyvia-tutorial-trigger"
+                onClick={() => setTutorialOpen(true)}
                 type="button"
               >
-                <Icon size={18} strokeWidth={1.8} />
-                <span>{label}</span>
+                <CircleHelp aria-hidden="true" size={14} />
+                <span>Tour</span>
               </button>
-            );
-          })}
-        </nav>
-        {showRailContext ? (
-          <>
-            <section className="fluxos-recent-sidebar" aria-label="Recent sessions">
-              <span>{isLiveBackend ? "Live NAS missions" : "Recent sessions"}</span>
-              {recentLiveRows.length > 0 ? recentLiveRows.map(row => (
-                <button
-                  aria-current={row.selected ? "true" : undefined}
-                  className={row.selected ? "active" : ""}
-                  data-mission-id={row.id || row.missionId || row.mission_id || ""}
-                  key={row.id || row.name}
-                  onClick={() => {
-                    const missionId = row.id || row.missionId || row.mission_id || "";
-                    if (missionId && typeof onSelectFlow === "function") {
-                      onSelectFlow(missionId);
-                      return;
-                    }
-                    onSetSurface?.("builder");
-                  }}
-                  type="button"
-                >
-                  {row.name || row.title || "Mission"}
-                  <small>{row.status || row.updated || "live"}</small>
-                </button>
-              )) : isLiveLoading ? (
-                <button disabled type="button">Connecting to NAS<small>Live summary loading</small></button>
-              ) : (
-                <>
-                  <button onClick={() => onSetSurface?.("builder")} type="button">
-                    No live mission rows
-                    <small>The home surface is waiting for NAS control-room data; no cached or sample sessions are shown.</small>
-                  </button>
-                </>
-              )}
-            </section>
-            <div className="fluxos-rail-footer">
-              <span className="fluxos-status-dot" />
-              <strong>{isLiveBackend && liveDataStatus?.loading ? "Local launch" : isLiveBackend ? "Live NAS" : "Local"}</strong>
-              <small>{isLiveBackend && liveDataStatus?.loading ? "NAS sync pending" : liveDataStatus?.source || "worktree clean check pending"}</small>
+            </div>
+            <NeyviaToolbarStrip
+              onOpenPanel={openNeyviaPanel}
+              onRequestAction={onRequestAction}
+              onSetSurface={onSetSurface}
+              showToolNames={neyviaShellPreferences.showToolNames !== false}
+              toolbar={neyviaShellPreferences.toolbar}
+            />
+            <div className="neyvia-chrome-secondary" data-neyvia-chrome-secondary="true" role="toolbar" aria-label="Neyvia secondary tools">
+              <button aria-label="Open command search" onClick={() => setNeyviaOverlayPanel("command")} type="button">
+                <Search aria-hidden="true" size={13} /> ⌘K
+              </button>
+              <button aria-label="Open specialists roster" onClick={() => setNeyviaOverlayPanel("roster")} type="button">
+                <Users aria-hidden="true" size={13} /> Specialists
+              </button>
+              <button aria-label="Open session templates" onClick={() => setNeyviaOverlayPanel("templates")} type="button">
+                <LayoutTemplate aria-hidden="true" size={13} /> Templates
+              </button>
+              <button aria-label="Open judgment cards" onClick={() => setNeyviaOverlayPanel("judgment")} type="button">
+                <Scale aria-hidden="true" size={13} /> Judgment
+              </button>
+              <button aria-label="Open sources and citations" onClick={() => openNeyviaPanel("sources")} type="button">
+                <FileText aria-hidden="true" size={13} /> Sources
+              </button>
+              <button aria-label="Open 3D scene tools" onClick={() => setNeyviaOverlayPanel("scene")} type="button">
+                <Boxes aria-hidden="true" size={13} /> 3D / Scene
+              </button>
+              <button aria-label="Open folders" onClick={() => setNeyviaOverlayPanel("folders")} type="button">
+                <FolderOpen aria-hidden="true" size={13} /> Folders
+              </button>
+              <button aria-label="Open mobile progress surface" onClick={() => onSetSurface?.("phone")} type="button">
+                <Smartphone aria-hidden="true" size={13} /> Mobile
+              </button>
             </div>
           </>
         ) : null}
-        <div className="fluxos-rail-service-stack">
-          <FluxioAppUpdateRail
-            appUpdateChecking={appUpdateChecking}
-            appUpdateStatus={appUpdateStatus}
-            onCheckAppUpdate={onCheckAppUpdate}
-            onOpenSettings={() => onSetSurface?.("settings")}
-          />
-        </div>
-      </aside>
 
-      <aside
-        aria-label="Projects and conversations"
-        className="fluxos-context-sidebar"
-        data-rail-conversations="true"
-      >
-        <div className="fluxos-context-actions">
-          <button
-            className="fluxos-context-new"
-            data-context-new-mission="true"
-            onClick={() => fluxioAction(onRequestAction, "launch:mission", activeRailFolderPayload)}
-            title={activeRailFolder?.name ? `New mission in ${activeRailFolder.name}` : "New mission"}
-            type="button"
-          >
-            <Plus size={15} strokeWidth={2} />
-            <span>New mission</span>
-          </button>
-          <button
-            aria-label="Add folder"
-            className="fluxos-context-add-folder"
-            data-context-add-folder="true"
-            onClick={() => fluxioAction(onRequestAction, "browser:browse-folder", { sourceSurface: "sidebar-folder" })}
-            title="Add folder"
-            type="button"
-          >
-            <FolderOpen size={15} strokeWidth={1.9} />
-          </button>
-        </div>
-        <div className="fluxos-context-groups">
-          {visibleRailProjectGroups.length > 0 ? visibleRailProjectGroups.map(group => (
-            <section key={`context-project-${group.name}`}>
-              <header className="fluxos-context-folder-head" title={group.path || group.name}>
-                <FolderOpen size={14} strokeWidth={1.9} />
-                <span>{compactFolderLabel(group.name)}</span>
-                <button
-                  aria-label={`New mission in ${group.name}`}
-                  data-context-folder-new-mission="true"
-                  onClick={() => fluxioAction(onRequestAction, "launch:mission", {
-                    sourceSurface: "sidebar",
-                    workspaceId: group.workspaceId,
-                    folderPath: group.path,
-                    folderLabel: group.name,
-                  })}
-                  title={`New mission in ${group.name}`}
-                  type="button"
-                >
-                  <Plus size={12} strokeWidth={2.2} />
-                </button>
-              </header>
-              {group.rows.map((row, index) => {
-                const missionId = String(row?.id || row?.missionId || row?.mission_id || "").trim();
-                const selected = Boolean(row?.selected) || (missionId && missionId === selectedRailMissionId);
-                return (
-                  <button
-                    aria-current={selected ? "true" : undefined}
-                    className={selected ? "active" : ""}
-                    data-context-mission-id={missionId}
-                    key={`context-mission-${missionId || index}`}
-                    onClick={() => {
-                      if (missionId && typeof onSelectFlow === "function") {
-                        onSelectFlow(missionId);
-                        return;
-                      }
-                      onSetSurface?.("builder");
-                    }}
-                    title={row?.name || row?.title || missionId || "Mission"}
-                    type="button"
-                  >
-                    <span>{row?.name || row?.title || "Mission"}</span>
-                    <small>{row?.status || row?.updated || "live"}</small>
-                  </button>
-                );
-              })}
-            </section>
-          )) : (
-            <p className="fluxos-context-empty">
-              {isLiveBackend
-                ? liveDataStatus?.loading
-                  ? "Local launch is ready. NAS mission sync is connecting..."
-                  : "No live missions reported yet. Launch one to start a conversation."
-                : "Conversations appear here once missions run."}
-            </p>
-          )}
-        </div>
-        <div className="fluxos-context-footer">
-          <span className="fluxos-status-dot" />
-          <strong>{isLiveBackend && liveDataStatus?.loading ? "Local launch" : isLiveBackend ? "Live NAS" : "Local"}</strong>
-          <small>{isLiveBackend && liveDataStatus?.loading ? "NAS sync pending" : liveDataStatus?.source || "local preview"}</small>
-        </div>
-      </aside>
-
-      <main className="fluxos-main">
         {showSharedTopStrip ? (
           <header className="fluxos-top-strip">
             <div className="fluxos-project-switcher">
               <span>Workspace</span>
-              <strong>{currentProjectLabel || "Fluxio control"}</strong>
+              <strong>{currentProjectLabel || "Neyvia control"}</strong>
               {isLiveBackend ? (
                 <small>
                   {isLiveLoading
@@ -16295,12 +17968,139 @@ function FluxioAgentOS(props) {
 
         <FluxioSurfaceContent
           {...props}
+          onRequestAction={requestNeyviaAction}
           surface={effectiveSurface}
+          requestedSurface={surface}
           activeTheme={activeTheme}
+          neyviaAvailabilityFilter={neyviaAvailabilityFilter}
+          neyviaShellPreferences={neyviaShellPreferences}
+          neyviaToolAvailability={neyviaToolAvailability}
+          neyviaWorkflowAvailability={neyviaWorkflowAvailability}
+          onClearNeyviaConversation={() => setSelectedNeyviaConversation(null)}
+          onCreateNeyviaConversation={createNeyviaConversation}
+          onLoadEarlierNeyviaConversation={loadEarlierNeyviaConversation}
+          onNeyviaAvailabilityFilterChange={setNeyviaAvailabilityFilter}
+          onNeyviaShellPreferencesChange={updateNeyviaShellPreferences}
+          onOpenNeyviaPanel={openNeyviaPanel}
+          onOpenNeyviaWorkflow={openNeyviaWorkflow}
           onSelectTheme={setActiveTheme}
+          selectedNeyviaConversation={selectedNeyviaConversation}
           themes={FLUXIO_THEMES}
         />
+
+        {showNeyviaShellChrome &&
+        effectiveSurface !== "agent" &&
+        !(effectiveSurface === "builder" && !selectedNeyviaConversation?.conversationId) &&
+        neyviaShellPreferences.detailLevel !== "minimal" ? (
+          <NeyviaProofPerformanceStrip
+            budgets={neyviaProofState.budgets}
+            connectionState={neyviaProofState.connectionState}
+            onExpand={() => openNeyviaPanel("sources")}
+            performance={neyviaProofState.performance}
+            proofLabel={neyviaProofState.proofLabel}
+            sources={neyviaProofState.sources}
+            summary={neyviaProofState.summary}
+          />
+        ) : null}
       </main>
+
+      <NeyviaShellOverlayHost
+        availabilityFilter={neyviaAvailabilityFilter}
+        judgmentPending={false}
+        managedCliPane={neyviaManagedCliPane}
+        onAvailabilityFilterChange={setNeyviaAvailabilityFilter}
+        onClose={() => {
+          setNeyviaOverlayPanel(null);
+          setNeyviaPlanContext(null);
+        }}
+        onCloseSessionPane={closeNeyviaSessionPane}
+        onExpandSessionPane={paneId => {
+          setNeyviaSessionPaneLayoutOverrides(current => ({ ...current, [paneId]: "fullscreen" }));
+          setNeyviaSessionToolPanes(current => ({ ...current, focusedPaneId: paneId }));
+        }}
+        onFocusSessionPane={paneId => {
+          setNeyviaSessionToolPanes(current => ({ ...current, focusedPaneId: paneId }));
+        }}
+        onOpenPanel={openNeyviaPanel}
+        onRequestAction={onRequestAction}
+        onRestoreSessionPane={paneId => {
+          setNeyviaSessionPaneLayoutOverrides(current => {
+            const next = { ...current };
+            delete next[paneId];
+            return next;
+          });
+        }}
+        onSetSurface={onSetSurface}
+        panel={neyviaOverlayPanel}
+        planContext={neyviaPlanContext}
+        reduceMotion={Boolean(neyviaShellPreferences.reduceMotion)}
+        sessionPaneLayout={neyviaShellPreferences.sessionToolPaneLayout || "dock-right"}
+        sessionPaneLayoutOverrides={neyviaSessionPaneLayoutOverrides}
+        sessionToolPanes={neyviaSessionToolPanes}
+        sources={neyviaProofState.sources}
+        toolAvailability={neyviaToolAvailability}
+      />
+
+      {/*
+        One ecosystem host for the whole shell: embedded workspaces (runtime
+        windows, PDF/Office readers, Image Playground, previews, marketplace
+        apps) and the effective external-runtime composition. Surfaces reach it
+        by dispatching neyvia:open-embedded-workspace / neyvia:runtime-invocation
+        so a delivered artifact keeps its mission and session lineage wherever
+        it is opened from.
+      */}
+      {/* The route back to the supervisory overview is never a dead end. */}
+      {neyviaMissionHandoff ? (
+        <div
+          className="neyvia-mission-handoff-bar"
+          data-neyvia-mission-handoff={neyviaMissionHandoff.missionId}
+          role="status"
+        >
+          <span>
+            <strong>{neyviaMissionHandoff.title || neyviaMissionHandoff.missionId}</strong>
+            <small>
+              {neyviaMissionHandoff.intent === "exercise"
+                ? "Exercising a delivered result"
+                : neyviaMissionHandoff.timelineEventAt
+                  ? `From ${neyviaMissionHandoff.timelineEventAt}`
+                  : "Opened from Builder"}
+              {neyviaMissionHandoff.runtime?.runtime ? ` · ${neyviaMissionHandoff.runtime.runtime}` : ""}
+            </small>
+          </span>
+          <button
+            data-mission-handoff="return"
+            onClick={() => {
+              onSetSurface?.(neyviaMissionHandoff.returnTo?.surface || "builder");
+              clearActiveMissionHandoff();
+              setNeyviaMissionHandoff(null);
+            }}
+            type="button"
+          >
+            Back to Builder
+          </button>
+          <button
+            aria-label="Dismiss mission context"
+            onClick={() => {
+              clearActiveMissionHandoff();
+              setNeyviaMissionHandoff(null);
+            }}
+            type="button"
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+
+      <NeyviaEcosystemHost
+        missionId={neyviaMissionHandoff?.missionId || selectedRailMissionId || null}
+        sessionId={selectedNeyviaConversation?.conversationId || selectedRailMissionId || null}
+      />
+
+      <NeyviaTutorialCoach
+        onComplete={dismissTutorial}
+        onDismiss={dismissTutorial}
+        open={tutorialOpen}
+      />
     </div>
   );
 }

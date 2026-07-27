@@ -49,6 +49,15 @@ HERMES_PROVIDER_MAP = {
     "arcee": "arcee",
 }
 
+# Hermes keeps a global model default in config.yaml. When Fluxio selects a
+# provider without also selecting a model, that global default may belong to a
+# different provider (for example, an Anthropic model with OpenAI Codex). Keep
+# the explicit Fluxio route coherent instead of inheriting an incompatible
+# cross-provider default.
+HERMES_PROVIDER_DEFAULT_MODELS = {
+    "openai-codex": "gpt-5.6-sol",
+}
+
 def _runtime_which(command_name: str, workspace_root: Path) -> str | None:
     candidates = runtime_bin_candidates(workspace_root)
     direct = _direct_runtime_command(command_name, candidates)
@@ -357,14 +366,15 @@ class HermesRuntimeAdapter(AgentRuntimeAdapter):
 
     def _route_contract(self, mission: Mission) -> dict[str, str]:
         route = mission_phase_route(mission)
+        provider = self._normalize_provider(route.get("provider", ""))
+        model = self._normalize_model(provider, route.get("model", ""))
+        if provider and not model:
+            model = HERMES_PROVIDER_DEFAULT_MODELS.get(provider, "")
         return {
             "phase": str(route.get("phase", "")).strip().lower(),
             "role": str(route.get("role", "")).strip().lower(),
-            "provider": self._normalize_provider(route.get("provider", "")),
-            "model": self._normalize_model(
-                self._normalize_provider(route.get("provider", "")),
-                route.get("model", ""),
-            ),
+            "provider": provider,
+            "model": model,
             "effort": str(route.get("effort", "")).strip().lower(),
         }
 

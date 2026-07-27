@@ -23,8 +23,8 @@ This audit records what is implemented, what is only partially implemented, and 
 - Tailscale is now connected, the NAS peer is online, and the route to `100.125.54.118/32` exists.
 - Port `22` is the configured NAS control port. If a probe fails, the UI now reports the current blocker directly instead of changing the configured port.
 - The remaining NAS verification step is entering the password through a prompt/backend environment and checking the remote root. The app and probe avoid logging the password.
-- Syntelos itself is still not running from the NAS web backend: `100.125.54.118:47880` is closed from this workstation.
-- Syntelos browser access is local account based. External tower/admin apps are not part of the Syntelos runtime path.
+- Neyvia itself is still not running from the NAS web backend: `100.125.54.118:47880` is closed from this workstation.
+- Neyvia browser access is local account based. External tower/admin apps are not part of the Neyvia runtime path.
 - Browser/computer-use are not yet full autonomous execution ports. The app now reserves and exposes the management surface, but the full action runner for broad computer-use workflows still needs dedicated implementation.
 - Image management is setup-tracked and skill-supported, but it is not yet a complete asset library with selection, promotion, and project-folder lifecycle.
 

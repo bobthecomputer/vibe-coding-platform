@@ -1,0 +1,137 @@
+.neyvia-harnesses {
+  --nh-line: color-mix(in srgb, var(--fluxio-border, #8991a4) 28%, transparent);
+  --nh-panel: color-mix(in srgb, var(--fluxio-panel, #161922) 92%, transparent);
+  display: grid;
+  gap: 16px;
+  min-height: calc(100vh - 96px);
+  padding: 24px;
+  color: var(--fluxio-text, #f4f6fb);
+}
+
+.neyvia-harnesses button,
+.neyvia-harnesses input,
+.neyvia-harnesses select,
+.neyvia-harnesses textarea { font: inherit; }
+
+.neyvia-harnesses button { color: inherit; }
+
+.neyvia-harnesses__header {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.neyvia-harnesses__header h1 { margin: 4px 0 6px; font-size: clamp(28px, 4vw, 46px); letter-spacing: -0.045em; }
+.neyvia-harnesses__header p { max-width: 720px; margin: 0; color: var(--fluxio-muted, #a9afbd); font-size: 14px; line-height: 1.55; }
+.neyvia-harnesses__eyebrow { color: #8edfc3; font-size: 12px; font-weight: 760; letter-spacing: .14em; text-transform: uppercase; }
+
+.neyvia-harnesses__mode,
+.neyvia-harnesses__tabs { display: flex; gap: 4px; padding: 4px; border: 1px solid var(--nh-line); border-radius: 12px; background: rgba(0,0,0,.16); }
+.neyvia-harnesses__mode button,
+.neyvia-harnesses__tabs button { border: 0; border-radius: 8px; padding: 9px 12px; background: transparent; color: var(--fluxio-muted, #a9afbd); cursor: pointer; font-size: 13px; }
+.neyvia-harnesses__mode button.active,
+.neyvia-harnesses__tabs button.active { background: rgba(126, 224, 190, .14); color: #dffff4; box-shadow: inset 0 0 0 1px rgba(126, 224, 190, .22); }
+
+.neyvia-harnesses__switcher { display: grid; grid-template-columns: repeat(7, minmax(120px, 1fr)); gap: 8px; overflow-x: auto; }
+.neyvia-harnesses__switcher button { min-height: 64px; border: 1px solid var(--nh-line); border-radius: 12px; padding: 11px 12px; background: var(--nh-panel); text-align: left; cursor: pointer; }
+.neyvia-harnesses__switcher button.active { border-color: var(--harness-accent, #8edfc3); box-shadow: inset 0 2px 0 var(--harness-accent, #8edfc3), 0 8px 28px rgba(0,0,0,.16); }
+.neyvia-harnesses__switcher span,
+.neyvia-harnesses__switcher small { display: block; }
+.neyvia-harnesses__switcher span { font-weight: 720; font-size: 13px; }
+.neyvia-harnesses__switcher small { margin-top: 5px; color: var(--fluxio-muted, #a9afbd); font-size: 12px; }
+
+.neyvia-harnesses__alert,
+.neyvia-harnesses__notice { display: flex; align-items: center; gap: 10px; margin: 0; border: 1px solid rgba(238, 163, 97, .35); border-radius: 10px; padding: 10px 12px; background: rgba(238, 163, 97, .08); color: #f7c89e; font-size: 13px; }
+.neyvia-harnesses__alert button { margin-left: auto; border: 0; background: transparent; cursor: pointer; text-decoration: underline; }
+
+.neyvia-harnesses__layout { display: grid; grid-template-columns: minmax(210px, .72fr) minmax(420px, 1.9fr) minmax(270px, .94fr); min-height: 590px; border: 1px solid var(--nh-line); border-radius: 18px; overflow: hidden; background: var(--nh-panel); }
+.neyvia-harnesses__queue,
+.neyvia-harnesses__context { min-width: 0; padding: 16px; background: rgba(0,0,0,.09); }
+.neyvia-harnesses__queue { border-right: 1px solid var(--nh-line); }
+.neyvia-harnesses__context { border-left: 1px solid var(--nh-line); }
+.neyvia-harnesses__console { min-width: 0; display: flex; flex-direction: column; padding: 18px; }
+
+.neyvia-harnesses__section-head,
+.neyvia-harnesses__console-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.neyvia-harnesses__section-head { font-size: 13px; font-weight: 750; }
+.neyvia-harnesses__section-head button { display: grid; place-items: center; border: 0; background: transparent; cursor: pointer; }
+.neyvia-harnesses__counts { display: flex; gap: 8px; margin: 10px 0 14px; color: var(--fluxio-muted, #a9afbd); font-size: 12px; }
+
+.neyvia-harnesses__jobs { display: grid; gap: 7px; max-height: 510px; overflow: auto; }
+.neyvia-harnesses__jobs > button { display: grid; grid-template-columns: 18px minmax(0,1fr); gap: 8px; border: 1px solid transparent; border-radius: 10px; padding: 10px; background: transparent; text-align: left; cursor: pointer; }
+.neyvia-harnesses__jobs > button.active { border-color: var(--nh-line); background: rgba(255,255,255,.045); }
+.neyvia-harnesses__jobs span { min-width: 0; }
+.neyvia-harnesses__jobs strong,
+.neyvia-harnesses__jobs small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.neyvia-harnesses__jobs strong { font-size: 13px; }
+.neyvia-harnesses__jobs small { margin-top: 3px; color: var(--fluxio-muted, #a9afbd); font-size: 12px; }
+.neyvia-harnesses__jobs em { grid-column: 2; color: #8edfc3; font-size: 11px; font-style: normal; text-transform: uppercase; }
+.neyvia-harnesses__empty { color: var(--fluxio-muted, #a9afbd); font-size: 13px; line-height: 1.5; }
+
+.neyvia-harnesses__console-head > div { display: grid; grid-template-columns: 12px auto; column-gap: 8px; align-items: center; }
+.neyvia-harnesses__console-head strong { font-size: 15px; }
+.neyvia-harnesses__console-head small { grid-column: 2; color: var(--fluxio-muted, #a9afbd); font-size: 12px; }
+.neyvia-harnesses__workspace { max-width: 46%; overflow: hidden; color: var(--fluxio-muted, #a9afbd); font: 12px/1.3 ui-monospace, SFMono-Regular, Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.neyvia-harnesses__readiness { width: 9px; height: 9px; border-radius: 50%; background: #f0b66c; box-shadow: 0 0 0 4px rgba(240,182,108,.1); }
+.neyvia-harnesses__readiness.ready { background: #70e1b2; box-shadow: 0 0 0 4px rgba(112,225,178,.1); }
+
+.neyvia-harnesses__receipt { flex: 1; min-height: 280px; margin: 16px 0; border: 1px solid var(--nh-line); border-radius: 13px; padding: 16px; overflow: auto; background: #0c0f15; }
+.neyvia-harnesses__receipt-meta { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid rgba(255,255,255,.07); padding-bottom: 11px; color: #8edfc3; font-size: 12px; text-transform: uppercase; }
+.neyvia-harnesses__receipt-meta time { margin-left: auto; color: #747d90; text-transform: none; }
+.neyvia-harnesses__prompt { display: flex; gap: 10px; margin: 14px 0; color: #e9edf7; }
+.neyvia-harnesses__prompt span { color: #70e1b2; font: 13px ui-monospace, SFMono-Regular, Consolas, monospace; }
+.neyvia-harnesses__prompt p { margin: 0; font-size: 13px; line-height: 1.5; }
+.neyvia-harnesses__receipt pre { margin: 0; color: #c5ccda; font: 12px/1.62 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
+
+.neyvia-harnesses__composer { border: 1px solid var(--nh-line); border-radius: 13px; background: rgba(255,255,255,.025); overflow: hidden; }
+.neyvia-harnesses__composer textarea { width: 100%; resize: vertical; border: 0; padding: 14px; background: transparent; color: inherit; outline: none; box-sizing: border-box; font-size: 14px; line-height: 1.55; }
+.neyvia-harnesses__composer-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--nh-line); padding: 10px 12px; }
+.neyvia-harnesses__composer-foot > span { display: flex; align-items: center; gap: 7px; max-width: 64%; color: var(--fluxio-muted, #a9afbd); font-size: 12px; line-height: 1.4; }
+.neyvia-harnesses__composer-foot > div { display: flex; gap: 8px; }
+.neyvia-harnesses button.primary,
+.neyvia-harnesses button.secondary,
+.neyvia-harnesses button.wide { display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid var(--nh-line); border-radius: 9px; padding: 8px 11px; background: rgba(255,255,255,.05); cursor: pointer; font-size: 12px; }
+.neyvia-harnesses button.primary { border-color: rgba(112,225,178,.4); background: #70e1b2; color: #092419; font-weight: 760; }
+.neyvia-harnesses button:disabled { cursor: not-allowed; opacity: .46; }
+.neyvia-harnesses button.wide { width: 100%; margin-top: 8px; }
+
+.neyvia-harnesses__tabs { margin-bottom: 14px; }
+.neyvia-harnesses__tabs button { flex: 1; padding-inline: 7px; }
+.neyvia-harnesses__panel { display: grid; gap: 12px; color: var(--fluxio-muted, #a9afbd); font-size: 13px; line-height: 1.48; }
+.neyvia-harnesses__panel > p { margin: 0; }
+.neyvia-harnesses__panel a { color: #8edfc3; }
+.neyvia-harnesses__capabilities { display: grid; gap: 6px; }
+.neyvia-harnesses__capabilities span { display: grid; grid-template-columns: 16px 1fr auto; gap: 7px; align-items: center; color: var(--fluxio-text, #f4f6fb); }
+.neyvia-harnesses__capabilities small { color: #70e1b2; font-size: 11px; }
+.neyvia-harnesses__panel dl { margin: 0; }
+.neyvia-harnesses__panel dt { margin-top: 8px; color: var(--fluxio-text, #f4f6fb); font-weight: 720; }
+.neyvia-harnesses__panel dd { margin: 3px 0 0; }
+.neyvia-harnesses__panel label { display: grid; gap: 6px; color: var(--fluxio-text, #f4f6fb); font-weight: 650; }
+.neyvia-harnesses__panel input,
+.neyvia-harnesses__panel select,
+.neyvia-harnesses__panel textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--nh-line); border-radius: 8px; padding: 8px 9px; background: rgba(0,0,0,.18); color: inherit; font-size: 12px; }
+.neyvia-harnesses__panel textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; line-height: 1.45; }
+.neyvia-harnesses__inspection { display: grid; gap: 8px; border: 1px solid var(--nh-line); border-radius: 10px; padding: 11px; }
+.neyvia-harnesses__inspection p { margin: 0; font-size: 12px; }
+.neyvia-harnesses__inspection p span { margin-right: 7px; color: #70e1b2; text-transform: uppercase; }
+.neyvia-harnesses__controls { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.neyvia-harnesses__controls button { border: 1px solid var(--nh-line); border-radius: 7px; background: rgba(255,255,255,.05); padding: 5px 8px; cursor: pointer; }
+.neyvia-harnesses__policy { display: flex; gap: 7px; color: #8edfc3; }
+
+@media (max-width: 1180px) {
+  .neyvia-harnesses__switcher { grid-template-columns: repeat(7, minmax(150px, 1fr)); }
+  .neyvia-harnesses__layout { grid-template-columns: 220px minmax(420px, 1fr); }
+  .neyvia-harnesses__context { grid-column: 1 / -1; border-top: 1px solid var(--nh-line); border-left: 0; }
+}
+
+@media (max-width: 760px) {
+  .neyvia-harnesses { padding: 14px; }
+  .neyvia-harnesses__header { align-items: stretch; flex-direction: column; }
+  .neyvia-harnesses__mode button { flex: 1; }
+  .neyvia-harnesses__layout { display: block; }
+  .neyvia-harnesses__queue { border-right: 0; border-bottom: 1px solid var(--nh-line); }
+  .neyvia-harnesses__composer-foot { align-items: stretch; flex-direction: column; }
+  .neyvia-harnesses__composer-foot > span { max-width: none; }
+  .neyvia-harnesses__composer-foot > div { justify-content: flex-end; }
+}

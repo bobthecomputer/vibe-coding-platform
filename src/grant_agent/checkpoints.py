@@ -4,6 +4,7 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .durability import atomic_write_json
 from .models import RunState, utc_now_iso
 
 
@@ -45,7 +46,7 @@ class CheckpointStore:
             state=asdict(run_state),
         )
         path = self.checkpoint_dir / f"{checkpoint_id}.json"
-        path.write_text(json.dumps(asdict(record), indent=2), encoding="utf-8")
+        atomic_write_json(path, asdict(record))
         return path
 
     @staticmethod

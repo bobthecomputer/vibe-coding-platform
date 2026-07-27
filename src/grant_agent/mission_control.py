@@ -34,10 +34,12 @@ from .models import (
     WorkspaceProfile,
     utc_now_iso,
 )
-from .app_capability_standard import build_connected_apps_snapshot, load_mock_manifests
+from .cluster import ClusterRegistry
+from .codex_import import load_latest_codex_import_rows
 from .delivery_receipt import (
     load_delivery_receipts,
     ntfy_status,
+    record_delivery_receipt,
     send_approval_escalation_receipt,
     web_push_status,
 )
@@ -49,6 +51,8 @@ from .demo_runner import (
 )
 from .execution_truth import derive_execution_target
 from .launch_recommendation import build_launch_runtime_recommendation
+from .mission_artifacts import build_mission_run_artifact_layout
+from .mission_receipts import load_mission_receipts
 from .onboarding import (
     build_guidance_snapshot,
     detect_onboarding_status,
@@ -70,7 +74,7 @@ from .skills import SkillRegistry
 from .verification import detect_default_verification_commands
 
 TERMINAL_MISSION_STATUSES = {"completed", "failed", "stopped"}
-WORKSPACE_SLOT_RELEASE_STATUSES = TERMINAL_MISSION_STATUSES | {"verification_failed"}
+WORKSPACE_SLOT_RELEASE_STATUSES = TERMINAL_MISSION_STATUSES | {"blocked", "verification_failed"}
 ACTIVE_TIME_BUDGET_STATUSES = {"running", "delegated_active", "resume_dispatched", "active"}
 EXHAUSTED_TIME_BUDGET_STATUSES = {"budget_exhausted", "runtime_budget_exhausted"}
 PROCESS_RUNTIME_KINDS = {"runtime.output", "runtime.stdout", "runtime.stderr"}
@@ -93,6 +97,9 @@ CONTROL_ROOM_VISIBLE_SUMMARY_MISSION_LIMIT = 12
 CONTROL_ROOM_VISIBLE_PROJECT_PROGRESS_LIMIT = 3
 CONTROL_ROOM_VISIBLE_LAUNCH_SHORTCUT_LIMIT = 3
 CONTROL_ROOM_BOOTSTRAP_MISSION_LIMIT = 8
+CONTROL_ROOM_BOOTSTRAP_RUNTIME_COMPARTMENT_LIMIT = 8
+CONTROL_ROOM_BOOTSTRAP_RUNTIME_ACTIVITY_LIMIT = 2
+CONTROL_ROOM_BOOTSTRAP_RUNTIME_MESSAGE_LIMIT = 4
 CONTROL_ROOM_JSON_CACHE_MAX_BYTES = 8_000_000
 CONTROL_ROOM_JSON_CACHE_MAX_ITEMS = 16
 _CONTROL_ROOM_JSON_CACHE_LOCK = threading.Lock()
@@ -101,6 +108,50 @@ PROVIDER_AUTH_PRESENCE_CACHE_TTL_SECONDS = 30
 _PROVIDER_AUTH_PRESENCE_CACHE_LOCK = threading.Lock()
 _PROVIDER_AUTH_PRESENCE_CACHE: tuple[float, tuple[tuple[str, str], ...], dict[str, bool]] | None = None
 ANSI_ESCAPE_PATTERN = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+CONTROL_PROJECT_ROOT_ENV = "FLUXIO_CONTROL_PROJECT_ROOT"
+CONTROL_ROOM_AUTHORITY_FILENAME = "control_room_authority.json"
+
+
+def resolve_control_room_authority_root(root: Path) -> Path:
+    """Resolve the single project root that owns control-room state.
+
+    The execution release and the control project can be different directories on
+    NAS deployments.  An explicit environment setting wins, followed by a local
+    pointer file.  With neither configured, the caller root remains authoritative.
+    """
+
+    requested_root = Path(root).expanduser().resolve()
+    configured_root = str(os.environ.get(CONTROL_PROJECT_ROOT_ENV) or "").strip()
+    if configured_root:
+        return Path(configured_root).expanduser().resolve()
+
+    authority_path = (
+        requested_root / ".agent_control" / CONTROL_ROOM_AUTHORITY_FILENAME
+    )
+    if authority_path.is_file():
+        try:
+            payload = json.loads(authority_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            payload = {}
+        if isinstance(payload, dict):
+            raw_root = str(
+                payload.get("controlProjectRoot")
+                or payload.get("projectRoot")
+                or payload.get("root")
+                or ""
+            ).strip()
+            if raw_root:
+                candidate = Path(raw_root).expanduser()
+                if not candidate.is_absolute():
+                    candidate = requested_root / candidate
+                return candidate.resolve()
+    return requested_root
+
+
+def mission_runtime_budget_enforced(mission: Mission) -> bool:
+    """Return true only for an explicitly persisted mission-level timer."""
+
+    return bool(getattr(mission.run_budget, "enforced", False))
 
 
 def workspace_inspection_path(workspace: WorkspaceProfile) -> Path:
@@ -124,6 +175,8 @@ def is_process_runtime_kind(kind: object) -> bool:
 def _mission_runtime_budget_exhausted(mission: Mission) -> bool:
     status = str(mission.state.status or "").strip().lower()
     if status in WORKSPACE_SLOT_RELEASE_STATUSES or status == "draft":
+        return False
+    if not mission_runtime_budget_enforced(mission):
         return False
     stop_reason = str(
         mission.state.stop_reason or mission.state.last_budget_pause_reason or ""
@@ -238,6 +291,8 @@ def _mission_payload_runtime_budget_exhausted(mission: dict) -> bool:
         return True
     run_budget = mission.get("run_budget") if isinstance(mission.get("run_budget"), dict) else {}
     run_budget = mission.get("runBudget") if isinstance(mission.get("runBudget"), dict) else run_budget
+    if not bool(run_budget.get("enforced", False)):
+        return False
     max_runtime_seconds = max(
         0,
         int(
@@ -2001,6 +2056,16 @@ def normalize_route_overrides(route_overrides: object, *, canonicalize_models: b
 
 AGENT_TURN_MODES = {"standard", "plan", "fast", "max-context"}
 
+AGENT_REASONING_EFFORTS = {
+    "default",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+}
+
 PLAN_TURN_MODE_DIRECTIVE = (
     "Plan first: record a concrete step-by-step plan in the mission thread "
     "and keep it updated before making any file edits."
@@ -2026,6 +2091,93 @@ def normalize_agent_turn_mode(value: object) -> str:
     return normalized if normalized in AGENT_TURN_MODES else "standard"
 
 
+def normalize_agent_reasoning_effort(value: object) -> str:
+    normalized = (
+        str(value or "default")
+        .strip()
+        .lower()
+        .replace("_", "-")
+        .replace(" ", "-")
+    )
+    aliases = {
+        "ultra-reasoning": "ultra",
+        "ultrareasoning": "ultra",
+        "x-high": "xhigh",
+        "x_high": "xhigh",
+        "extra-high": "xhigh",
+        "extra_high": "xhigh",
+        "med": "medium",
+        "mid": "medium",
+    }
+    normalized = aliases.get(normalized, normalized)
+    if normalized in AGENT_REASONING_EFFORTS:
+        return normalized
+    return "default"
+
+
+def apply_agent_reasoning_effort_to_launch(
+    *,
+    reasoning_effort: object,
+    objective: str,
+    success_checks: list[str] | None,
+    route_overrides: list[dict] | None,
+    mode: str,
+    budget_hours: object,
+) -> dict:
+    """Map an agent reasoning effort onto durable mission launch knobs."""
+    from .ultra_reasoning import (
+        ULTRA_DIRECTIVE,
+        ULTRA_SUCCESS_CHECK,
+        build_ultra_launch_profile,
+    )
+
+    resolved = normalize_agent_reasoning_effort(reasoning_effort)
+    objective_text = str(objective or "")
+    checks = [str(item) for item in (success_checks or []) if str(item).strip()]
+    overrides = [dict(item) for item in (route_overrides or []) if isinstance(item, dict)]
+    mission_mode = str(mode or "Autopilot")
+    try:
+        budget = float(budget_hours) if budget_hours is not None and str(budget_hours).strip() else 0.0
+    except (TypeError, ValueError):
+        budget = 0.0
+    if resolved != "ultra":
+        if resolved in {"low", "medium", "high", "xhigh", "max"}:
+            overrides = [{**row, "effort": "xhigh" if resolved == "max" else resolved} for row in overrides]
+        return {
+            "reasoningEffort": resolved,
+            "objective": objective_text,
+            "successChecks": checks,
+            "routeOverrides": overrides,
+            "mode": mission_mode,
+            "budgetHours": budget if budget > 0 else None,
+            "missionContract": {},
+            "executionTargetPreference": "",
+        }
+
+    if ULTRA_DIRECTIVE not in objective_text:
+        objective_text = f"{objective_text}\n\n{ULTRA_DIRECTIVE}".strip()
+    if ULTRA_SUCCESS_CHECK not in checks:
+        checks = [*checks, ULTRA_SUCCESS_CHECK]
+    profile = build_ultra_launch_profile(
+        objective=objective_text,
+        success_checks=checks,
+        route_overrides=overrides,
+        budget_hours=max(4.0, budget if budget > 0 else 4.0),
+    )
+    return {
+        "reasoningEffort": "ultra",
+        "objective": objective_text,
+        "successChecks": checks,
+        "routeOverrides": profile["routeOverrides"],
+        "mode": "Deep Run",
+        "budgetHours": float(profile["budgetHours"]),
+        "missionContract": profile["missionContract"],
+        "executionTargetPreference": profile["executionTargetPreference"],
+        "parallelAgents": profile.get("parallelAgents", 1),
+        "mergePolicy": profile.get("mergePolicy", "risk_averse"),
+    }
+
+
 def apply_agent_turn_mode_to_launch(
     *,
     turn_mode: object,
@@ -2038,18 +2190,23 @@ def apply_agent_turn_mode_to_launch(
     """Map an agent turn mode onto the real mission launch knobs.
 
     plan: requires a written plan before edits via objective directive + success check.
-    fast: lowers route effort to low and caps the time budget at one hour.
-    max-context: raises route effort to high, switches to Deep Run, and grows the budget.
+    fast: lowers route effort to low and caps an explicitly selected time budget.
+    max-context: raises route effort to high, switches to Deep Run, and grows an
+    explicitly selected time budget. Turn modes never create a timer by themselves.
     """
     resolved = normalize_agent_turn_mode(turn_mode)
     objective_text = str(objective or "")
     checks = [str(item) for item in (success_checks or [])]
     overrides = [dict(item) for item in (route_overrides or []) if isinstance(item, dict)]
     mission_mode = str(mode or "Autopilot")
-    try:
-        budget = float(budget_hours)
-    except (TypeError, ValueError):
-        budget = 4.0
+    budget: float | None = None
+    if budget_hours is not None and str(budget_hours).strip():
+        try:
+            parsed_budget = float(budget_hours)
+        except (TypeError, ValueError):
+            parsed_budget = 0.0
+        if parsed_budget > 0:
+            budget = parsed_budget
     if resolved == "plan":
         # Append (not prepend) so mission titles derive from the real objective.
         if PLAN_TURN_MODE_DIRECTIVE not in objective_text:
@@ -2057,10 +2214,12 @@ def apply_agent_turn_mode_to_launch(
         if PLAN_TURN_MODE_SUCCESS_CHECK not in checks:
             checks = [PLAN_TURN_MODE_SUCCESS_CHECK, *checks]
     elif resolved == "fast":
-        budget = min(budget, 1.0)
+        if budget is not None:
+            budget = min(budget, 1.0)
         overrides = [{**row, "effort": "low"} for row in overrides]
     elif resolved == "max-context":
-        budget = max(budget, 8.0)
+        if budget is not None:
+            budget = max(budget, 8.0)
         mission_mode = "Deep Run"
         overrides = [{**row, "effort": "high"} for row in overrides]
     return {
@@ -2289,7 +2448,8 @@ def _build_efficiency_autotune_snapshot(
 
 class ControlRoomStore:
     def __init__(self, root: Path) -> None:
-        self.root = root.resolve()
+        self.requested_root = Path(root).expanduser().resolve()
+        self.root = resolve_control_room_authority_root(self.requested_root)
         self.control_dir = self.root / ".agent_control"
         self.control_dir.mkdir(parents=True, exist_ok=True)
         self.workspaces_path = self.control_dir / "workspaces.json"
@@ -2298,6 +2458,8 @@ class ControlRoomStore:
         self.lane_control_receipts_path = self.control_dir / "lane_control_receipts.jsonl"
         self.workspace_actions_path = self.control_dir / "workspace_actions.json"
         self.autonomous_workflows_path = self.control_dir / "autonomous_workflows.json"
+        self.blocking_metrics_policy_path = self.control_dir / "blocking_metrics_policy.json"
+        self.mission_history_receipts_dir = self.control_dir / "mission_history_receipts"
 
     def _write_json_if_changed(self, path: Path, payload: object) -> None:
         serialized = json.dumps(payload, indent=2)
@@ -2309,7 +2471,29 @@ class ControlRoomStore:
                 pass
         tmp_path = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
         tmp_path.write_text(serialized, encoding="utf-8")
-        os.replace(tmp_path, path)
+        last_error: OSError | None = None
+        for attempt in range(SYNC_COPY_RETRY_ATTEMPTS):
+            try:
+                os.replace(tmp_path, path)
+                last_error = None
+                break
+            except OSError as exc:
+                last_error = exc
+                if not _is_transient_replace_lock_error(exc):
+                    try:
+                        tmp_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
+                if attempt >= SYNC_COPY_RETRY_ATTEMPTS - 1:
+                    break
+                time.sleep(SYNC_COPY_RETRY_BASE_DELAY_SECONDS * (attempt + 1))
+        if last_error is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise last_error
         self._invalidate_json_cache(path)
 
     def _invalidate_snapshot_caches(self) -> None:
@@ -2341,7 +2525,31 @@ class ControlRoomStore:
             [asdict(item) for item in workspaces],
         )
 
-    def load_missions(self) -> list[Mission]:
+    def load_blocking_metrics_policy(self) -> dict:
+        payload = self._load_json(self.blocking_metrics_policy_path, {})
+        return dict(payload) if isinstance(payload, dict) else {}
+
+    def blocking_metrics_since(self) -> str:
+        return str(self.load_blocking_metrics_policy().get("blockingMetricsSince") or "").strip()
+
+    @staticmethod
+    def _is_legacy_blocked_mission(mission: Mission, blocking_metrics_since: str) -> bool:
+        cutoff = _parse_iso_datetime(blocking_metrics_since)
+        if cutoff is None or not _mission_counts_as_hard_blocked(mission):
+            return False
+        created_at = _parse_iso_datetime(mission.created_at)
+        return created_at is None or created_at < cutoff
+
+    @staticmethod
+    def _is_legacy_blocked_workflow(record: dict, blocking_metrics_since: str) -> bool:
+        cutoff = _parse_iso_datetime(blocking_metrics_since)
+        status = str(record.get("status") or "").strip().lower()
+        if cutoff is None or status not in {"blocked", "needs_approval", "verification_failed"}:
+            return False
+        created_at = _parse_iso_datetime(str(record.get("createdAt") or ""))
+        return created_at is None or created_at < cutoff
+
+    def load_missions(self, *, include_legacy_blocked: bool = False) -> list[Mission]:
         payload = self._load_json(self.missions_path, [])
         missions: list[Mission] = []
         for item in payload:
@@ -2418,7 +2626,16 @@ class ControlRoomStore:
                     proof=proof,
                 )
             )
-        return missions
+        if include_legacy_blocked:
+            return missions
+        blocking_metrics_since = self.blocking_metrics_since()
+        if not blocking_metrics_since:
+            return missions
+        return [
+            mission
+            for mission in missions
+            if not self._is_legacy_blocked_mission(mission, blocking_metrics_since)
+        ]
 
     def save_missions(self, missions: list[Mission]) -> None:
         self._invalidate_snapshot_caches()
@@ -2427,26 +2644,113 @@ class ControlRoomStore:
             [asdict(item) for item in missions],
         )
 
-    def load_autonomous_workflows(self) -> list[dict]:
+    def load_autonomous_workflows(self, *, include_legacy_blocked: bool = False) -> list[dict]:
         payload = self._load_json(self.autonomous_workflows_path, [])
         if isinstance(payload, dict):
             payload = payload.get("workflows", [])
         if not isinstance(payload, list):
             return []
-        return [dict(item) for item in payload if isinstance(item, dict)]
+        workflows = [dict(item) for item in payload if isinstance(item, dict)]
+        if include_legacy_blocked:
+            return workflows
+        blocking_metrics_since = self.blocking_metrics_since()
+        if not blocking_metrics_since:
+            return workflows
+        return [
+            record
+            for record in workflows
+            if not self._is_legacy_blocked_workflow(record, blocking_metrics_since)
+        ]
 
-    def _delegated_sessions_for_workflow_mission(self, mission_id: str) -> list[DelegatedRuntimeSession]:
-        sessions: list[DelegatedRuntimeSession] = []
-        seen: set[str] = set()
+    def reset_legacy_blocked_missions(self, *, reset_at: str | None = None) -> dict:
+        cutoff = _parse_iso_datetime(reset_at or utc_now_iso())
+        if cutoff is None:
+            raise ValueError("reset_at must be an ISO-8601 timestamp")
+        blocking_metrics_since = cutoff.isoformat().replace("+00:00", "Z")
+        missions = self.load_missions(include_legacy_blocked=True)
+        workflows = self.load_autonomous_workflows(include_legacy_blocked=True)
+        removed_missions = [
+            mission
+            for mission in missions
+            if self._is_legacy_blocked_mission(mission, blocking_metrics_since)
+        ]
+        removed_ids = {mission.mission_id for mission in removed_missions}
+        removed_workflows = [
+            record
+            for record in workflows
+            if str(record.get("missionId") or "") in removed_ids
+            or self._is_legacy_blocked_workflow(record, blocking_metrics_since)
+        ]
+        removed_workflow_ids = {
+            str(record.get("missionId") or "")
+            for record in removed_workflows
+            if str(record.get("missionId") or "")
+        }
+        receipt_id = f"blocked-history-reset-{cutoff.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+        self.mission_history_receipts_dir.mkdir(parents=True, exist_ok=True)
+        receipt_path = self.mission_history_receipts_dir / f"{receipt_id}.json"
+        backup_payload = {
+            "schema": "neyvia.blocked_mission_history_reset.v1",
+            "receiptId": receipt_id,
+            "blockingMetricsSince": blocking_metrics_since,
+            "removedMissionCount": len(removed_missions),
+            "removedWorkflowCount": len(removed_workflows),
+            "removedMissionIds": sorted(removed_ids),
+            "missions": [asdict(mission) for mission in removed_missions],
+            "autonomousWorkflows": removed_workflows,
+        }
+        self._write_json_if_changed(receipt_path, backup_payload)
+        policy = {
+            "schema": "neyvia.blocking_metrics_policy.v1",
+            "blockingMetricsSince": blocking_metrics_since,
+            "lastResetReceiptId": receipt_id,
+            "lastResetReceiptPath": str(receipt_path),
+            "removedMissionCount": len(removed_missions),
+            "removedWorkflowCount": len(removed_workflows),
+        }
+        # Persist the watermark before rewriting projections. If the process stops
+        # between writes, legacy rows still cannot re-enter live blocking metrics.
+        self._write_json_if_changed(self.blocking_metrics_policy_path, policy)
+        self.save_missions([
+            mission for mission in missions if mission.mission_id not in removed_ids
+        ])
+        self.save_autonomous_workflows([
+            record
+            for record in workflows
+            if str(record.get("missionId") or "") not in removed_workflow_ids
+        ])
+        self.append_event(
+            MissionEvent(
+                mission_id="control_room",
+                kind="mission.blocking_history_reset",
+                message="Legacy blocked missions were removed from active N-E-Y-V-I-A mission state.",
+                metadata={
+                    "blockingMetricsSince": blocking_metrics_since,
+                    "removedMissionCount": len(removed_missions),
+                    "removedWorkflowCount": len(removed_workflows),
+                    "receiptId": receipt_id,
+                },
+            )
+        )
+        return policy | {
+            "ok": True,
+            "removedMissionIds": sorted(removed_ids),
+        }
+
+    def _delegated_sessions_by_workflow_mission(
+        self,
+        mission_ids: set[str] | None = None,
+    ) -> dict[str, list[DelegatedRuntimeSession]]:
+        targets = {str(value).strip() for value in (mission_ids or set()) if str(value).strip()}
+        sessions_by_mission: dict[str, list[DelegatedRuntimeSession]] = {}
+        seen_by_mission: dict[str, set[str]] = {}
         runtime_sessions_root = self.control_dir / "runtime_sessions"
         if not runtime_sessions_root.is_dir():
-            return sessions
+            return sessions_by_mission
         for path in sorted(runtime_sessions_root.glob("*.json")):
             try:
                 text = path.read_text(encoding="utf-8")
             except OSError:
-                continue
-            if mission_id not in text:
                 continue
             try:
                 payload = json.loads(text)
@@ -2454,12 +2758,37 @@ class ControlRoomStore:
                 continue
             if not isinstance(payload, dict):
                 continue
+            mission_id = str(
+                payload.get("missionId")
+                or payload.get("mission_id")
+                or payload.get("parentMissionId")
+                or payload.get("parent_mission_id")
+                or ""
+            ).strip()
+            if targets and mission_id not in targets:
+                mission_id = next(
+                    (candidate for candidate in targets if candidate in text),
+                    "",
+                )
+            if not mission_id or (targets and mission_id not in targets):
+                continue
             delegated_id = str(payload.get("delegated_id") or "").strip()
+            seen = seen_by_mission.setdefault(mission_id, set())
             if not delegated_id or delegated_id in seen:
                 continue
             seen.add(delegated_id)
-            sessions.append(_dataclass_from_mapping(DelegatedRuntimeSession, payload))
-        return sessions
+            sessions_by_mission.setdefault(mission_id, []).append(
+                _dataclass_from_mapping(DelegatedRuntimeSession, payload)
+            )
+        return sessions_by_mission
+
+    def _delegated_sessions_for_workflow_mission(self, mission_id: str) -> list[DelegatedRuntimeSession]:
+        normalized_mission_id = str(mission_id or "").strip()
+        if not normalized_mission_id:
+            return []
+        return self._delegated_sessions_by_workflow_mission(
+            {normalized_mission_id}
+        ).get(normalized_mission_id, [])
 
     def _mission_from_autonomous_workflow_record(self, mission_id: str) -> Mission | None:
         for record in self.load_autonomous_workflows():
@@ -2478,7 +2807,8 @@ class ControlRoomStore:
             risk = risk if isinstance(risk, dict) else {}
             status = str(record.get("status") or "running").strip() or "running"
             remaining_seconds = int(run_budget.get("remainingSeconds") or 0)
-            max_runtime_seconds = int(run_budget.get("maxRuntimeSeconds") or 43200)
+            budget_enforced = bool(run_budget.get("enforced", False))
+            max_runtime_seconds = int(run_budget.get("maxRuntimeSeconds") or 0)
             delegated_sessions = self._delegated_sessions_for_workflow_mission(mission_id)
             latest_session_id = (
                 str(runtime_summary.get("latestSessionId") or "").strip()
@@ -2504,7 +2834,11 @@ class ControlRoomStore:
                 ),
                 elapsed_runtime_seconds=max(0, max_runtime_seconds - remaining_seconds),
                 remaining_runtime_seconds=remaining_seconds,
-                time_budget_status=str(run_budget.get("status") or status),
+                time_budget_status=(
+                    str(run_budget.get("status") or status)
+                    if budget_enforced
+                    else "unlimited"
+                ),
                 current_runtime_lane=str(runtime_summary.get("currentRuntimeLane") or ""),
                 last_runtime_event=str(runtime_summary.get("lastRuntimeEvent") or "") or None,
                 last_verification_result=str(verification.get("lastResult") or ""),
@@ -2568,9 +2902,14 @@ class ControlRoomStore:
                 run_budget=MissionRunBudget(
                     mode=str(run_budget.get("mode") or record.get("mode") or "Autopilot"),
                     max_runtime_seconds=max_runtime_seconds,
-                    focus_window_hours=max(1, round(max_runtime_seconds / 3600)),
+                    focus_window_hours=(
+                        max(1, round(max_runtime_seconds / 3600))
+                        if budget_enforced
+                        else 0
+                    ),
                     run_until_behavior=str(run_budget.get("runUntilBehavior") or "pause_on_failure"),
                     deadline_at=run_budget.get("deadlineAt") or None,
+                    enforced=budget_enforced,
                 ),
                 verification_policy=MissionVerificationPolicy(
                     commands=[
@@ -2871,6 +3210,7 @@ class ControlRoomStore:
         escalation_destination: str = "",
         run_until_behavior: str | None = None,
         deadline_at: str | None = None,
+        runtime_budget_enforced: bool | None = None,
         harness_id: str = "fluxio_hybrid",
         code_execution_enabled: bool = False,
         code_execution_memory: str = "4g",
@@ -2906,6 +3246,15 @@ class ControlRoomStore:
             summary = queue_reason
         mission_id = f"mission_{uuid.uuid4().hex[:10]}"
         now = utc_now_iso()
+        clean_max_runtime_seconds = max(0, int(max_runtime_seconds or 0))
+        budget_enforced = (
+            bool(clean_max_runtime_seconds or deadline_at)
+            if runtime_budget_enforced is None
+            else bool(runtime_budget_enforced)
+        )
+        if not budget_enforced:
+            clean_max_runtime_seconds = 0
+            deadline_at = None
         mission = Mission(
             mission_id=mission_id,
             workspace_id=workspace_id,
@@ -2917,10 +3266,15 @@ class ControlRoomStore:
             updated_at=now,
             run_budget=MissionRunBudget(
                 mode=mode,
-                max_runtime_seconds=max_runtime_seconds,
-                focus_window_hours=max(1, round(max_runtime_seconds / 3600)),
+                max_runtime_seconds=clean_max_runtime_seconds,
+                focus_window_hours=(
+                    max(1, round(clean_max_runtime_seconds / 3600))
+                    if budget_enforced
+                    else 0
+                ),
                 run_until_behavior=run_until_behavior or "pause_on_failure",
                 deadline_at=deadline_at or None,
+                enforced=budget_enforced,
             ),
             verification_policy=MissionVerificationPolicy(
                 commands=verification_commands,
@@ -2963,6 +3317,7 @@ class ControlRoomStore:
                 queue_position=queue_position,
                 blocking_mission_id=blocking_mission_id,
                 queue_reason=queue_reason,
+                time_budget_status="pending" if budget_enforced else "unlimited",
                 code_execution={
                     "enabled": bool(code_execution_enabled),
                     "memory_limit": code_execution_memory or "4g",
@@ -2994,6 +3349,7 @@ class ControlRoomStore:
                     "mode": mode,
                     "queuePosition": queue_position,
                     "blockingMissionId": blocking_mission_id,
+                    "runtimeBudgetEnforced": budget_enforced,
                 },
             )
         )
@@ -3104,6 +3460,99 @@ class ControlRoomStore:
                 continue
         return events
 
+    def read_mission_events_since(
+        self,
+        mission_id: str,
+        *,
+        cursor: int | None = None,
+        limit: int = 200,
+    ) -> dict:
+        """Incremental tail of the append-only mission event log.
+
+        Builder and Agent Live share this: instead of re-reading a whole
+        timeline on every poll, a caller passes back the ``cursor`` (a byte
+        offset into the JSONL log) it received last time and gets only what was
+        appended since. Rotation shrinks the file, which is detected here and
+        answered with a full reload rather than a silent gap.
+        """
+
+        mission = str(mission_id or "").strip()
+        if not mission:
+            raise ValueError("missionId is required")
+        max_items = max(1, int(limit or 200))
+        if not self.events_path.exists():
+            return {
+                "schema": "neyvia.mission.events.delta.v1",
+                "missionId": mission,
+                "events": [],
+                "cursor": 0,
+                "reset": False,
+                "hasMore": False,
+            }
+
+        try:
+            size = self.events_path.stat().st_size
+        except OSError:
+            size = 0
+
+        start = 0
+        reset = True
+        if cursor is not None:
+            try:
+                requested = max(0, int(cursor))
+            except (TypeError, ValueError):
+                requested = 0
+            # A cursor past the end means the log rotated: reload from the tail.
+            if requested <= size:
+                start = requested
+                reset = False
+
+        events: list[dict] = []
+        next_cursor = size
+        if reset:
+            # First read for this mission: use the bounded tail, not the whole log.
+            for event in reversed(self.recent_events(limit=max(max_items * 8, 600))):
+                if str(event.get("mission_id") or event.get("missionId") or "") == mission:
+                    events.append(event)
+            events = events[-max_items:]
+        else:
+            next_cursor = start
+            try:
+                # Byte offsets, so the log is opened binary and decoded per line.
+                # (Text-mode ``tell()`` is disabled once iteration starts.)
+                with self.events_path.open("rb") as handle:
+                    handle.seek(start)
+                    while True:
+                        raw = handle.readline()
+                        if not raw:
+                            break
+                        if not raw.endswith(b"\n"):
+                            # Partial trailing line: a writer is mid-append.
+                            # Stop before it so the next cursor re-reads it whole.
+                            break
+                        line = raw.decode("utf-8", errors="ignore").strip()
+                        next_cursor = handle.tell()
+                        if not line:
+                            continue
+                        try:
+                            event = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if str(event.get("mission_id") or event.get("missionId") or "") == mission:
+                            events.append(event)
+            except OSError:
+                next_cursor = start
+
+        has_more = len(events) > max_items
+        return {
+            "schema": "neyvia.mission.events.delta.v1",
+            "missionId": mission,
+            "events": events[-max_items:] if has_more else events,
+            "cursor": next_cursor,
+            "reset": reset,
+            "hasMore": has_more,
+        }
+
     def _rotate_events_if_needed(self) -> None:
         if not self.events_path.exists():
             return
@@ -3169,6 +3618,8 @@ class ControlRoomStore:
         return record
 
     def build_snapshot(self) -> dict:
+        from .app_capability_standard import build_connected_apps_snapshot
+
         workspaces = self.load_workspaces()
         missions = self.load_missions()
         if os.environ.get("FLUXIO_CONTROL_ROOM_FAST") == "1":
@@ -3525,6 +3976,14 @@ class ControlRoomStore:
             nas_deploy_readiness=nas_deploy_readiness,
             hermes_mission_evidence=hermes_mission_evidence,
         )
+        try:
+            cluster_snapshot = ClusterRegistry(self.root).snapshot(job_limit=100)
+        except Exception as exc:
+            cluster_snapshot = {
+                "schema": "fluxio.cluster_registry.v1",
+                "status": "unavailable",
+                "error": str(exc),
+            }
 
         return {
             "workspaceRoot": str(self.root),
@@ -3576,11 +4035,14 @@ class ControlRoomStore:
             "integrationReadiness": integration_readiness,
             "autonomousWorkflows": autonomous_workflows,
             "missionWatchdog": mission_watchdog,
+            "cluster": cluster_snapshot,
             "redTeamEscalation": red_team_escalation,
             "systemAuditDigest": system_audit_digest,
         }
 
     def build_summary_snapshot(self) -> dict:
+        from .app_capability_standard import build_connected_apps_snapshot
+
         started = time.perf_counter()
         section_started = started
         section_durations: list[dict[str, object]] = []
@@ -3844,6 +4306,7 @@ class ControlRoomStore:
             "activeMissionCount": active_mission_count,
             "queuedMissionCount": queued_mission_count,
             "blockedMissionCount": blocked_mission_count,
+            "blockingMetricsSince": self.blocking_metrics_since(),
             "attentionMissionCount": attention_mission_count,
             "runtimeBudgetAttentionMissionCount": runtime_budget_attention_mission_count,
             "schedulingQueueCount": scheduling_queue_count,
@@ -3854,6 +4317,15 @@ class ControlRoomStore:
             ),
         }
         record_section("project_progress_history")
+        try:
+            cluster_snapshot = ClusterRegistry(self.root).snapshot(job_limit=20)
+        except Exception as exc:
+            cluster_snapshot = {
+                "schema": "fluxio.cluster_registry.v1",
+                "status": "unavailable",
+                "error": str(exc),
+            }
+        record_section("cluster")
         payload = {
             "schema": "fluxio.control_room.summary.v1",
             "workspaceRoot": str(self.root),
@@ -3876,6 +4348,7 @@ class ControlRoomStore:
             "overnightDigest": overnight_digest,
             "projectProgressHistory": project_progress_history,
             "liveControlState": live_control_state,
+            "cluster": cluster_snapshot,
             "harnessLab": {
                 "schema": "fluxio.harness_lab.summary_compact.v1",
                 "source": summary_harness_lab.get("source", "mission_store_delegated_sessions_summary"),
@@ -4583,6 +5056,11 @@ class ControlRoomStore:
             if skill_id and skill_id not in existing_installed_ids:
                 installed_rows.append(item)
                 existing_installed_ids.add(skill_id)
+        for item in load_latest_codex_import_rows(control_dir):
+            skill_id = str(item.get("skillId") or item.get("label") or "").strip()
+            if skill_id and skill_id not in existing_installed_ids:
+                installed_rows.append(item)
+                existing_installed_ids.add(skill_id)
         feedback_rows = feedback_raw if isinstance(feedback_raw, list) else []
         repair_receipts = repair_receipts_raw if isinstance(repair_receipts_raw, list) else []
         feedback_by_skill: dict[str, dict] = {}
@@ -4739,6 +5217,20 @@ class ControlRoomStore:
             },
         }
         compact = self._summary_skill_catalog_payload(skill_catalog)
+        codex_import_rows = [
+            item
+            for item in installed
+            if str(item.get("originType") or "") in {"codex_import", "codex_plugin_link"}
+        ]
+        compact["codexImportSummary"] = {
+            "personalSkillCount": sum(
+                1 for item in codex_import_rows if item.get("originType") == "codex_import"
+            ),
+            "linkedPluginSkillCount": sum(
+                1 for item in codex_import_rows if item.get("originType") == "codex_plugin_link"
+            ),
+            "progressiveDisclosure": True,
+        }
         compact["summaryTruncation"]["detailCommand"] = "get_control_room_snapshot_command"
         compact["summaryTruncation"]["source"] = "fast_live_skill_summary"
         return compact
@@ -5412,6 +5904,272 @@ class ControlRoomStore:
             },
         }
 
+    @staticmethod
+    def _bootstrap_route_payload(route: object) -> dict:
+        if not isinstance(route, dict):
+            return {}
+        return {
+            key: route.get(key)
+            for key in (
+                "phase",
+                "role",
+                "provider",
+                "model",
+                "effort",
+                "status",
+                "health",
+                "authPresent",
+                "authMode",
+                "failureClass",
+                "blocker",
+            )
+            if key in route
+        }
+
+    @staticmethod
+    def _bootstrap_mission_payload(row: dict) -> dict:
+        """Keep first-paint mission data while leaving rich routing to detail."""
+        if not isinstance(row, dict):
+            return {}
+        compact = {
+            key: row.get(key)
+            for key in (
+                "mission_id",
+                "workspace_id",
+                "title",
+                "objective",
+                "runtime_id",
+                "harness_id",
+                "status",
+                "planner_loop_status",
+                "phase",
+                "queue_position",
+                "continuity_state",
+                "current_runtime_lane",
+                "last_runtime_event",
+                "last_error",
+                "elapsedRuntimeSeconds",
+                "remainingRuntimeSeconds",
+                "maxRuntimeSeconds",
+                "timeBudgetStatus",
+                "runtimeBudgetEnforced",
+                "liveProgress",
+                "executionScope",
+                "updated_at",
+                "created_at",
+                "proofSummary",
+                "passedChecks",
+                "failedChecks",
+                "pendingApprovals",
+                "blockedBy",
+                "plannedScopeArtifacts",
+                "contextRoots",
+                "hasExplicitRouteContract",
+                "delegatedLaneCount",
+                "activeDelegatedLaneCount",
+            )
+            if key in row
+        }
+        compact["runtimeLanes"] = [
+            ControlRoomStore._bootstrap_route_payload(item)
+            for item in list(row.get("runtimeLanes") or [])[:2]
+            if isinstance(item, dict)
+        ]
+        provider_capabilities = (
+            row.get("providerCapabilities")
+            if isinstance(row.get("providerCapabilities"), dict)
+            else {}
+        )
+        compact["providerCapabilities"] = {
+            key: provider_capabilities.get(key)
+            for key in (
+                "schema",
+                "status",
+                "activeRoute",
+                "laneCount",
+                "readyLaneCount",
+                "blockedLaneCount",
+                "failureSummary",
+                "nextAction",
+            )
+            if key in provider_capabilities
+        }
+        provider_truth = (
+            row.get("providerTruth")
+            if isinstance(row.get("providerTruth"), dict)
+            else {}
+        )
+        compact["providerTruth"] = {
+            key: provider_truth.get(key)
+            for key in (
+                "authPresent",
+                "authKnown",
+                "authDeferred",
+                "authMode",
+                "authPath",
+                "activeRoute",
+                "lastSuccessfulCall",
+                "lastFailure",
+                "updatedAt",
+            )
+            if key in provider_truth
+        }
+        delegated_runtime = (
+            row.get("delegatedRuntime")
+            if isinstance(row.get("delegatedRuntime"), dict)
+            else {}
+        )
+        compact["delegatedRuntime"] = {
+            key: delegated_runtime.get(key)
+            for key in (
+                "schema",
+                "delegatedId",
+                "runtimeId",
+                "status",
+                "detail",
+                "hostLocality",
+                "executionTarget",
+                "executionRoot",
+                "workspaceRoot",
+                "targetPhase",
+                "targetRole",
+                "targetProvider",
+                "targetModel",
+                "targetEffort",
+                "lastEvent",
+                "lastEventKind",
+                "heartbeatStatus",
+                "heartbeatAgeSeconds",
+                "updatedAt",
+            )
+            if key in delegated_runtime
+        }
+        compact["summaryCompaction"] = {
+            "schema": "fluxio.mission_summary_compaction.v1",
+            "mode": "bootstrap_index_row",
+            "liveData": True,
+            "runtimeLaneLimit": 2,
+            "detailCommand": "get_control_room_mission_detail_command",
+        }
+        return compact
+
+    @staticmethod
+    def _bootstrap_runtime_compartments_payload(snapshot: dict) -> dict:
+        """Keep live-session identity and dialogue without every proof lane."""
+        if not isinstance(snapshot, dict):
+            return {
+                "items": [],
+                "compartments": [],
+                "summary": {
+                    "total": 0,
+                    "live": 0,
+                    "recorded": 0,
+                    "controlCompartments": 0,
+                },
+                "emptyState": "Runtime compartment summary is unavailable.",
+                "source": "agent_control_runtime_state",
+            }
+
+        def compact_rows(rows: object, *, limit: int) -> list[dict]:
+            if not isinstance(rows, list):
+                return []
+            output: list[dict] = []
+            for item in rows[-limit:]:
+                if not isinstance(item, dict):
+                    continue
+                output.append(
+                    {
+                        key: item.get(key)
+                        for key in (
+                            "id",
+                            "kind",
+                            "role",
+                            "title",
+                            "summary",
+                            "message",
+                            "text",
+                            "content",
+                            "source",
+                            "status",
+                            "createdAt",
+                            "created_at",
+                            "timestamp",
+                        )
+                        if key in item
+                    }
+                )
+            return output
+
+        compact_items: list[dict] = []
+        for item in list(snapshot.get("items") or [])[
+            :CONTROL_ROOM_BOOTSTRAP_RUNTIME_COMPARTMENT_LIMIT
+        ]:
+            if not isinstance(item, dict):
+                continue
+            compact_item = {
+                key: item.get(key)
+                for key in (
+                    "id",
+                    "sessionId",
+                    "missionId",
+                    "missionTitle",
+                    "runtime",
+                    "status",
+                    "state",
+                    "lifecycle",
+                    "streaming",
+                    "host",
+                    "route",
+                    "updatedAt",
+                    "source",
+                    "turnReceipt",
+                    "restartControls",
+                    "heartbeat",
+                    "actions",
+                )
+                if key in item
+            }
+            compact_item["recentActivity"] = compact_rows(
+                item.get("recentActivity") or item.get("toolTimeline"),
+                limit=CONTROL_ROOM_BOOTSTRAP_RUNTIME_ACTIVITY_LIMIT,
+            )
+            compact_item["messages"] = compact_rows(
+                item.get("messages"),
+                limit=CONTROL_ROOM_BOOTSTRAP_RUNTIME_MESSAGE_LIMIT,
+            )
+            compact_item["turnReceipts"] = compact_rows(
+                item.get("turnReceipts"),
+                limit=1,
+            )
+            compact_item["lanes"] = [
+                ControlRoomStore._bootstrap_route_payload(lane)
+                for lane in list(item.get("lanes") or [])[:2]
+                if isinstance(lane, dict)
+            ]
+            compact_item["blockers"] = [
+                str(value)[:240] for value in list(item.get("blockers") or [])[:2]
+            ]
+            compact_item["filesChanged"] = [
+                str(value)[:320] for value in list(item.get("filesChanged") or [])[:4]
+            ]
+            compact_items.append(compact_item)
+
+        return {
+            "items": compact_items,
+            "compartments": list(snapshot.get("compartments") or []),
+            "summary": dict(snapshot.get("summary") or {}),
+            "emptyState": str(snapshot.get("emptyState") or ""),
+            "source": str(snapshot.get("source") or "agent_control_runtime_state"),
+            "summaryCompaction": {
+                "schema": "fluxio.runtime_compartments_compaction.v1",
+                "mode": "bootstrap_index",
+                "itemLimit": CONTROL_ROOM_BOOTSTRAP_RUNTIME_COMPARTMENT_LIMIT,
+                "activityLimit": CONTROL_ROOM_BOOTSTRAP_RUNTIME_ACTIVITY_LIMIT,
+                "messageLimit": CONTROL_ROOM_BOOTSTRAP_RUNTIME_MESSAGE_LIMIT,
+                "detailSource": ".agent_control/runtime_compartments",
+            },
+        }
+
     def build_bootstrap_summary_snapshot(self) -> dict:
         started = time.perf_counter()
         workspaces = self.load_workspaces()
@@ -5508,7 +6266,7 @@ class ControlRoomStore:
                 )
             else:
                 row["contextRoots"] = self._bootstrap_context_roots_placeholder(mission)
-            mission_payload.append(row)
+            mission_payload.append(self._bootstrap_mission_payload(row))
 
         notifications = self._build_notification_feed(
             missions=missions,
@@ -5561,6 +6319,7 @@ class ControlRoomStore:
             "activeMissionCount": active_mission_count,
             "queuedMissionCount": queued_mission_count,
             "blockedMissionCount": blocked_mission_count,
+            "blockingMetricsSince": self.blocking_metrics_since(),
             "attentionMissionCount": attention_mission_count,
             "runtimeBudgetAttentionMissionCount": runtime_budget_attention_mission_count,
             "schedulingQueueCount": scheduling_queue_count,
@@ -5598,7 +6357,10 @@ class ControlRoomStore:
             setup_health=bootstrap_setup_health,
             storage_bridge={},
             provider_auth_presence=provider_auth_presence,
-            item_limit=12,
+            item_limit=CONTROL_ROOM_BOOTSTRAP_RUNTIME_COMPARTMENT_LIMIT,
+        )
+        bootstrap_runtime_compartments_payload = self._bootstrap_runtime_compartments_payload(
+            bootstrap_runtime_compartments
         )
         integration_readiness = build_integration_readiness_snapshot(
             self.root,
@@ -5638,7 +6400,7 @@ class ControlRoomStore:
             "projectProgressHistory": project_progress_history,
             "liveControlState": live_control_state,
             "bridgeLab": connected_apps_snapshot,
-            "runtimeCompartments": bootstrap_runtime_compartments,
+            "runtimeCompartments": bootstrap_runtime_compartments_payload,
             "integrationReadiness": integration_readiness,
             "missionLaunchShortcuts": mission_launch_shortcuts[:CONTROL_ROOM_VISIBLE_LAUNCH_SHORTCUT_LIMIT],
             "providers": {
@@ -5688,7 +6450,7 @@ class ControlRoomStore:
                     "activity": 24,
                     "notifications": 24,
                     "overnightDigest": 1,
-                    "runtimeCompartments": 12,
+                    "runtimeCompartments": CONTROL_ROOM_BOOTSTRAP_RUNTIME_COMPARTMENT_LIMIT,
                     "projectProgressHistory": len(project_progress_history.get("projects") or []),
                     "workspaces": len(workspace_payload),
                     "bootstrapMissionLimit": CONTROL_ROOM_BOOTSTRAP_MISSION_LIMIT,
@@ -6467,11 +7229,14 @@ class ControlRoomStore:
                 mission
                 for mission in other_rows
                 if mission.state.status not in TERMINAL_MISSION_STATUSES
-                and not _mission_releases_workspace_slot(mission)
                 and (
+                    # Blocked/needs_approval release the local slot but still block dependents.
                     mission.state.status in {"blocked", "needs_approval"}
-                    or _mission_runtime_budget_exhausted(mission)
                     or mission.proof.pending_approvals
+                    or (
+                        not _mission_releases_workspace_slot(mission)
+                        and _mission_runtime_budget_exhausted(mission)
+                    )
                 )
             ]
             if other_active:
@@ -7046,6 +7811,11 @@ class ControlRoomStore:
             root=self.root,
         )
         mark_section("proof_digest")
+        mission_run_read_model = self._mission_run_read_model_payload(
+            mission,
+            root=self.root,
+        )
+        mark_section("mission_run_read_model")
         context_roots = self._mission_context_roots_payload(
             mission,
             workspace=workspace,
@@ -7080,6 +7850,7 @@ class ControlRoomStore:
             "agentMessages": agent_messages,
             "proofDigest": proof_digest,
             "artifactGate": artifact_gate,
+            "missionRun": mission_run_read_model,
             "contextRoots": context_roots,
             "nextAction": self._next_mission_detail_action(
                 mission,
@@ -7811,7 +8582,12 @@ class ControlRoomStore:
         )
         elapsed_runtime_seconds = max(0, int(mission.state.elapsed_runtime_seconds or 0))
         remaining_runtime_seconds = max(0, int(mission.state.remaining_runtime_seconds or 0))
-        max_runtime_seconds = max(0, int(mission.run_budget.max_runtime_seconds or 0))
+        budget_enforced = mission_runtime_budget_enforced(mission)
+        max_runtime_seconds = (
+            max(0, int(mission.run_budget.max_runtime_seconds or 0))
+            if budget_enforced
+            else 0
+        )
         stored_max_runtime_seconds = max_runtime_seconds
         runtime_lanes = _runtime_lane_rows_for_mission(mission, latest_session)
         has_explicit_route_contract = bool(
@@ -7930,6 +8706,7 @@ class ControlRoomStore:
             "remainingSeconds": remaining_runtime_seconds,
             "maxRuntimeSeconds": max_runtime_seconds,
             "timeBudgetStatus": mission.state.time_budget_status,
+            "runtimeBudgetEnforced": budget_enforced,
             "signalCounts": activity_progress_payload.get("signalCounts", {}),
             "nextAction": (
                 "Extend the runtime budget or resume with a fresh budget before treating this mission as unattended."
@@ -7956,6 +8733,7 @@ class ControlRoomStore:
             "remainingRuntimeSeconds": remaining_runtime_seconds,
             "maxRuntimeSeconds": max_runtime_seconds,
             "timeBudgetStatus": mission.state.time_budget_status,
+            "runtimeBudgetEnforced": budget_enforced,
             "liveProgress": progress_payload,
             "executionScope": ControlRoomStore._summary_execution_scope_payload(
                 mission.execution_scope
@@ -8030,6 +8808,130 @@ class ControlRoomStore:
             for item in mission.delegated_runtime_sessions[-8:]
         ]
         return payload
+
+    @staticmethod
+    def _mission_run_read_model_payload(
+        mission: Mission,
+        *,
+        root: Path,
+        receipt_limit: int = 20,
+    ) -> dict:
+        layout = build_mission_run_artifact_layout(root, mission.mission_id, create=False)
+        layout_payload = asdict(layout)
+        snapshot_path = Path(layout.snapshots_dir) / "mission_run.json"
+        snapshot = _load_json_file(snapshot_path)
+        snapshot_valid = (
+            isinstance(snapshot, dict)
+            and str(snapshot.get("schema_version") or snapshot.get("schema") or "").startswith("fluxio.mission_run.")
+            and str(snapshot.get("mission_id") or "") == mission.mission_id
+        )
+        snapshot_payload = snapshot if snapshot_valid else {}
+        receipts = load_mission_receipts(
+            Path(layout.receipts_jsonl),
+            limit=receipt_limit,
+            mission_id=mission.mission_id,
+        )
+        latest_receipt = receipts[-1] if receipts else {}
+        flight_recorder_snapshot_path = (
+            root
+            / ".agent_control"
+            / "mission_runs"
+            / mission.mission_id
+            / "flight_recorder"
+            / "snapshot.json"
+        )
+        flight_recorder = ControlRoomStore._compact_flight_recorder_payload(
+            _load_json_file(flight_recorder_snapshot_path),
+            snapshot_path=flight_recorder_snapshot_path,
+        )
+        legacy_phase = str(mission.state.current_cycle_phase or "").strip() or "preflight"
+        legacy_status = str(mission.state.status or "").strip() or "draft"
+        mission_run_id = (
+            str(snapshot_payload.get("mission_run_id") or "").strip()
+            if snapshot_valid
+            else f"legacy_{mission.mission_id}"
+        )
+        current_phase = (
+            str(snapshot_payload.get("current_phase") or "").strip()
+            if snapshot_valid
+            else legacy_phase
+        ) or legacy_phase
+        status = (
+            str(snapshot_payload.get("status") or "").strip()
+            if snapshot_valid
+            else legacy_status
+        ) or legacy_status
+        receipt_refs = snapshot_payload.get("receipts") if snapshot_valid else []
+        if not isinstance(receipt_refs, list):
+            receipt_refs = []
+        return {
+            "schema": "fluxio.mission_run_read_model.v1",
+            "source": "mission_run_snapshot" if snapshot_valid else "legacy_missions_json",
+            "migrationRequired": False,
+            "missionRunId": mission_run_id,
+            "missionId": mission.mission_id,
+            "workspaceId": mission.workspace_id,
+            "objective": mission.objective,
+            "status": status,
+            "currentPhase": current_phase,
+            "runtimeId": str(snapshot_payload.get("runtime_id") or mission.runtime_id) if snapshot_valid else mission.runtime_id,
+            "runProfile": str(snapshot_payload.get("run_profile") or mission.run_budget.mode or "") if snapshot_valid else mission.run_budget.mode,
+            "host": {
+                "preferred": str(snapshot_payload.get("preferred_host") or mission.state.preferred_host or ""),
+                "assigned": str(snapshot_payload.get("assigned_host") or mission.state.assigned_host or ""),
+                "locality": str(snapshot_payload.get("host_locality") or mission.state.host_locality or ""),
+                "leaseId": str(snapshot_payload.get("lease_id") or mission.state.host_lease_id or ""),
+                "leaseStatus": str(snapshot_payload.get("lease_status") or mission.state.lease_status or ""),
+            },
+            "artifactLayout": layout_payload,
+            "receiptCount": len(receipts),
+            "receipts": receipts[-receipt_limit:],
+            "receiptRefs": receipt_refs[-receipt_limit:],
+            "latestReceipt": latest_receipt,
+            "flightRecorder": flight_recorder,
+            "proofGaps": list(snapshot_payload.get("proof_gaps") or mission.proof.blocked_by or []) if snapshot_valid else list(mission.proof.blocked_by),
+            "changedFiles": list(snapshot_payload.get("changed_files") or mission.proof.changed_files or [])[-40:] if snapshot_valid else list(mission.proof.changed_files)[-40:],
+            "snapshotPath": str(snapshot_path),
+            "snapshotPresent": snapshot_valid,
+            "nextAction": (
+                "Read the latest mission-run receipts for phase truth."
+                if receipts
+                else "No mission-run receipts have been recorded yet; showing legacy mission state."
+            ),
+        }
+
+    @staticmethod
+    def _compact_flight_recorder_payload(snapshot: dict, *, snapshot_path: Path) -> dict:
+        if not isinstance(snapshot, dict) or snapshot.get("schema") != "fluxio.mission_flight_recorder_snapshot.v1":
+            return {
+                "schema": "fluxio.mission_flight_recorder_read_model.v1",
+                "present": False,
+                "snapshotPath": str(snapshot_path),
+                "events": [],
+                "eventCount": 0,
+            }
+        events = snapshot.get("events") if isinstance(snapshot.get("events"), list) else []
+        return {
+            "schema": "fluxio.mission_flight_recorder_read_model.v1",
+            "present": True,
+            "snapshotPath": str(snapshot_path),
+            "generatedAt": str(snapshot.get("generatedAt") or ""),
+            "currentPhase": str(snapshot.get("currentPhase") or ""),
+            "runtimeCommand": str(snapshot.get("runtimeCommand") or "")[:500],
+            "cwd": str(snapshot.get("cwd") or "")[:240],
+            "envStatus": snapshot.get("envStatus") if isinstance(snapshot.get("envStatus"), dict) else {},
+            "processIds": list(snapshot.get("processIds") or [])[:20],
+            "leaseId": str(snapshot.get("leaseId") or "")[:120],
+            "heartbeatAgeSeconds": snapshot.get("heartbeatAgeSeconds"),
+            "queueReason": str(snapshot.get("queueReason") or "")[:240],
+            "stdoutTail": str(snapshot.get("stdoutTail") or "")[-1000:],
+            "stderrTail": str(snapshot.get("stderrTail") or "")[-1000:],
+            "changedFiles": list(snapshot.get("changedFiles") or [])[-80:],
+            "verifierResult": snapshot.get("verifierResult") if isinstance(snapshot.get("verifierResult"), dict) else {},
+            "nextRecoveryAction": str(snapshot.get("nextRecoveryAction") or "")[:300],
+            "eventCount": int(snapshot.get("eventCount") or len(events)),
+            "events": events[-20:],
+        }
 
     @staticmethod
     def _compact_mission_proof_payload(proof: MissionProof | dict | None) -> dict:
@@ -8995,7 +9897,13 @@ class ControlRoomStore:
                 or text == "file read completed."
             )
 
-        if root and mission.state.status not in TERMINAL_MISSION_STATUSES:
+        should_hydrate_live_transcript = str(mission.state.status or "").strip().lower() in {
+            "running",
+            "queued",
+            "launching",
+            "waiting_for_approval",
+        }
+        if root and should_hydrate_live_transcript:
             try:
                 transcript = ControlRoomStore._mission_runtime_transcript_payload(
                     mission,
@@ -9053,7 +9961,7 @@ class ControlRoomStore:
         if latest_event_message:
             return latest_event_message, latest_event_source
 
-        if root and mission.state.status not in TERMINAL_MISSION_STATUSES:
+        if root and should_hydrate_live_transcript:
             for item in reversed(_mission_runtime_output_evidence_items(mission)):
                 message = str(item.get("detail") or "").strip()
                 if not low_signal(message):
@@ -9095,12 +10003,42 @@ class ControlRoomStore:
     ) -> list[dict]:
         notifications: list[dict] = []
         hydration_store = ControlRoomStore(root) if root is not None else None
+        live_mission_ids = {mission.mission_id for mission in missions}
+        runtime_hydration_mission_ids = {
+            mission.mission_id
+            for mission in missions
+            if not mission.delegated_runtime_sessions
+            and str(mission.state.status or "").strip().lower()
+            in {"running", "queued", "launching", "waiting_for_approval"}
+        }
+        recovered_sessions_by_mission = (
+            hydration_store._delegated_sessions_by_workflow_mission(
+                runtime_hydration_mission_ids
+            )
+            if hydration_store is not None and runtime_hydration_mission_ids
+            else {}
+        )
+        blocking_cutoff = (
+            _parse_iso_datetime(hydration_store.blocking_metrics_since() or "")
+            if hydration_store is not None
+            else None
+        )
+
+        def belongs_to_current_window(item: dict) -> bool:
+            mission_id = str(item.get("missionId") or item.get("mission_id") or "").strip()
+            if mission_id and mission_id != "control_room" and mission_id not in live_mission_ids:
+                return False
+            if blocking_cutoff is None:
+                return True
+            timestamp = _parse_iso_datetime(
+                str(item.get("detectedAt") or item.get("timestamp") or item.get("createdAt") or "")
+            )
+            return timestamp is None or timestamp >= blocking_cutoff
+
         for mission in missions:
             notification_mission = mission
             if hydration_store is not None and not mission.delegated_runtime_sessions:
-                recovered_sessions = hydration_store._delegated_sessions_for_workflow_mission(
-                    mission.mission_id
-                )
+                recovered_sessions = recovered_sessions_by_mission.get(mission.mission_id, [])
                 if recovered_sessions:
                     notification_mission = replace(
                         mission,
@@ -9205,6 +10143,8 @@ class ControlRoomStore:
             if isinstance(watchdog_report, dict)
             else []
         )[:6]:
+            if not belongs_to_current_window(problem):
+                continue
             severity = str(problem.get("severity") or "info")
             agent_message = str(problem.get("firstStep") or problem.get("detail") or "").strip()
             notifications.append(
@@ -9223,6 +10163,8 @@ class ControlRoomStore:
                 }
             )
         for event in activity[:limit]:
+            if not belongs_to_current_window(event):
+                continue
             event_kind = str(event.get("kind") or "activity")
             if event_kind == "mission.runtime_cycle":
                 continue
@@ -9454,20 +10396,44 @@ class ControlRoomStore:
         suffix = match.group("suffix") or ""
         return prefix, release, suffix
 
+    @staticmethod
+    def _path_identity_key(raw_path: str | Path) -> str:
+        """Return a platform-normalized key for filesystem identity comparisons.
+
+        Windows runners can expose one directory through both its long name and
+        an 8.3 alias.  Resolve the path before comparing so release re-anchoring
+        is based on the directory identity rather than its current spelling.
+        """
+
+        try:
+            resolved = Path(raw_path).expanduser().resolve()
+        except OSError:
+            resolved = Path(raw_path).expanduser()
+        return os.path.normcase(os.path.normpath(str(resolved)))
+
     def _reanchor_release_workspaces(self, workspaces: list[WorkspaceProfile]) -> bool:
         current = self._split_release_path(str(self.root))
         if not current:
             return False
         current_prefix, current_release, _ = current
+        current_prefix_key = self._path_identity_key(current_prefix)
         changed = False
         for workspace in workspaces:
             parsed = self._split_release_path(workspace.root_path)
             if not parsed:
                 continue
             prefix, release, suffix = parsed
-            if prefix != current_prefix or release == current_release:
+            if (
+                self._path_identity_key(prefix) != current_prefix_key
+                or os.path.normcase(release) == os.path.normcase(current_release)
+            ):
                 continue
-            next_root = f"{current_prefix}{current_release}{suffix}"
+            current_release_root = Path(current_prefix) / current_release
+            next_root = str(
+                current_release_root / Path(suffix.lstrip("/\\"))
+                if suffix
+                else current_release_root
+            )
             if workspace.root_path != next_root:
                 workspace.root_path = next_root
                 workspace.workspace_type = detect_workspace_type(Path(next_root))
@@ -9699,7 +10665,9 @@ def build_mission_loop_snapshot(mission: Mission) -> dict:
         "runtimeAutonomy": _runtime_autonomy_for_mission(mission),
         "routeChangeCount": mission.state.route_change_count,
         "parallelAgents": mission.state.parallel_agents,
+        "observationCount": mission.state.observation_count,
         "mergePolicy": mission.state.merge_policy,
+        "crossMissionAwareness": mission.state.cross_mission_awareness,
         "blocker": {} if mission.state.status in TERMINAL_MISSION_STATUSES else mission.state.blocker_classification,
         "providerTruth": mission.state.provider_runtime_truth,
         "codeExecution": mission.state.code_execution,
@@ -9851,27 +10819,31 @@ def _plan_revision_value(revision: object, key: str) -> str:
 
 
 def _provider_auth_presence_cache_key() -> tuple[tuple[str, str], ...]:
-    return tuple(
-        sorted(
-            (
-                name,
-                str(os.environ.get(name, "")),
-            )
-            for name in {
-                *PROVIDER_ENV_HINTS.values(),
-                "CODEX_HOME",
-                "FLUXIO_DISABLE_WSL_AUTH_DISCOVERY",
-                "FLUXIO_MINIMAX_OPENCLAW_OAUTH_PRESENT",
-                "FLUXIO_OPENAI_CODEX_OAUTH_PRESENT",
-                "FLUXIO_RUNTIME_HOME",
-                "HERMES_AUTH_STORE",
-                "HERMES_HOME",
-                "HOME",
-                "OPENCLAW_STATE_DIR",
-                "SYNTELOS_RUNTIME_HOME",
-            }
-        )
-    )
+    rows = [
+        (name, str(os.environ.get(name, "")))
+        for name in {
+            *PROVIDER_ENV_HINTS.values(),
+            "CODEX_HOME",
+            "FLUXIO_DISABLE_WSL_AUTH_DISCOVERY",
+            "FLUXIO_PROVIDER_ENV_FILE",
+            "FLUXIO_MINIMAX_OPENCLAW_OAUTH_PRESENT",
+            "FLUXIO_OPENAI_CODEX_OAUTH_PRESENT",
+            "FLUXIO_RUNTIME_HOME",
+            "HERMES_AUTH_STORE",
+            "HERMES_HOME",
+            "HOME",
+            "OPENCLAW_STATE_DIR",
+            "SYNTELOS_RUNTIME_HOME",
+        }
+    ]
+    for path in _provider_env_file_candidates():
+        try:
+            stat = path.stat()
+            fingerprint = f"{stat.st_mtime_ns}:{stat.st_size}"
+        except OSError:
+            fingerprint = "missing"
+        rows.append((f"provider-env-file:{path}", fingerprint))
+    return tuple(sorted(rows))
 
 
 def _provider_auth_presence_from_env_files() -> dict[str, bool]:
@@ -11036,6 +12008,27 @@ def _is_locked_copy_error(error: OSError) -> bool:
     )
 
 
+def _is_transient_replace_lock_error(error: OSError) -> bool:
+    """Windows atomic rename can fail briefly while antivirus or indexers hold the target."""
+    if _is_locked_copy_error(error):
+        return True
+    winerror = getattr(error, "winerror", None)
+    if winerror in {5, 13, 32, 33}:
+        return True
+    if isinstance(error, PermissionError) or error.errno in {13, EBUSY, ETXTBSY}:
+        return True
+    message = str(error).strip().lower()
+    return any(
+        token in message
+        for token in (
+            "permission denied",
+            "access is denied",
+            "temporary windows file lock",
+            "file lock",
+        )
+    )
+
+
 def _route_row_for_phase(
     mission: Mission,
     phase: str,
@@ -11488,9 +12481,16 @@ def refresh_mission_runtime_state(
     if not prompts:
         mission.proof.pending_approvals = []
     if refreshed_sessions:
+        latest_session = refreshed_sessions[-1]
         mission.state.last_runtime_event = (
-            refreshed_sessions[-1].last_event or mission.state.last_runtime_event
+            latest_session.last_event or mission.state.last_runtime_event
         )
+        mission.state.preferred_host = latest_session.preferred_host
+        mission.state.assigned_host = latest_session.assigned_host
+        mission.state.host_lease_id = latest_session.host_lease_id
+        mission.state.host_locality = latest_session.host_locality
+        mission.state.lease_status = latest_session.lease_status
+        mission.state.worker_heartbeat_at = latest_session.worker_heartbeat_at
 
     terminal_unacknowledged = [
         item
@@ -11700,7 +12700,11 @@ def _approval_receipt_key(mission: Mission) -> str:
 
 
 def _maybe_send_approval_receipt(mission: Mission, root: Path) -> bool:
-    if mission.state.status != "needs_approval":
+    if str(mission.state.status or "").strip().lower() not in {
+        "needs_approval",
+        "awaiting-approval",
+        "awaiting_approval",
+    }:
         return False
     if not mission.state.pending_approval_payload:
         return False
@@ -11712,29 +12716,48 @@ def _maybe_send_approval_receipt(mission: Mission, root: Path) -> bool:
     payload = mission.state.pending_approval_payload
     prompt = str(payload.get("prompt") or mission.proof.summary or "Approval required.")
     risk_level = str(payload.get("risk_level") or payload.get("riskLevel") or "medium")
-    receipt = send_approval_escalation_receipt(
-        mission_id=mission.mission_id,
-        prompt=prompt,
-        risk_level=risk_level,
-        escalation_policy=asdict(mission.escalation_policy),
-        root=root,
-        dry_run=os.environ.get("FLUXIO_DELIVERY_RECEIPT_DRY_RUN", "0") == "1",
-    )
+    if mission.escalation_policy.delivery_ready:
+        receipt = send_approval_escalation_receipt(
+            mission_id=mission.mission_id,
+            prompt=prompt,
+            risk_level=risk_level,
+            escalation_policy=asdict(mission.escalation_policy),
+            root=root,
+            dry_run=os.environ.get("FLUXIO_DELIVERY_RECEIPT_DRY_RUN", "0") == "1",
+        )
+    else:
+        receipt = record_delivery_receipt(
+            root,
+            mission_id=mission.mission_id,
+            channel="browser",
+            destination="control-room",
+            event_kind="approval.required",
+            event_message=prompt,
+            status="skipped",
+            error_message="delivery_not_ready",
+            producer="mission_control",
+            transport_provider="browser",
+        )
+    sent_at = getattr(receipt, "sent_at", "") or utc_now_iso()
+    status = getattr(receipt, "status", "") or "attempted"
+    error_message = getattr(receipt, "error_message", "") or ""
     mission.escalation_policy.delivery_receipts = (
         existing
         + [
             {
                 "approvalKey": receipt_key,
-                "receiptId": receipt.receipt_id,
-                "status": receipt.status,
-                "channel": receipt.channel,
-                "sentAt": receipt.sent_at,
-                "error": receipt.error_message,
+                "receiptId": getattr(receipt, "receipt_id", "") or "",
+                "status": status,
+                "channel": getattr(receipt, "channel", "") or mission.escalation_policy.channel,
+                "sentAt": sent_at,
+                "error": error_message,
             }
         ]
     )[-20:]
-    mission.escalation_policy.last_sent_at = receipt.sent_at
-    mission.escalation_policy.last_error = receipt.error_message or None
+    mission.escalation_policy.delivery_ready = False
+    mission.escalation_policy.pending_count = 0
+    mission.escalation_policy.last_sent_at = sent_at
+    mission.escalation_policy.last_error = error_message
     return True
 
 
@@ -11844,6 +12867,19 @@ def mission_time_budget_window(
     current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     started_at = _parse_iso_datetime(mission.created_at) or current_time
     elapsed_seconds = max(0, round((current_time - started_at).total_seconds()))
+    budget_enforced = mission_runtime_budget_enforced(mission)
+    if not budget_enforced:
+        return {
+            "startedAt": started_at.isoformat(),
+            "deadlineAt": None,
+            "maxRuntimeSeconds": 0,
+            "elapsedSeconds": max(
+                elapsed_seconds,
+                max(0, int(mission.state.elapsed_runtime_seconds or 0)),
+            ),
+            "remainingSeconds": 0,
+            "enforced": False,
+        }
 
     deadline_at = _parse_iso_datetime(mission.run_budget.deadline_at)
     max_runtime_seconds = max(0, int(mission.run_budget.max_runtime_seconds or 0))
@@ -11886,6 +12922,7 @@ def mission_time_budget_window(
         "maxRuntimeSeconds": max_runtime_seconds,
         "elapsedSeconds": elapsed_seconds,
         "remainingSeconds": remaining_seconds,
+        "enforced": True,
     }
 
 
@@ -11897,6 +12934,7 @@ def _time_budget_snapshot_for_mission(mission: Mission) -> dict:
     remaining_seconds = int(budget_window["remainingSeconds"])
     pause_reason = _pause_reason_for_mission(mission, delegated)
     stored_time_budget_status = str(mission.state.time_budget_status or "").strip().lower()
+    budget_enforced = bool(budget_window.get("enforced"))
 
     terminal_unacknowledged = any(
         item.status in {"completed", "failed"} and not item.acknowledged
@@ -11905,6 +12943,8 @@ def _time_budget_snapshot_for_mission(mission: Mission) -> dict:
 
     if mission.state.status in TERMINAL_MISSION_STATUSES:
         status = mission.state.status
+    elif not budget_enforced:
+        status = "unlimited"
     elif pause_reason == "runtime_budget":
         status = "budget_exhausted"
     elif mission.state.status == "needs_approval":
@@ -11944,6 +12984,7 @@ def _time_budget_snapshot_for_mission(mission: Mission) -> dict:
         "remainingSeconds": remaining_seconds,
         "status": status,
         "lastPauseReason": pause_reason,
+        "enforced": budget_enforced,
     }
 
 
@@ -11979,7 +13020,9 @@ def _pause_reason_for_mission(
     }:
         raw_reason = mission.state.last_budget_pause_reason or ""
     if raw_reason == "runtime_budget":
-        return "Runtime budget exhausted."
+        if mission_runtime_budget_enforced(mission):
+            return "Runtime budget exhausted."
+        raw_reason = ""
     if raw_reason in {"verification_failed", "verification_failure"} or mission.state.status == "verification_failed":
         summary = mission.state.last_verification_summary or _verification_summary_for_mission(mission, "failed")
         return summary or "Verification failed."
@@ -12002,6 +13045,11 @@ def _pause_reason_for_mission(
             return mission.state.queue_reason or "Mission is queued behind another active mission."
         return "Mission is queued and ready to start."
     if mission.state.status == "blocked":
+        if (
+            str(mission.state.last_error or "").strip().lower() == "runtime_budget"
+            and not mission_runtime_budget_enforced(mission)
+        ):
+            return "Legacy implicit runtime timer is not enforced; resume is available."
         return mission.state.last_error or "Mission is paused and needs operator attention."
     return ""
 
@@ -12971,6 +14019,7 @@ def _build_autonomous_workflow_record(
             "remainingSeconds": mission.state.remaining_runtime_seconds,
             "status": mission.state.time_budget_status,
             "runUntilBehavior": mission.run_budget.run_until_behavior,
+            "enforced": mission_runtime_budget_enforced(mission),
         },
         "executionScope": asdict(mission.execution_scope),
         "executionPolicy": asdict(mission.execution_policy),
@@ -13648,6 +14697,8 @@ def build_integration_readiness_snapshot(
     hermes_mission_evidence: dict | None = None,
     proof_scan_deferred: bool = False,
 ) -> dict:
+    from .app_capability_standard import build_connected_apps_snapshot
+
     root = root.resolve()
     missions = missions or []
     connected_apps_snapshot = connected_apps_snapshot or build_connected_apps_snapshot(root)
@@ -13924,7 +14975,9 @@ def _verify_release_artifact_ci_contract(root: Path) -> tuple[bool, str]:
     workflow_text = workflow_path.read_text(encoding="utf-8", errors="ignore")
     required_snippets = (
         "npm run frontend:build",
-        "npm run verify:long-history",
+        "npm run verify:live-data",
+        "npm run tauri build -- --no-sign",
+        "npm run verify:production-gate:ci",
         "npm run verify:release-artifacts",
         "actions/upload-artifact",
         ".agent_control/proof_digests/ci-release-proof.md",
@@ -13934,7 +14987,10 @@ def _verify_release_artifact_ci_contract(root: Path) -> tuple[bool, str]:
     missing = [snippet for snippet in required_snippets if snippet not in workflow_text]
     if missing:
         return False, "release-proof CI is missing required release evidence stages."
-    return True, "release-proof CI builds, runs long-history proof, archives proof artifacts, and uploads evidence."
+    return True, (
+        "release-proof CI builds web and desktop artifacts, verifies the live-data "
+        "and production contracts, archives proof artifacts, and uploads evidence."
+    )
 
 
 def _verify_public_web_distribution_contract(root: Path) -> tuple[bool, str]:
@@ -13996,13 +15052,15 @@ def _verify_self_improvement_evidence_contract(root: Path) -> tuple[bool, str]:
         "fluxio.self_improvement_evidence.v1" in verifier_text
         and "verify_self_improvement_evidence.py" in command
         and "--write" in command
-        and "npm run verify:self-improvement" in workflow_text
         and ".agent_control/self_improvement_evidence/**" in workflow_text
         and "self_improvement_evidence" in archive_text
     )
     if not required:
         return False, "self-improvement evidence is not archived by the release-proof path."
-    return True, "Self-improvement evidence is measured, written, and archived with release proof."
+    return True, (
+        "Self-improvement evidence is measured on stateful runtimes and remains "
+        "available to the release archive without requiring private history in clean CI."
+    )
 
 
 def _vite_targets_web_root(vite_text: str) -> bool:
@@ -14317,7 +15375,17 @@ def _runtime_lane_rows_for_mission(mission: Mission, session: DelegatedRuntimeSe
     ]
     lanes: list[dict] = []
     seen_roles: set[str] = set()
-    for role in ("planner", "backend", "frontend", "executor", "verifier"):
+    explicit_roles = {
+        str(item.get("role") or "").strip().lower()
+        for item in route_rows
+        if isinstance(item, dict)
+    }
+    ordered_roles = ["planner"]
+    ordered_roles.extend(
+        role for role in ("backend", "frontend") if role in explicit_roles
+    )
+    ordered_roles.extend(["executor", "verifier"])
+    for role in ordered_roles:
         latest_control_receipt = next(
             (
                 item
@@ -14983,6 +16051,8 @@ def _build_runtime_compartments_snapshot(
 
 
 def _build_bootstrap_connected_apps_snapshot(root: Path) -> dict:
+    from .app_capability_standard import load_mock_manifests
+
     sessions: list[dict] = []
     try:
         manifests = load_mock_manifests(root)
@@ -18356,6 +19426,8 @@ def _artifact_api_url(path: Path) -> str:
 SAFE_ARTIFACT_SUFFIXES = {
     ".apng",
     ".avif",
+    ".csv",
+    ".docx",
     ".gif",
     ".jpeg",
     ".jpg",
@@ -18363,10 +19435,13 @@ SAFE_ARTIFACT_SUFFIXES = {
     ".jsonl",
     ".log",
     ".md",
+    ".pdf",
     ".png",
+    ".pptx",
     ".svg",
     ".txt",
     ".webp",
+    ".xlsx",
 }
 
 
@@ -18393,7 +19468,7 @@ def _recover_evidence_path(root: Path, raw_path: object) -> Path:
                 resolved = candidate.resolve()
             except OSError:
                 continue
-            if not resolved.exists():
+            if not resolved.is_absolute() or not resolved.exists():
                 continue
             key = str(resolved)
             if key in seen_direct:

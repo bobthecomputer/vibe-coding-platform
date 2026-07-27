@@ -28,7 +28,7 @@ class ImagePlaygroundFrontendTests(unittest.TestCase):
 
     def test_custom_image_provider_adapter_can_be_registered_and_invoked(self) -> None:
         self.assert_node_ok(
-            """
+            r"""
             import assert from 'node:assert/strict';
             import { DEFAULT_IMAGE_PROJECT } from './web/src/fluxio/imagePlaygroundState.js';
             import {
@@ -142,7 +142,7 @@ class ImagePlaygroundFrontendTests(unittest.TestCase):
             const shellSource = fs.readFileSync('./web/src/fluxio/FluxioShell.jsx', 'utf8');
             const referenceShellSource = fs.readFileSync('./web/src/fluxio/FluxioReferenceShell.jsx', 'utf8');
 
-            assert.equal(shellSource.includes('defaultRuntime: "openclaw"'), true);
+            assert.equal(shellSource.includes('defaultRuntime: "hermes"'), true);
             assert.equal(shellSource.includes('OpenClaw'), true);
             assert.equal(shellSource.includes('Hermes'), true);
             assert.equal(referenceShellSource.includes('FluxioImagesSurface'), true);
@@ -367,7 +367,7 @@ class ImagePlaygroundFrontendTests(unittest.TestCase):
 
     def test_keyboard_jump_trail_caps_entries_and_formats_cross_scope_rows(self) -> None:
         self.assert_node_ok(
-            """
+            r"""
             import assert from 'node:assert/strict';
             import { appendKeyboardJumpTrail, formatKeyboardJumpTrailEntry, formatKeyboardJumpTrailTooltip } from './web/src/fluxio/imagePlaygroundState.js';
 
@@ -457,10 +457,10 @@ class ImagePlaygroundFrontendTests(unittest.TestCase):
         shell_source = (ROOT / "web/src/fluxio/FluxioShell.jsx").read_text(encoding="utf-8")
         backend_source = (ROOT / "src/grant_agent/web_backend.py").read_text(encoding="utf-8")
 
-        self.assertIn('defaultRuntime: "openclaw"', shell_source)
-        self.assertIn('runtime: "openclaw"', shell_source)
+        self.assertIn('defaultRuntime: "hermes"', shell_source)
+        self.assertIn('runtime: "hermes"', shell_source)
         self.assertIn('<option value="hermes">Hermes</option>', shell_source)
-        self.assertIn('missionForm.runtime || "openclaw"', shell_source)
+        self.assertIn('missionForm.runtime || "hermes"', shell_source)
         self.assertIn('image_playground_readiness_command', backend_source)
         self.assertIn('def _image_playground_readiness', backend_source)
         self.assertIn('"hasOpenAiApiKey"', backend_source)

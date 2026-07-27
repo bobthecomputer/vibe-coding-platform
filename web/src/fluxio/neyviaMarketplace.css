@@ -1,0 +1,746 @@
+.neyvia-overlay[data-neyvia-panel="marketplace"] {
+  --market-bg: #0c0d10;
+  --market-surface: #14161a;
+  --market-surface-raised: #1b1e23;
+  --market-border: #30343b;
+  --market-text: #f5f7fa;
+  --market-muted: #aeb4bd;
+  --market-accent: #dce8ff;
+  --market-accent-ink: #11151d;
+  --market-good: #8fe0ad;
+  --market-warn: #f0c77b;
+  --market-blocked: #ff9d9d;
+}
+
+.fluxos-shell[data-neyvia-appearance="light"]
+  .neyvia-overlay[data-neyvia-panel="marketplace"] {
+  --market-bg: #f4f5f7;
+  --market-surface: #ffffff;
+  --market-surface-raised: #eef0f3;
+  --market-border: #c8cdd5;
+  --market-text: #15171b;
+  --market-muted: #4f5661;
+  --market-accent: #1f3f73;
+  --market-accent-ink: #ffffff;
+  --market-good: #176b3a;
+  --market-warn: #805100;
+  --market-blocked: #9b2525;
+}
+
+.neyvia-marketplace-dialog {
+  background: var(--market-bg);
+  color: var(--market-text);
+}
+
+.neyvia-marketplace-dialog > header {
+  border-bottom-color: var(--market-border);
+}
+
+.neyvia-marketplace {
+  display: grid;
+  gap: 16px;
+  min-height: min(680px, calc(100vh - 180px));
+}
+
+.neyvia-marketplace-toolbar,
+.neyvia-marketplace-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.neyvia-marketplace-toolbar {
+  justify-content: space-between;
+}
+
+.neyvia-marketplace-toolbar button,
+.neyvia-marketplace-tabs button,
+.neyvia-marketplace-list button,
+.neyvia-marketplace-activation button {
+  border: 1px solid var(--market-border);
+  background: transparent;
+  color: var(--market-text);
+  border-radius: 8px;
+  font: inherit;
+}
+
+.neyvia-marketplace-toolbar > button,
+.neyvia-marketplace-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 7px 11px;
+}
+
+.neyvia-marketplace-tabs button[aria-selected="true"] {
+  border-color: var(--market-accent);
+  background: var(--market-accent);
+  color: var(--market-accent-ink);
+}
+
+.neyvia-marketplace button:focus-visible,
+.neyvia-marketplace input:focus-visible {
+  outline: 3px solid var(--market-accent);
+  outline-offset: 2px;
+}
+
+.neyvia-marketplace button:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.neyvia-marketplace-disclosure,
+.neyvia-marketplace-errors {
+  border-left: 3px solid var(--market-border);
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--market-surface-raised) 78%, transparent);
+}
+
+.neyvia-marketplace-disclosure[data-tone="warn"] {
+  border-left-color: var(--market-warn);
+}
+
+.neyvia-marketplace-disclosure strong,
+.neyvia-marketplace-disclosure p,
+.neyvia-marketplace-errors p {
+  margin: 0;
+}
+
+.neyvia-marketplace-disclosure p,
+.neyvia-marketplace-errors p {
+  margin-top: 3px;
+  color: var(--market-muted);
+  font-size: 0.82rem;
+}
+
+.neyvia-marketplace-errors {
+  border-left-color: var(--market-blocked);
+}
+
+.neyvia-marketplace-summary {
+  display: flex;
+  gap: 22px;
+  padding: 4px 0 14px;
+  border-bottom: 1px solid var(--market-border);
+}
+
+.neyvia-marketplace-summary > div {
+  display: grid;
+  gap: 1px;
+}
+
+.neyvia-marketplace-summary strong {
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.neyvia-marketplace-summary span,
+.neyvia-marketplace-kicker {
+  color: var(--market-muted);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.neyvia-marketplace-search {
+  display: grid;
+  gap: 5px;
+  margin: 14px 0;
+  color: var(--market-muted);
+  font-size: 0.78rem;
+}
+
+.neyvia-marketplace-search input {
+  min-height: 40px;
+  width: min(480px, 100%);
+  border: 1px solid var(--market-border);
+  border-radius: 8px;
+  background: var(--market-surface);
+  color: var(--market-text);
+  padding: 8px 11px;
+  font: inherit;
+}
+
+.neyvia-marketplace-split {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.72fr) minmax(0, 1.28fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.neyvia-marketplace-list,
+.neyvia-marketplace-tools,
+.neyvia-marketplace-permissions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.neyvia-marketplace-list {
+  display: grid;
+  gap: 6px;
+  max-height: 560px;
+  overflow: auto;
+}
+
+.neyvia-marketplace-list button {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  padding: 10px;
+  text-align: left;
+}
+
+.neyvia-marketplace-list button:hover,
+.neyvia-marketplace-list button[aria-current="true"] {
+  border-color: var(--market-accent);
+  background: var(--market-surface-raised);
+}
+
+.neyvia-marketplace-list button > span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.neyvia-marketplace-list small {
+  overflow: hidden;
+  color: var(--market-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.neyvia-marketplace-list em,
+.neyvia-marketplace-status,
+.neyvia-marketplace-gate-heading > span {
+  align-self: start;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 2px 7px;
+  color: var(--market-muted);
+  font-size: 0.7rem;
+  font-style: normal;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.neyvia-marketplace [data-tone="good"] {
+  color: var(--market-good);
+}
+
+.neyvia-marketplace [data-tone="warn"] {
+  color: var(--market-warn);
+}
+
+.neyvia-marketplace [data-tone="blocked"] {
+  color: var(--market-blocked);
+}
+
+.neyvia-marketplace-detail {
+  display: grid;
+  gap: 18px;
+  border-left: 1px solid var(--market-border);
+  padding-left: 18px;
+}
+
+.neyvia-marketplace-detail > header,
+.neyvia-marketplace-section-heading,
+.neyvia-marketplace-gate-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.neyvia-marketplace-detail h3,
+.neyvia-marketplace-detail h4,
+.neyvia-marketplace-gate-heading h3 {
+  margin: 2px 0 0;
+}
+
+.neyvia-marketplace-detail > header p,
+.neyvia-marketplace-detail section > p,
+.neyvia-marketplace-gate-note {
+  margin: 5px 0 0;
+  color: var(--market-muted);
+  font-size: 0.84rem;
+}
+
+.neyvia-marketplace-detail code,
+.neyvia-marketplace-tools code {
+  overflow-wrap: anywhere;
+  color: var(--market-muted);
+  font-size: 0.75rem;
+}
+
+.neyvia-marketplace-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 12px 0;
+  border-block: 1px solid var(--market-border);
+}
+
+.neyvia-marketplace-facts div {
+  display: grid;
+  gap: 3px;
+}
+
+.neyvia-marketplace-facts dt {
+  color: var(--market-muted);
+  font-size: 0.72rem;
+}
+
+.neyvia-marketplace-facts dd {
+  margin: 0;
+  font-weight: 700;
+}
+
+.neyvia-marketplace-evidence {
+  margin-top: 10px;
+  border-top: 1px solid var(--market-border);
+}
+
+.neyvia-marketplace-evidence-row {
+  display: grid;
+  grid-template-columns: 130px minmax(120px, 0.5fr) minmax(0, 1.5fr);
+  gap: 12px;
+  align-items: baseline;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--market-border);
+}
+
+.neyvia-marketplace-evidence-row > span,
+.neyvia-marketplace-evidence-row > p {
+  color: var(--market-muted);
+  font-size: 0.78rem;
+}
+
+.neyvia-marketplace-evidence-row > p {
+  margin: 0;
+}
+
+.neyvia-marketplace-permissions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.neyvia-marketplace-permissions li {
+  border: 1px solid var(--market-border);
+  border-radius: 999px;
+  padding: 4px 8px;
+  color: var(--market-muted);
+  font-size: 0.75rem;
+}
+
+.neyvia-marketplace-activation {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--market-border);
+}
+
+.neyvia-marketplace-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.neyvia-marketplace-activation button {
+  min-height: 38px;
+  padding: 8px 12px;
+}
+
+.neyvia-marketplace-activation button:not(:disabled) {
+  border-color: var(--market-accent);
+  background: var(--market-accent);
+  color: var(--market-accent-ink);
+}
+
+.neyvia-marketplace-activation button[data-marketplace-action="disable"]:not(:disabled),
+.neyvia-marketplace-activation button[data-marketplace-action="rollback"]:not(:disabled) {
+  background: transparent;
+  color: var(--market-text);
+}
+
+.neyvia-marketplace-activation p {
+  margin: 0;
+  color: var(--market-muted);
+  font-size: 0.78rem;
+}
+
+.neyvia-marketplace-action-error {
+  color: var(--market-blocked) !important;
+}
+
+.neyvia-marketplace-install {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--market-border);
+  background: var(--market-surface);
+  border-radius: 10px;
+}
+
+.neyvia-marketplace-install label {
+  display: grid;
+  gap: 4px;
+  color: var(--market-muted);
+  font-size: 0.78rem;
+}
+
+.neyvia-marketplace-install input {
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 1px solid var(--market-border);
+  border-radius: 8px;
+  background: var(--market-surface-raised);
+  color: var(--market-text);
+  font: inherit;
+}
+
+.neyvia-marketplace-install button {
+  justify-self: start;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid var(--market-accent);
+  border-radius: 8px;
+  background: var(--market-accent);
+  color: var(--market-accent-ink);
+  font: inherit;
+}
+
+.neyvia-marketplace-empty {
+  display: grid;
+  place-items: center;
+  min-height: 230px;
+  border: 1px dashed var(--market-border);
+  color: var(--market-muted);
+  text-align: center;
+}
+
+.neyvia-marketplace-empty p {
+  max-width: 44ch;
+  margin: 0;
+  font-size: 0.82rem;
+}
+
+.neyvia-marketplace-gate-heading {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--market-border);
+}
+
+.neyvia-marketplace-gate-note {
+  max-width: 78ch;
+}
+
+.neyvia-marketplace-tools {
+  display: grid;
+  gap: 0;
+  margin: 18px 0;
+  border-top: 1px solid var(--market-border);
+}
+
+.neyvia-marketplace-tools li {
+  display: grid;
+  grid-template-columns: 10px minmax(150px, 0.45fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--market-border);
+}
+
+.neyvia-marketplace-tools li > span {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.neyvia-marketplace-tools p {
+  margin: 2px 0 0;
+  color: var(--market-muted);
+  font-size: 0.76rem;
+}
+
+@media (max-width: 860px) {
+  .neyvia-marketplace-split {
+    grid-template-columns: 1fr;
+  }
+
+  .neyvia-marketplace-list {
+    max-height: 220px;
+  }
+
+  .neyvia-marketplace-detail {
+    border-top: 1px solid var(--market-border);
+    border-left: 0;
+    padding-top: 16px;
+    padding-left: 0;
+  }
+
+  .neyvia-marketplace-evidence-row {
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+}
+
+@media (max-width: 560px) {
+  .neyvia-marketplace-toolbar,
+  .neyvia-marketplace-tabs,
+  .neyvia-marketplace-activation {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .neyvia-marketplace-tabs button {
+    justify-content: center;
+  }
+
+  .neyvia-marketplace-facts {
+    grid-template-columns: 1fr;
+  }
+
+  .neyvia-marketplace-summary {
+    justify-content: space-between;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neyvia-marketplace *,
+  .neyvia-marketplace *::before,
+  .neyvia-marketplace *::after {
+    scroll-behavior: auto;
+    transition: none !important;
+  }
+}
+
+/* Applications tab: the two developer propositions kept visibly distinct. */
+.neyvia-marketplace-propositions {
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+}
+
+.neyvia-marketplace-propositions li {
+  display: grid;
+  gap: 5px;
+  padding: 12px;
+  border: 1px solid var(--neyvia-line, rgba(242, 239, 232, 0.14));
+  border-radius: 12px;
+}
+
+.neyvia-marketplace-propositions li[data-application-kind="ecosystem-native"] {
+  border-color: var(--neyvia-accent, rgba(255, 196, 120, 0.45));
+}
+
+.neyvia-marketplace-propositions p,
+.neyvia-marketplace-propositions small {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.78;
+}
+
+.neyvia-marketplace-propositions code {
+  font-size: 11px;
+  opacity: 0.6;
+  overflow-wrap: anywhere;
+}
+
+.neyvia-marketplace-applications {
+  list-style: none;
+  margin: 8px 0 16px;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.neyvia-marketplace-applications li {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--neyvia-line, rgba(242, 239, 232, 0.12));
+  border-radius: 12px;
+}
+
+.neyvia-marketplace-applications li > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.neyvia-marketplace-applications p {
+  margin: 0;
+  font-size: 12.5px;
+  opacity: 0.8;
+}
+
+.neyvia-marketplace-applications dl {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.neyvia-marketplace-applications dl div {
+  display: grid;
+  grid-template-columns: minmax(120px, auto) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.neyvia-marketplace-applications dt {
+  opacity: 0.55;
+  text-transform: uppercase;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+}
+
+.neyvia-marketplace-applications dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.neyvia-marketplace-application-problems {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: var(--neyvia-warn, #ffb27a);
+}
+
+.neyvia-marketplace-app-catalog {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+  gap: 10px;
+  margin: 14px 0 18px;
+  padding: 0;
+  list-style: none;
+}
+
+.neyvia-marketplace-app-catalog > li {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  grid-template-areas:
+    "icon copy"
+    "actions actions";
+  gap: 10px 12px;
+  min-height: 188px;
+  padding: 14px;
+  border: 1px solid var(--market-border);
+  border-radius: 12px;
+  background: var(--market-surface);
+}
+
+.neyvia-marketplace-app-catalog > li[data-application-installed="true"] {
+  border-color: color-mix(in srgb, var(--market-accent) 48%, var(--market-border));
+  background:
+    linear-gradient(145deg, color-mix(in srgb, var(--market-accent) 8%, transparent), transparent 52%),
+    var(--market-surface);
+}
+
+.neyvia-marketplace-app-icon {
+  grid-area: icon;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid color-mix(in srgb, var(--market-text) 13%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--market-text) 5%, transparent);
+  color: var(--market-text);
+}
+
+.neyvia-marketplace-app-copy {
+  grid-area: copy;
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.neyvia-marketplace-app-copy small {
+  color: var(--market-muted);
+  font-size: 0.66rem;
+  font-weight: 760;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.neyvia-marketplace-app-copy strong {
+  font-size: 0.98rem;
+}
+
+.neyvia-marketplace-app-copy p,
+.neyvia-marketplace-app-copy em {
+  margin: 0;
+  color: var(--market-muted);
+  font-size: 0.76rem;
+  font-style: normal;
+  line-height: 1.45;
+}
+
+.neyvia-marketplace-app-copy em {
+  font-size: 0.68rem;
+  opacity: 0.78;
+}
+
+.neyvia-marketplace-app-actions {
+  grid-area: actions;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: auto;
+}
+
+.neyvia-marketplace-app-actions > span {
+  margin-right: auto;
+  color: var(--market-muted);
+  font-size: 0.68rem;
+  font-weight: 760;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.neyvia-marketplace-app-actions > span[data-tone="good"] {
+  color: var(--market-good);
+}
+
+.neyvia-marketplace-app-actions button {
+  min-height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--market-border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--market-text);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 720;
+}
+
+.neyvia-marketplace-app-actions button[data-application-action="install"],
+.neyvia-marketplace-app-actions button[data-application-action="open"] {
+  border-color: var(--market-accent);
+  background: var(--market-accent);
+  color: var(--market-accent-ink);
+}
+
+.neyvia-marketplace-application-message {
+  margin: -7px 0 14px;
+  color: var(--market-good);
+  font-size: 0.78rem;
+}
+
+@media (max-width: 620px) {
+  .neyvia-marketplace-app-catalog {
+    grid-template-columns: 1fr;
+  }
+}

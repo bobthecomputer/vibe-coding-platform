@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pathlib
+import os
 import sys
 import tempfile
 import unittest
@@ -9,6 +10,8 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
+from grant_agent.runtimes.base import runtime_subprocess_env
+from grant_agent.runtimes.cursor import CursorRuntimeAdapter
 from grant_agent.runtimes.hermes import HermesRuntimeAdapter
 from grant_agent.runtimes.openclaw import OpenClawRuntimeAdapter
 from grant_agent.runtimes.opencode import OpenCodeRuntimeAdapter
@@ -65,6 +68,75 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertEqual(status.latest_version, "2026.4.14")
         self.assertTrue(status.update_available)
         self.assertGreaterEqual(len(status.capabilities), 1)
+
+    def test_runtime_env_uses_managed_home_when_system_home_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            runtime_bin = root / "runtime" / "bin"
+            runtime_bin.mkdir(parents=True)
+            (runtime_bin / ("opencode.cmd" if sys.platform == "win32" else "opencode")).write_text(
+                "",
+                encoding="utf-8",
+            )
+            missing_home = root / "missing-home"
+
+            with mock.patch.dict(os.environ, {"HOME": str(missing_home)}, clear=False):
+                env = runtime_subprocess_env(root)
+
+            runtime_home = root / "runtime" / "home"
+            self.assertEqual(pathlib.Path(env["HOME"]), runtime_home)
+            self.assertEqual(pathlib.Path(env["XDG_DATA_HOME"]), runtime_home / ".local" / "share")
+            self.assertEqual(pathlib.Path(env["XDG_CONFIG_HOME"]), runtime_home / ".config")
+            self.assertEqual(pathlib.Path(env["XDG_CACHE_HOME"]), runtime_home / ".cache")
+            self.assertTrue((runtime_home / ".local" / "share").exists())
+
+    def test_runtime_env_prefers_managed_home_when_it_contains_runtime_auth(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            runtime_bin = root / "runtime" / "bin"
+            runtime_home = root / "runtime" / "home"
+            user_home = root / "real-user-home"
+            runtime_bin.mkdir(parents=True)
+            user_home.mkdir()
+            hermes_home = runtime_home / ".hermes"
+            hermes_home.mkdir(parents=True)
+            (runtime_bin / ("hermes.cmd" if sys.platform == "win32" else "hermes")).write_text(
+                "",
+                encoding="utf-8",
+            )
+            (hermes_home / "auth.json").write_text(
+                '{"providers":{"minimax-oauth":{}}}',
+                encoding="utf-8",
+            )
+
+            with mock.patch.dict(os.environ, {"HOME": str(user_home)}, clear=False):
+                env = runtime_subprocess_env(root)
+
+            self.assertEqual(pathlib.Path(env["HOME"]), runtime_home)
+            self.assertEqual(pathlib.Path(env["HERMES_HOME"]), hermes_home)
+            self.assertEqual(pathlib.Path(env["FLUXIO_RUNTIME_HOME"]), runtime_home)
+            self.assertEqual(pathlib.Path(env["SYNTELOS_RUNTIME_HOME"]), runtime_home)
+
+    def test_runtime_env_parses_shell_export_provider_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            runtime_bin = root / "runtime" / "bin"
+            runtime_home = root / "runtime" / "home"
+            runtime_bin.mkdir(parents=True)
+            runtime_home.mkdir(parents=True)
+            (runtime_bin / ("hermes.cmd" if sys.platform == "win32" else "hermes")).write_text(
+                "",
+                encoding="utf-8",
+            )
+            (runtime_home / ".fluxio_provider_env").write_text(
+                "export OPENCODE_API_KEY=test-key\n",
+                encoding="utf-8",
+            )
+
+            env = runtime_subprocess_env(root)
+
+            self.assertEqual(env["OPENCODE_API_KEY"], "test-key")
+            self.assertNotIn("export OPENCODE_API_KEY", env)
 
     @mock.patch("grant_agent.runtimes.opencode.subprocess.run")
     @mock.patch("grant_agent.runtimes.opencode.runtime_which")
@@ -144,6 +216,52 @@ class RuntimeAdapterTests(unittest.TestCase):
 
         self.assertEqual(status.version, "v0.9.0")
         self.assertFalse(status.update_available)
+
+    def test_cursor_adapter_registered_in_adapter_map(self) -> None:
+        from grant_agent.runtimes import runtime_adapter_map
+
+        adapters = runtime_adapter_map()
+        self.assertIn("cursor", adapters)
+        self.assertEqual(adapters["cursor"].label, "Cursor CLI")
+
+    @mock.patch.object(CursorRuntimeAdapter, "_wsl_cursor_version", return_value=None)
+    @mock.patch("grant_agent.runtimes.cursor.runtime_which", return_value=None)
+    def test_cursor_adapter_reports_missing_cli(
+        self, which_mock: mock.Mock, wsl_mock: mock.Mock
+    ) -> None:
+        adapter = CursorRuntimeAdapter()
+        workspace_root = pathlib.Path(tempfile.gettempdir())
+        status = adapter.detect(workspace_root)
+        self.assertFalse(status.detected)
+        self.assertIn("cursor-agent", (status.install_hint or ""))
+        which_mock.assert_called_once_with("cursor-agent", workspace_root)
+
+    @mock.patch("grant_agent.runtimes.cursor.runtime_which", return_value="cursor-agent")
+    def test_cursor_launch_uses_print_mode_and_route_model(self, which_mock: mock.Mock) -> None:
+        adapter = CursorRuntimeAdapter()
+        mission = mock.Mock(
+            mission_id="mission_cursor12",
+            objective="Upgrade the operator dashboard",
+            route_configs=[
+                {
+                    "role": "executor",
+                    "provider": "cursor",
+                    "model": "gpt-5.5",
+                    "effort": "high",
+                }
+            ],
+        )
+        workspace = mock.Mock(root_path="C:\repo")
+
+        launch = adapter.start_mission(mission, workspace)
+
+        command = str(launch["launch_command"])
+        self.assertIn("--print", command)
+        self.assertIn("--output-format text", command)
+        self.assertIn("--model gpt-5.5", command)
+        self.assertIn("operator dashboard", command)
+        self.assertEqual(launch["runtime_id"], "cursor")
+        self.assertEqual(launch["route_contract"]["provider"], "cursor")
 
     def test_openclaw_launch_uses_session_id_and_json_output(self) -> None:
         adapter = OpenClawRuntimeAdapter()
@@ -249,6 +367,31 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertIn("--provider openai-codex", command)
         self.assertIn("--model gpt-5.4", command)
         self.assertEqual(launch["route_contract"]["provider"], "openai-codex")
+
+    @mock.patch("grant_agent.runtimes.hermes._runtime_which", return_value="hermes")
+    def test_hermes_provider_only_route_uses_compatible_codex_model(
+        self, which_mock: mock.Mock
+    ) -> None:
+        adapter = HermesRuntimeAdapter()
+        mission = mock.Mock(
+            mission_id="mission_provider_only",
+            objective="Prove Hermes readiness",
+            route_configs=[
+                {
+                    "role": "executor",
+                    "provider": "openai-codex",
+                    "model": "",
+                    "effort": "low",
+                }
+            ],
+        )
+        workspace = mock.Mock(root_path="/workspace")
+
+        launch = adapter.start_mission(mission, workspace)
+
+        self.assertEqual(launch["route_contract"]["model"], "gpt-5.6-sol")
+        self.assertIn("--model gpt-5.6-sol", str(launch["launch_command"]))
+        self.assertIn("--provider openai-codex", str(launch["launch_command"]))
 
     def test_openclaw_launch_uses_planner_route_during_plan_phase(self) -> None:
         adapter = OpenClawRuntimeAdapter()

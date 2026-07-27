@@ -187,7 +187,7 @@ export function getProviderAdapter(providerId) {
   return imageProviderRegistry.find(provider => provider.id === providerId) || imageProviderRegistry[0];
 }
 
-export async function requestProviderOperation(project, operation, { callBackend, snapshotDataUrl } = {}) {
+export async function requestProviderOperation(project, operation, { callBackend, imagePluginMode = false, snapshotDataUrl } = {}) {
   const basePayload = projectToProviderPayload(project, operation);
   const requestId = makeId("imgreq");
   const queuedAt = nowIso();
@@ -195,6 +195,15 @@ export async function requestProviderOperation(project, operation, { callBackend
     ...basePayload,
     requestId,
     snapshotDataUrl,
+    ...(imagePluginMode
+      ? {
+          skillInvocation: {
+            skillId: "imagegen",
+            mode: "installed-skill",
+            requireReceipt: true,
+          },
+        }
+      : {}),
     inputs: {
       ...(basePayload.inputs || {}),
       snapshotDataUrl: snapshotDataUrl || "",
@@ -236,7 +245,10 @@ export async function requestProviderOperation(project, operation, { callBackend
   if (mergedMeta.providerStatus !== "available") {
     mergedMeta.receipt = {
       ...mergedMeta.receipt,
-      failureReason: mergedMeta.receipt.failureReason || result?.blockedReason || "GPT-Image-2 route unavailable.",
+      failureReason:
+        mergedMeta.receipt.failureReason ||
+        result?.blockedReason ||
+        "OpenAI image route unavailable: set OPENAI_API_KEY or FLUXIO_GPT_IMAGE2_COMMAND",
       promptEvidence: project?.prompt?.text || "",
       specEvidence: payload?.compositionIntent || "",
     };

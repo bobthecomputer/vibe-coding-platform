@@ -1,6 +1,20 @@
 # NAS mission handoff
 
-This note is for continuing Syntelos Control work from another computer.
+Architecture source of truth: [Fluxio Overnight Production Operator Plan](OVERNIGHT_PRODUCTION_OPERATOR_PLAN.md).
+
+This note is for continuing Neyvia Control work from another computer.
+
+## Latest full workspace and roadmap snapshot
+
+- Immutable WIP path: `/volume1/Saclay/projects/syntelos/work-in-progress/20260724-091531-neyvia-full-workspace-roadmap`
+- This snapshot contains the complete safe source workspace, current frontend work,
+  backend/runtime integrations, tests, configuration, proof receipts, memory notes,
+  and `docs/NEYVIA_AGENT_EXTENSION_MASTER_PLAN.md`.
+- It is a continuation snapshot, not a promoted release. The live
+  `/volume1/Saclay/projects/syntelos/current` pointer must remain unchanged.
+- Full-vision completion at this handoff is approximately 28.5 percent. The master
+  plan is the source of truth for completed foundations, acceptance gates, and the
+  remaining roadmap.
 
 ## Live access
 
@@ -9,11 +23,11 @@ This note is for continuing Syntelos Control work from another computer.
 - Live release path: `/volume1/Saclay/projects/syntelos/current`
 - Runtime stack path: `/volume1/Saclay/projects/syntelos/runtime/bin`
 
-Do not put local passwords or NAS credentials in Git. The generated Syntelos login note stays under `.agent_control` on the machine/NAS.
+Do not put local passwords or NAS credentials in Git. The generated Neyvia login note stays under `.agent_control` on the machine/NAS.
 
 ## Current mission
 
-- Mission title: `Syntelos self-fix mission NAS`
+- Mission title: `Neyvia self-fix mission NAS`
 - Runtime requested: `hermes`
 - Current behavior goal: mission-first Control UI with readable Hermes/Codex-style runtime reports, real mission snapshots, real runtime event proof, and no fabricated progress.
 - Latest verified UI behavior: the mission thread renders delegated runtime output from mission session events instead of only generic control-cycle summaries.
@@ -32,6 +46,12 @@ Do not put local passwords or NAS credentials in Git. The generated Syntelos log
 ## Continuation notes
 
 - Mission launch and login should be possible from another computer if it can reach the Tailnet/NAS URL.
-- If Control loads but shows a login page, sign in through the local Syntelos account flow.
+- If Control loads but shows a login page, sign in through the local Neyvia account flow.
 - If the app shows generic cycle summaries again, inspect `.agent_control/runtime_sessions/*.events.jsonl`; the real Hermes output should be there and the frontend should group those events into one mission report bubble.
 - If Hermes appears unavailable, run the NAS runtime doctor before falling back to another runtime.
+- The highest-value next slices are production peer enrollment and private relay,
+  real Android/NAS and WAN-distance transfer proofs, multi-peer replication and
+  garbage collection, production Matrix and Vaultwarden deployment, modular
+  marketplace signing and activation, seamless desktop/mobile app building,
+  modern OCR model evaluation, dependency-wide performance work, and the signed
+  one-button updater.

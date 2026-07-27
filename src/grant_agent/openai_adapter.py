@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from typing import Any
 
 from .skills import Skill
 
@@ -26,7 +27,37 @@ class OpenAIRequestPlan:
             payload.pop("instructions")
         if self.tool_choice is None:
             payload.pop("tool_choice")
+        # Apply cache-control / prompt_cache_key onto the wire payload.
+        apply_attached_cache_control(payload, getattr(self, "_cache_control", None))
         return payload
+
+    def to_provider_payload(self) -> dict:
+        """Wire payload for OpenAI Responses API (includes prompt_cache_key when set)."""
+        return self.as_dict()
+
+
+def apply_attached_cache_control(payload: dict[str, Any], cache_control: Any) -> dict[str, Any]:
+    """Mutate payload with route-neutral + provider wire cache fields."""
+    if not isinstance(cache_control, dict):
+        return payload
+    payload["cache_control"] = cache_control
+    if cache_control.get("cache_key"):
+        payload["cache_key"] = cache_control.get("cache_key")
+    if cache_control.get("stable_prefix_cache_key"):
+        payload["stable_prefix_cache_key"] = cache_control.get("stable_prefix_cache_key")
+    provider_fields = dict(cache_control.get("provider_fields") or {})
+    # OpenAI Responses / Chat Completions prompt caching.
+    if provider_fields.get("prompt_cache_key"):
+        payload["prompt_cache_key"] = provider_fields["prompt_cache_key"]
+    # Anthropic-style block cache_control (kept nested for content adapters).
+    if provider_fields.get("cache_control") and "anthropic_cache_control" not in payload:
+        payload["anthropic_cache_control"] = provider_fields["cache_control"]
+    for key, value in provider_fields.items():
+        if key in {"prompt_cache_key", "cache_control"}:
+            continue
+        if key not in payload:
+            payload[key] = value
+    return payload
 
 
 @dataclass
@@ -84,8 +115,12 @@ def build_responses_request(
     conversation: str | None = None,
     instructions: str | None = None,
     tool_choice: str | None = None,
+    *,
+    stable_prefix_cache_key: str | None = None,
+    cache_key: str | None = None,
+    provider: str = "openai",
 ) -> OpenAIRequestPlan:
-    return OpenAIRequestPlan(
+    plan = OpenAIRequestPlan(
         model=model,
         input=[{"role": "user", "content": objective}],
         tools=tools,
@@ -95,6 +130,35 @@ def build_responses_request(
         tool_choice=tool_choice,
         store=False,
     )
+    # Attach route-neutral cache scaffolding when a durable context key is present.
+    if stable_prefix_cache_key or cache_key:
+        from .context_microkernel import emit_prompt_cache_control
+
+        plan._cache_control = emit_prompt_cache_control(  # type: ignore[attr-defined]
+            stable_prefix_cache_key=str(stable_prefix_cache_key or ""),
+            cache_key=str(cache_key or ""),
+            provider=provider,
+        )
+    return plan
+
+
+def apply_cache_control_to_payload(
+    payload: dict,
+    *,
+    stable_prefix_cache_key: str = "",
+    cache_key: str = "",
+    provider: str = "openai",
+) -> dict:
+    """Emit provider cache fields onto an assembled request payload (on the wire)."""
+    from .context_microkernel import emit_prompt_cache_control
+
+    cache = emit_prompt_cache_control(
+        stable_prefix_cache_key=stable_prefix_cache_key,
+        cache_key=cache_key,
+        provider=provider,
+    )
+    enriched = dict(payload)
+    return apply_attached_cache_control(enriched, cache)
 
 
 def build_compaction_request(model: str, items: list[dict], instructions: str | None = None) -> dict:
@@ -105,3 +169,65 @@ def build_compaction_request(model: str, items: list[dict], instructions: str | 
     if instructions:
         payload["instructions"] = instructions
     return payload
+
+
+def build_responses_request_from_tool_compiler(
+    objective: str,
+    model: str,
+    compiler: dict[str, Any],
+    *,
+    previous_response_id: str | None = None,
+    conversation: str | None = None,
+    instructions: str | None = None,
+    stable_prefix_cache_key: str | None = None,
+    cache_key: str | None = None,
+) -> OpenAIRequestPlan:
+    """Build a Responses request from a N-E-Y-V-I-A model-tool compiler result.
+
+    The compiler's call map is intentionally not placed on the provider wire.
+    Keep it beside the request and use ``resolve_compiled_tool_call`` when the
+    provider returns a function call.
+    """
+
+    if str(compiler.get("schema") or "") != "neyvia.openai_tool_compiler.v1":
+        raise ValueError("Expected neyvia.openai_tool_compiler.v1")
+    tools = compiler.get("tools")
+    if not isinstance(tools, list):
+        raise ValueError("Tool compiler result is missing tools")
+    return build_responses_request(
+        objective,
+        model,
+        list(tools),
+        previous_response_id=previous_response_id,
+        conversation=conversation,
+        instructions=instructions,
+        stable_prefix_cache_key=stable_prefix_cache_key,
+        cache_key=cache_key,
+        provider="openai",
+    )
+
+
+def resolve_compiled_tool_call(
+    compiler: dict[str, Any],
+    call: dict[str, Any],
+) -> dict[str, Any]:
+    """Resolve an OpenAI function call back to its immutable native target."""
+
+    from .model_tool_intelligence import ModelToolIntelligence
+
+    arguments = call.get("arguments")
+    if isinstance(arguments, str):
+        import json
+
+        try:
+            arguments = json.loads(arguments)
+        except json.JSONDecodeError as exc:
+            raise ValueError("OpenAI tool-call arguments are not valid JSON") from exc
+    if not isinstance(arguments, dict):
+        arguments = {}
+    return ModelToolIntelligence.resolve_openai_call(
+        compiler,
+        name=str(call.get("name") or ""),
+        namespace=str(call.get("namespace") or ""),
+        arguments=arguments,
+    )

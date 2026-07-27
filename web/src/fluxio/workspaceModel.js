@@ -1,9 +1,13 @@
 export const WORKSPACE_SURFACES = Object.freeze([
   { id: "home", label: "Home", section: "global" },
-  { id: "agent", label: "Agent", section: "workspace" },
-  { id: "builder", label: "Builder", section: "workspace" },
+  { id: "agent", label: "Chat", section: "workspace" },
+  { id: "notebook", label: "Notebook", section: "workspace" },
+  { id: "lab", label: "Lab", section: "workspace" },
+  { id: "builder", label: "Orchestration", section: "workspace" },
+  { id: "library", label: "Library", section: "workspace" },
   { id: "builder-review", label: "Agent Review", section: "workspace", hidden: true },
   { id: "phone", label: "Phone", section: "workspace", hidden: true },
+  { id: "harnesses", label: "Harnesses", section: "workspace" },
   { id: "skills", label: "Skills", section: "workspace" },
   { id: "rule-sets", label: "Workflows", section: "workspace" },
   { id: "images", label: "Images", section: "workspace" },
@@ -31,6 +35,9 @@ export const ROUTE_ROLE_OPTIONS = Object.freeze(["planner", "backend", "frontend
 
 export const MODEL_PROVIDER_OPTIONS = Object.freeze([
   { value: "openai-codex", label: "OpenAI provider (Codex auth)" },
+  { value: "kimi-code", label: "Kimi Code account" },
+  { value: "claude-code", label: "Claude Code account" },
+  { value: "grok-build", label: "Grok Build account" },
   { value: "minimax", label: "MiniMax" },
   { value: "opencode-go", label: "OpenCodeGo" },
   { value: "openrouter", label: "OpenRouter" },
@@ -44,6 +51,8 @@ export const MODEL_EFFORT_OPTIONS = Object.freeze([
   { value: "medium", label: "Medium" },
   { value: "high", label: "High" },
   { value: "xhigh", label: "X High" },
+  { value: "max", label: "Max" },
+  { value: "ultra", label: "Ultra" },
 ]);
 
 export const EXECUTION_TARGET_OPTIONS = Object.freeze([

@@ -1,3 +1,17 @@
+"""DEPRECATED as a product UI gate.
+
+Surface-rail click coverage moved to CU acceptance (structured ui.*):
+
+    npm run verify:cu
+    # flow: surface_navigation
+
+See ``.agent_control/mission_artifacts/cu_acceptance/MATRIX.md``.
+
+This module remains for ad-hoc CDP debugging and as a helper import
+(``Cdp``, ``DevToolsSocket``, ``free_port``, ``wait_for_devtools``) used by
+specialized runtime/preview proofs. Prefer ``grant_agent.cdp_client`` for new code.
+"""
+
 from __future__ import annotations
 
 import base64
@@ -7,6 +21,7 @@ import os
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -20,6 +35,10 @@ OUT_DIR = ROOT / "docs" / "cleanup" / "before-after" / "2026-05-20"
 CHECK_PATH = OUT_DIR / "interaction-smoke-check.json"
 BASE_URL = "http://127.0.0.1:1420/control?preview-control=1&fixture=live_review&surface=home"
 CHROME = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+_CU_DEPRECATION = (
+    "DEPRECATED product gate: prefer `npm run verify:cu` "
+    "(surface_navigation). Continuing as an explicitly named legacy CDP helper only."
+)
 
 
 def free_port() -> int:
@@ -214,6 +233,7 @@ def capture(cdp: Cdp, name: str) -> str:
 
 
 def main() -> int:
+    print(_CU_DEPRECATION, file=sys.stderr)
     if not CHROME.exists():
         raise RuntimeError(f"Chrome executable not found: {CHROME}")
     OUT_DIR.mkdir(parents=True, exist_ok=True)

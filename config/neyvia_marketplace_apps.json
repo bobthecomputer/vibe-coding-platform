@@ -1,0 +1,30 @@
+{
+  "schema": "neyvia.marketplace-app-catalog/v1",
+  "apps": [
+    {
+      "appId": "neyvia.app.pdf-studio",
+      "name": "Neyvia PDF Studio",
+      "summary": "Open, inspect, search, annotate, fill, and export PDFs through one MCP App shared by the user and the agent.",
+      "version": "0.1.1",
+      "standard": "mcp-apps/2026-01-26",
+      "sourceUrl": "https://github.com/bobthecomputer/neyvia-app-pdf",
+      "releaseUrl": "https://github.com/bobthecomputer/neyvia-app-pdf/releases/tag/v0.1.1",
+      "assetUrl": "https://github.com/bobthecomputer/neyvia-app-pdf/releases/download/v0.1.1/neyvia-app-pdf-0.1.1.tgz",
+      "assetSha256": "1be14f569c2713faf168ef4cd6aba083640ec4a6a11077b6dd441244a76e73f0",
+      "assetBytes": 3262,
+      "operations": [
+        "list_pdfs",
+        "display_pdf",
+        "interact",
+        "read_pdf_bytes",
+        "save_pdf"
+      ],
+      "surfaces": [
+        "ui://pdf-viewer/mcp-app.html"
+      ],
+      "runtimeVerified": true,
+      "hostRendering": "foundation-pending",
+      "distribution": "github-release"
+    }
+  ]
+}

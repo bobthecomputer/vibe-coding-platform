@@ -13,6 +13,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 import time
 
+from .cluster import (
+    ClusterRegistry,
+    _same_host_id,
+    build_local_worker_capabilities,
+    current_host_id,
+    current_host_type,
+)
 from .models import (
     DelegatedApprovalRequest,
     DelegatedRuntimeEvent,
@@ -43,6 +50,10 @@ SESSION_QUICK_EXIT_GRACE_SECONDS = max(
 RUNTIME_AUTH_PREFLIGHT_ENABLED = str(
     os.environ.get("FLUXIO_RUNTIME_AUTH_PREFLIGHT", "1")
 ).strip().lower() not in {"0", "false", "no", "off"}
+RUNTIME_AUTH_PREFLIGHT_TIMEOUT_SECONDS = max(
+    float(os.environ.get("FLUXIO_RUNTIME_AUTH_PREFLIGHT_TIMEOUT_SECONDS", "45")),
+    10.0,
+)
 
 DELEGATED_RUNTIME_SESSION_FIELD_NAMES = {
     item.name for item in fields(DelegatedRuntimeSession)
@@ -60,6 +71,154 @@ PID_ALIVE_CACHE_MAX_SIZE = max(
     64,
 )
 _PID_ALIVE_CACHE: dict[int, tuple[float, bool]] = {}
+
+
+def _mission_coordination_payload(
+    root: Path,
+    mission: Mission,
+    *,
+    project_workspace_id: str,
+) -> dict:
+    awareness = str(
+        getattr(getattr(mission, "state", None), "cross_mission_awareness", "observe")
+        or "observe"
+    ).strip().lower()
+    if awareness not in {"off", "observe", "adapt"}:
+        awareness = "observe"
+    peers: list[dict] = []
+    if awareness != "off":
+        try:
+            stored = json.loads((root / ".agent_control" / "missions.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            stored = []
+        if isinstance(stored, dict):
+            stored = stored.get("missions") or stored.get("items") or []
+        for item in stored if isinstance(stored, list) else []:
+            if not isinstance(item, dict):
+                continue
+            mission_id = str(item.get("mission_id") or item.get("missionId") or "").strip()
+            if not mission_id or mission_id == mission.mission_id:
+                continue
+            if str(item.get("workspace_id") or item.get("workspaceId") or "") != project_workspace_id:
+                continue
+            state = item.get("state") if isinstance(item.get("state"), dict) else {}
+            status = str(state.get("status") or item.get("status") or "draft").strip().lower()
+            if status in {"draft", "created", "stopped"}:
+                continue
+            scope = item.get("execution_scope") if isinstance(item.get("execution_scope"), dict) else {}
+            proof = item.get("proof") if isinstance(item.get("proof"), dict) else {}
+            peers.append(
+                {
+                    "missionId": mission_id,
+                    "title": str(item.get("title") or item.get("objective") or "")[:240],
+                    "objective": str(item.get("objective") or "")[:600],
+                    "status": status,
+                    "plannedFileScope": list(item.get("planned_file_scope") or ["."])[:80],
+                    "changedFiles": list(proof.get("changed_files") or [])[:120],
+                    "executionRoot": str(scope.get("execution_root") or scope.get("worktree_path") or ""),
+                    "updatedAt": str(item.get("updated_at") or state.get("updated_at") or ""),
+                }
+            )
+    return {
+        "schema": "neyvia.mission_coordination.v1",
+        "generatedAt": utc_now_iso(),
+        "missionId": str(mission.mission_id or ""),
+        "projectWorkspaceId": project_workspace_id,
+        "awareness": awareness,
+        "rules": [
+            "Sibling worktrees are read-only context.",
+            "Adapt only public interfaces, schemas, and declared intent relevant to this mission.",
+            "Record compatibility decisions in this mission's proof; never merge a peer worktree directly.",
+        ],
+        "peers": peers,
+    }
+
+
+def _write_mission_coordination_manifest(execution_root: Path, payload: dict) -> Path:
+    manifest_path = execution_root / ".agent_control" / "mission_coordination" / "current.json"
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = manifest_path.with_name(f".{manifest_path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temporary, manifest_path)
+    return manifest_path
+
+
+def _env_flag(name: str, *, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return str(raw).strip().lower() not in {"0", "false", "no", "off", ""}
+
+
+def _hermetic_blocks_live_hermes_launch(launch_command: object) -> bool:
+    """Block only real Hermes CLI launches during hermetic pytest runs."""
+    if not _env_flag("NEYVIA_HERMETIC_TESTS", default=False):
+        return False
+    if _env_flag("NEYVIA_ALLOW_LIVE_HERMES", default=False):
+        return False
+    text = str(launch_command or "").strip().lower()
+    if "hermes" not in text:
+        return False
+    # Unit tests often drive a python -c / temp worker while runtime_id remains hermes.
+    if "python" in text and (" -c " in f" {text} " or text.rstrip().endswith("-c")):
+        return False
+    return any(
+        token in text
+        for token in (
+            "hermes chat",
+            "hermes --",
+            "hermes.exe",
+            "/hermes",
+            "\\hermes",
+            "wsl ",
+        )
+    )
+
+
+def _cluster_required_capabilities(session: DelegatedRuntimeSession) -> list[str]:
+    required = ["runtime.launch"]
+    role_text = " ".join(
+        [session.target_role, session.target_phase, session.launch_command]
+    ).lower()
+    if any(token in role_text for token in ("browser", "playwright", "frontend", "ui", "verify")):
+        required.append("browser.verify")
+    return sorted(set(required))
+
+
+def _apply_cluster_assignment_to_session(
+    session: DelegatedRuntimeSession,
+    assignment: dict,
+) -> DelegatedRuntimeSession:
+    job = assignment.get("job") if isinstance(assignment.get("job"), dict) else {}
+    lease = assignment.get("lease") if isinstance(assignment.get("lease"), dict) else {}
+    host = assignment.get("host") if isinstance(assignment.get("host"), dict) else {}
+    session.cluster_job_id = str(job.get("jobId") or session.cluster_job_id or "")
+    session.assigned_host = str(
+        lease.get("hostId")
+        or job.get("assignedHost")
+        or host.get("hostId")
+        or session.assigned_host
+        or ""
+    )
+    session.host_lease_id = str(
+        lease.get("leaseId") or job.get("leaseId") or session.host_lease_id or ""
+    )
+    session.lease_status = str(
+        lease.get("status") or job.get("status") or session.lease_status or ""
+    )
+    session.worker_heartbeat_at = str(
+        lease.get("heartbeatAt")
+        or host.get("lastHeartbeatAt")
+        or session.worker_heartbeat_at
+        or ""
+    )
+    if host.get("hostType"):
+        session.host_locality = str(host.get("hostType") or session.host_locality)
+    elif session.assigned_host and _same_host_id(session.assigned_host, current_host_id()):
+        session.host_locality = current_host_type(
+            Path(session.execution_root or session.workspace_root or ".")
+        )
+    return session
 
 
 def _wsl_has_command(command_name: str) -> bool:
@@ -154,6 +313,25 @@ class DelegatedRuntimeSupervisor:
                 or launch.get("workspace")
                 or workspace.root_path
             ).resolve()
+        )
+        project_workspace_id = str(workspace.workspace_id or mission.workspace_id or "")
+        isolated_execution = bool(getattr(mission_scope, "isolated", False)) and (
+            os.path.normcase(os.path.normpath(execution_root))
+            != os.path.normcase(os.path.normpath(workspace_root))
+        )
+        cluster_workspace_id = (
+            f"{project_workspace_id}:mission:{mission.mission_id}"
+            if isolated_execution
+            else project_workspace_id
+        )
+        coordination = _mission_coordination_payload(
+            self.root,
+            mission,
+            project_workspace_id=project_workspace_id,
+        )
+        coordination_manifest_path = _write_mission_coordination_manifest(
+            Path(execution_root),
+            coordination,
         )
         session = DelegatedRuntimeSession(
             delegated_id=delegated_id,
@@ -269,6 +447,102 @@ class DelegatedRuntimeSupervisor:
             self._write_session(session)
             return self.refresh_session(session)
 
+        registry = ClusterRegistry(self.root)
+        registry.heartbeat_host(
+            build_local_worker_capabilities(
+                Path(execution_root),
+                host_id=current_host_id(),
+            )
+        )
+        preferred_host = str(
+            getattr(workspace, "preferred_host", "")
+            or getattr(mission.state, "preferred_host", "")
+            or ""
+        ).strip()
+        session.preferred_host = preferred_host
+        cluster_job = registry.upsert_job(
+            mission_id=str(mission.mission_id or ""),
+            workspace_id=cluster_workspace_id,
+            lane_role=session.target_role or session.target_phase or "executor",
+            runtime_id=runtime_id,
+            preferred_host=preferred_host,
+            required_capabilities=_cluster_required_capabilities(session),
+            planned_file_scope=list(getattr(mission, "planned_file_scope", []) or ["."]),
+            required_artifacts=["cluster_receipt"],
+            payload={
+                "command": session.launch_command,
+                "launchCommand": session.launch_command,
+                "workspaceId": cluster_workspace_id,
+                "projectWorkspaceId": project_workspace_id,
+                "workspaceRoot": workspace_root,
+                "executionRoot": execution_root,
+                "coordinationManifest": str(coordination_manifest_path),
+                "coordination": coordination,
+                "sessionPath": str(session_path),
+                "eventsPath": str(events_path),
+                "logPath": str(log_path),
+                "decisionPath": str(decision_path),
+                "delegatedId": delegated_id,
+                "sourceStepId": source_step_id,
+                "timeoutSeconds": int(
+                    os.environ.get("FLUXIO_WORKER_JOB_TIMEOUT_SECONDS", "1800") or 1800
+                ),
+            },
+            status_detail="Delegated runtime lane queued for host scheduling.",
+        )
+        session.cluster_job_id = str(cluster_job.get("jobId") or "")
+        allow_remote = _env_flag("FLUXIO_CLUSTER_REMOTE_EXECUTION", default=True)
+        allow_nas_fallback = bool(getattr(workspace, "allow_nas_fallback", False)) or _env_flag(
+            "FLUXIO_ALLOW_NAS_RUNTIME_FALLBACK",
+            default=False,
+        )
+        assigned = registry.assign_job(
+            session.cluster_job_id,
+            preferred_host=preferred_host,
+            allow_remote=allow_remote,
+            allow_nas_fallback=allow_nas_fallback,
+        )
+        if not assigned.get("ok"):
+            queued_job = assigned.get("job") or registry.get_job(session.cluster_job_id)
+            session.status = "queued"
+            session.detail = str(
+                queued_job.get("statusDetail")
+                or assigned.get("error")
+                or "Delegated runtime is queued for a healthy worker."
+            )
+            session.lease_status = str(queued_job.get("status") or "queued")
+            session.updated_at = utc_now_iso()
+            self._write_session(session)
+            self._append_structured_event(
+                session,
+                kind="cluster.queued",
+                message=session.detail,
+                status="queued",
+                data={"job": queued_job, "error": assigned.get("error", "")},
+            )
+            return self.refresh_session(session)
+
+        session = _apply_cluster_assignment_to_session(session, assigned)
+        self._write_session(session)
+        assigned_host_id = str(session.assigned_host or "")
+        if assigned_host_id and not _same_host_id(assigned_host_id, current_host_id()):
+            session.status = "queued"
+            session.detail = f"Delegated runtime assigned to worker host {assigned_host_id}."
+            session.updated_at = utc_now_iso()
+            self._write_session(session)
+            self._append_structured_event(
+                session,
+                kind="cluster.remote_queued",
+                message=session.detail,
+                status="queued",
+                data={
+                    "jobId": session.cluster_job_id,
+                    "leaseId": session.host_lease_id,
+                    "assignedHost": assigned_host_id,
+                },
+            )
+            return self.refresh_session(session)
+
         worker_env = runtime_subprocess_env(Path(execution_root))
         package_src_root = Path(__file__).resolve().parents[1]
         python_path_entries = [str(package_src_root)]
@@ -281,6 +555,15 @@ class DelegatedRuntimeSupervisor:
         worker_env["PYTHONPATH"] = os.pathsep.join(
             entry for entry in python_path_entries if entry
         )
+        worker_env["FLUXIO_CLUSTER_JOB_ID"] = session.cluster_job_id
+        worker_env["FLUXIO_CLUSTER_LEASE_ID"] = session.host_lease_id
+        worker_env["FLUXIO_CLUSTER_HOST_ID"] = session.assigned_host or current_host_id()
+        worker_env["FLUXIO_CLUSTER_ROOT"] = str(self.root)
+        if _hermetic_blocks_live_hermes_launch(session.launch_command):
+            raise RuntimeError(
+                "Hermetic mode blocked a live Hermes delegated session launch. "
+                "Set NEYVIA_ALLOW_LIVE_HERMES=1 to opt in."
+            )
         process = subprocess.Popen(  # noqa: S603
             [
                 sys.executable,
@@ -299,6 +582,20 @@ class DelegatedRuntimeSupervisor:
             env=worker_env,
         )
         session.supervisor_pid = process.pid
+        if session.host_lease_id and session.assigned_host:
+            heartbeat = registry.heartbeat_lease(
+                lease_id=session.host_lease_id,
+                host_id=session.assigned_host,
+                process_id=process.pid,
+            )
+            session = _apply_cluster_assignment_to_session(
+                session,
+                {
+                    "job": heartbeat.get("job", {}),
+                    "lease": heartbeat.get("lease", {}),
+                    "host": registry.get_host(session.assigned_host),
+                },
+            )
         session.status = "launching"
         session.updated_at = utc_now_iso()
         session.detail = "Delegated runtime supervisor started."
@@ -315,6 +612,7 @@ class DelegatedRuntimeSupervisor:
         payload = self._load_session(session)
         if payload is None:
             raise FileNotFoundError(f"Unknown delegated runtime session: {session}")
+        payload = self._sync_cluster_state(payload)
         payload = self._sync_structured_state(payload)
         _apply_execution_truth(payload)
         _apply_heartbeat_truth(payload)
@@ -416,6 +714,7 @@ class DelegatedRuntimeSupervisor:
         payload = self._load_session(session)
         if payload is None:
             raise FileNotFoundError(f"Unknown delegated runtime session: {session}")
+        was_terminal = payload.status in {"completed", "failed", "stopped"}
         if payload.pid:
             _terminate_pid(payload.pid)
         if payload.supervisor_pid and payload.supervisor_pid != payload.pid:
@@ -431,7 +730,101 @@ class DelegatedRuntimeSupervisor:
             message="Delegated runtime session was stopped by Fluxio.",
             status="stopped",
         )
+        if (
+            not was_terminal
+            and payload.cluster_job_id
+            and payload.host_lease_id
+            and payload.assigned_host
+        ):
+            try:
+                ClusterRegistry(self.root).complete_job(
+                    job_id=payload.cluster_job_id,
+                    lease_id=payload.host_lease_id,
+                    host_id=payload.assigned_host,
+                    status="stopped",
+                    detail=payload.detail,
+                    changed_files=payload.changed_files,
+                )
+            except Exception:
+                pass
         return self.refresh_session(payload)
+
+    def _sync_cluster_state(self, session: DelegatedRuntimeSession) -> DelegatedRuntimeSession:
+        if not session.cluster_job_id:
+            return session
+        try:
+            registry = ClusterRegistry(self.root)
+            job = registry.get_job(session.cluster_job_id)
+        except Exception:
+            return session
+        if not job:
+            return session
+        lease = registry.get_lease(str(job.get("leaseId") or session.host_lease_id or ""))
+        host = registry.get_host(str(job.get("assignedHost") or session.assigned_host or ""))
+        _apply_cluster_assignment_to_session(
+            session,
+            {"job": job, "lease": lease, "host": host},
+        )
+        if session.worker_heartbeat_at:
+            session.heartbeat_at = session.worker_heartbeat_at
+        job_status = str(job.get("status") or "").strip().lower()
+        if job_status in {"completed", "failed", "blocked", "stopped"}:
+            if session.status in {"completed", "failed", "stopped"} and session.detail:
+                return session
+            events = registry.list_events(job_id=session.cluster_job_id, limit=20)
+            terminal_event = next(
+                (
+                    item
+                    for item in reversed(events)
+                    if str(item.get("kind") or "").startswith("job.")
+                ),
+                {},
+            )
+            event_payload = (
+                terminal_event.get("payload")
+                if isinstance(terminal_event.get("payload"), dict)
+                else {}
+            )
+            result = event_payload.get("result") if isinstance(event_payload.get("result"), dict) else {}
+            return_code = result.get("returnCode", result.get("return_code"))
+            if isinstance(return_code, int):
+                session.exit_code = return_code
+            elif job_status == "completed":
+                session.exit_code = 0
+            elif session.exit_code is None:
+                session.exit_code = -1
+            changed_files = event_payload.get("changedFiles", [])
+            if isinstance(changed_files, list):
+                session.changed_files = [str(item) for item in changed_files]
+            session.status = "completed" if job_status == "completed" else job_status
+            session.detail = str(
+                job.get("statusDetail")
+                or terminal_event.get("message")
+                or f"Cluster job {job_status}."
+            )
+            session.last_event = str(
+                terminal_event.get("message")
+                or session.last_event
+                or session.detail
+            )
+            session.heartbeat_status = "inactive"
+            session.updated_at = utc_now_iso()
+            self._write_session(session)
+            return session
+        if job_status in {"leased", "running"} and session.status in {"queued", "launching", "running"}:
+            session.status = "running" if job_status == "running" else "queued"
+            session.detail = str(
+                job.get("statusDetail")
+                or (
+                    f"Delegated runtime is leased to {session.assigned_host}."
+                    if job_status == "leased"
+                    else "Delegated runtime is running on a worker."
+                )
+            )
+            session.updated_at = utc_now_iso()
+            if session.assigned_host and not _same_host_id(session.assigned_host, current_host_id()):
+                self._write_session(session)
+        return session
 
     def _runtime_auth_failure(self, session: DelegatedRuntimeSession) -> str:
         if not RUNTIME_AUTH_PREFLIGHT_ENABLED:
@@ -462,7 +855,7 @@ class DelegatedRuntimeSupervisor:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=10,
+                timeout=RUNTIME_AUTH_PREFLIGHT_TIMEOUT_SECONDS,
                 check=False,
                 env=runtime_subprocess_env(execution_root),
                 **hidden_windows_subprocess_kwargs(),
@@ -998,17 +1391,19 @@ def _pid_alive(pid: int) -> bool:
         if cached and now - cached[0] <= PID_ALIVE_CACHE_TTL_SECONDS:
             return cached[1]
     if os.name == "nt":
-        completed = subprocess.run(  # noqa: S603
-            ["tasklist", "/FI", f"PID eq {pid}"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=10,
-            check=False,
-            **hidden_windows_subprocess_kwargs(),
-        )
-        alive = str(pid) in completed.stdout
+        alive = _windows_pid_alive(pid)
+        if alive is None:
+            completed = subprocess.run(  # noqa: S603
+                ["tasklist", "/FI", f"PID eq {pid}"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                check=False,
+                **hidden_windows_subprocess_kwargs(),
+            )
+            alive = completed.returncode == 0 and str(pid) in completed.stdout
         _cache_pid_liveness(pid, alive, now)
         return alive
     try:
@@ -1018,6 +1413,44 @@ def _pid_alive(pid: int) -> bool:
         return False
     _cache_pid_liveness(pid, True, now)
     return True
+
+
+def _windows_pid_alive(pid: int) -> bool | None:
+    """Check Windows process state without depending on tasklist permissions."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_process = kernel32.OpenProcess
+        open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        open_process.restype = wintypes.HANDLE
+        get_exit_code = kernel32.GetExitCodeProcess
+        get_exit_code.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        get_exit_code.restype = wintypes.BOOL
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [wintypes.HANDLE]
+        close_handle.restype = wintypes.BOOL
+
+        process_query_limited_information = 0x1000
+        still_active = 259
+        handle = open_process(process_query_limited_information, False, int(pid))
+        if not handle:
+            error = ctypes.get_last_error()
+            if error == 5:  # Access denied still proves that the PID exists.
+                return True
+            if error == 87:  # Invalid parameter means there is no such PID.
+                return False
+            return None
+        try:
+            exit_code = wintypes.DWORD()
+            if not get_exit_code(handle, ctypes.byref(exit_code)):
+                return None
+            return exit_code.value == still_active
+        finally:
+            close_handle(handle)
+    except (AttributeError, ImportError, OSError, TypeError, ValueError):
+        return None
 
 
 def _terminate_pid(pid: int) -> None:
@@ -1032,6 +1465,7 @@ def _terminate_pid(pid: int) -> None:
             errors="replace",
             timeout=10,
             check=False,
+            **hidden_windows_subprocess_kwargs(),
         )
         _PID_ALIVE_CACHE.pop(pid, None)
         return

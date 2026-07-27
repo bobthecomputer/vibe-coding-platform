@@ -1,20 +1,27 @@
 Metadata-Version: 2.4
 Name: grant-agent-harness
 Version: 0.1.0
-Summary: Docs-first autonomous coding harness with safe context rollover
+Summary: Neyvia supervised agent runtime with native tools and proof-gated execution
 Author: Paul
 License: MIT
 Requires-Python: >=3.11
 Description-Content-Type: text/markdown
+Requires-Dist: blake3<2,>=1.0.9
+Requires-Dist: cryptography<50,>=49.0.0
+Requires-Dist: ddgs<10,>=9.14
+Requires-Dist: jsonschema<5,>=4.23
 
-# Syntelos
+# Neyvia
 
-Syntelos turns AI agents into second brains: a private, NAS-ready control layer for long-running coding sessions, local memory, live UI review, provider setup, and supervised runtime work.
+Neyvia turns AI agents into second brains: a private, NAS-ready control layer for long-running coding sessions, local memory, live UI review, provider setup, and supervised runtime work.
 
 It is built around one core promise: the agent can keep moving when context gets full, but users stay in control through explicit plans, checks, and handoff artifacts.
 
 Current product stop point:
 
+- [Neyvia brand system](docs/NEYVIA_BRAND.md)
+- [Neyvia native runtime and tool contract](docs/NEYVIA_NATIVE_RUNTIME.md)
+- [Neyvia Ultra reasoning](docs/ULTRA_REASONING.md)
 - [Fluxio 1.0 Release Definition](docs/FLUXIO_1_0_RELEASE.md)
 - [Live UI Development](docs/LIVE_UI_DEVELOPMENT.md)
 
@@ -42,6 +49,16 @@ Current product stop point:
 - Challenge presets: `gandalf` and `hackaprompt` with tuned selectors and attempts.
 
 ## Quickstart
+
+To build and open the local operator shell with one command:
+
+```bash
+npm run fluxio
+```
+
+After publishing the package, the equivalent package executable is `npm exec -- fluxio`.
+Both paths use the same Python launcher and open the authenticated local control route only
+after its backend responds.
 
 ```bash
 python -m pip install -e .
@@ -89,12 +106,33 @@ npm install
 npm run tauri:dev
 ```
 
+### iOS Studio on Windows
+
+Open **iOS Studio** from the desktop rail to create an Expo/React Native app,
+preview it on Windows, and compile a real ARM64 iOS Mach-O and IPA on the local
+Windows PC. The original Windows Native engine runs pinned `clang.exe`,
+`ld64.lld.exe`, and `zsign.exe` directly as Win32 processes with no WSL
+dependency. It uses Neyvia's clean-room UIKit/WebKit runtime, a binary app
+plist, local signing, and durable artifact hashes. It does not contact a Mac or
+hosted builder. An explicit WSL2 compatibility engine remains available.
+
+A private Mac/Xcode connection remains optional for arbitrary native modules,
+SwiftUI, Apple's simulator, and App Store export. See [iOS Studio setup and
+operations](docs/IOS_STUDIO.md) for the exact runtime boundary, local setup,
+signing, proof receipts, limitations, and CLI commands.
+
 Private Synology NAS web console:
 
 ```bash
 python scripts/nas_setup.py --account-user paul --display-name "Paul"
 python scripts/run_web_backend.py --host 0.0.0.0 --port 47880
 ```
+
+The web console is also an installable Neyvia PWA. Publish it behind HTTPS,
+open the public landing page, and choose **Add Neyvia**; the installed Phone
+surface exposes NAS/compute health, route controls, mission pause/resume, and
+proof access without exposing cached API or authentication responses. See
+[Neyvia web app and phone remote](docs/NEYVIA_WEB_APP_REMOTE_2026-07-13.md).
 
 See `docs/SYNOLOGY_NAS_SETUP.md`. Account credentials are generated locally under `.agent_control/` and are not committed. The in-app setup check can also install the optional Image tools package (OpenCV) used for screenshot comparison and future visual features.
 

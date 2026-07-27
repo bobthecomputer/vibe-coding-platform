@@ -36,18 +36,37 @@ use tauri_plugin_global_shortcut::{
     Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutEvent, ShortcutState,
 };
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader},
     net::TcpListener,
-    process::Command as TokioCommand,
-    sync::mpsc,
+    process::{
+        Child as TokioChild, ChildStdin as TokioChildStdin, ChildStdout as TokioChildStdout,
+        Command as TokioCommand,
+    },
+    sync::{mpsc, Mutex as AsyncMutex},
     time::{sleep, timeout},
 };
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use uuid::Uuid;
 
+mod runtime_env;
+
 const MAIN_WINDOW_LABEL: &str = "main";
 const SETTINGS_FILE_NAME: &str = "overlay_settings.json";
 const AUDIT_LOG_FILE_NAME: &str = "audit.log.jsonl";
+const DESKTOP_SERVICE_WORKER_CLEANUP_SCRIPT: &str = r#"
+(() => {
+  if (!("serviceWorker" in navigator)) return;
+  navigator.serviceWorker.getRegistrations().then(async registrations => {
+    if (!registrations.length) return;
+    await Promise.all(registrations.map(registration => registration.unregister()));
+    if ("caches" in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter(key => key.startsWith("fluxio-pwa-")).map(key => caches.delete(key)));
+    }
+    window.location.reload();
+  }).catch(() => undefined);
+})();
+"#;
 
 const TRAY_OPEN_ID: &str = "tray_open_overlay";
 const TRAY_TOGGLE_PIN_ID: &str = "tray_toggle_pin";
@@ -67,6 +86,10 @@ const OPENAI_CODEX_OAUTH_ISSUER: &str = "https://auth.openai.com";
 const OPENAI_CODEX_OAUTH_PORT: u16 = 1455;
 const OPENAI_CODEX_OAUTH_SCOPE: &str =
     "openid profile email offline_access api.connectors.read api.connectors.invoke";
+const OPENROUTER_PROVIDER_ID: &str = "openrouter";
+const OPENROUTER_OAUTH_AUTHORIZE_URL: &str = "https://openrouter.ai/auth";
+const OPENROUTER_OAUTH_TOKEN_URL: &str = "https://openrouter.ai/api/v1/auth/keys";
+const OPENROUTER_OAUTH_TIMEOUT_SECONDS: u64 = 15 * 60;
 const MINIMAX_OPENCLAW_PROVIDER_ID: &str = "minimax-portal";
 const MINIMAX_OPENCLAW_CREDENTIALS_RELATIVE_PATH: &str = ".minimax/oauth_creds.json";
 const TELEGRAM_BOT_KEYRING_USER: &str = "telegram-phone-bot-token";
@@ -706,6 +729,15 @@ struct AuditEntry {
     details: Value,
 }
 
+struct NativeToolWorkerProcess {
+    root: PathBuf,
+    nas_root: String,
+    child: TokioChild,
+    stdin: TokioChildStdin,
+    stdout: TokioBufReader<TokioChildStdout>,
+    requests_served: u64,
+}
+
 struct OverlayAppState {
     settings_path: PathBuf,
     audit_log_path: PathBuf,
@@ -719,6 +751,7 @@ struct OverlayAppState {
     night_mode_state: Mutex<NightModeState>,
     localhost_status: Mutex<LocalhostStatus>,
     openai_codex_oauth_pending: Mutex<Option<OpenAiCodexOAuthPending>>,
+    native_tool_worker: AsyncMutex<Option<NativeToolWorkerProcess>>,
     audit_lock: Mutex<()>,
     space_is_held: AtomicBool,
     localhost_started: AtomicBool,
@@ -743,6 +776,7 @@ impl OverlayAppState {
             night_mode_state: Mutex::new(NightModeState::new()),
             localhost_status: Mutex::new(localhost_status),
             openai_codex_oauth_pending: Mutex::new(None),
+            native_tool_worker: AsyncMutex::new(None),
             audit_lock: Mutex::new(()),
             space_is_held: AtomicBool::new(false),
             localhost_started: AtomicBool::new(false),
@@ -875,6 +909,72 @@ struct AutonomyDashboardPayload {
     root: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ControlRoomSummaryPayload {
+    root: Option<String>,
+    #[allow(dead_code)]
+    summary_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct IosStudioRootPayload {
+    root: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IosStudioCreatePayload {
+    root: Option<String>,
+    name: String,
+    directory: Option<String>,
+    bundle_identifier: String,
+    install_dependencies: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IosStudioBuilderPayload {
+    root: Option<String>,
+    label: Option<String>,
+    host: String,
+    user: String,
+    port: Option<u16>,
+    remote_root: Option<String>,
+    identity_file: Option<String>,
+    apple_team_id: Option<String>,
+    known_hosts_policy: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct IosStudioWindowsPayload {
+    root: Option<String>,
+    engine: Option<String>,
+    distro: Option<String>,
+    minimum_ios: Option<String>,
+    identity_file: Option<String>,
+    certificate_file: Option<String>,
+    provisioning_profile: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct IosStudioPreviewPayload {
+    root: Option<String>,
+    port: Option<u16>,
+    install_dependencies: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct IosStudioBuildPayload {
+    root: Option<String>,
+    mode: Option<String>,
+    timeout_seconds: Option<u64>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WorkspaceSavePayload {
@@ -911,6 +1011,8 @@ struct ControlMissionStartPayload {
     success_checks: Option<Vec<String>>,
     mode: Option<String>,
     budget_hours: Option<u32>,
+    reasoning_effort: Option<String>,
+    ultra_worker_effort: Option<String>,
     run_until: Option<String>,
     profile: Option<String>,
     escalation_destination: Option<String>,
@@ -918,6 +1020,24 @@ struct ControlMissionStartPayload {
     code_execution_memory: Option<String>,
     code_execution_container_id: Option<String>,
     code_execution_required: Option<bool>,
+    route_overrides: Option<Vec<Value>>,
+    mission_contract: Option<Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ControlMissionQuickstartPayload {
+    root: Option<String>,
+    workspace_id: Option<String>,
+    runtime: Option<String>,
+    objective: String,
+    success_checks: Option<Vec<String>>,
+    mode: Option<String>,
+    budget_hours: Option<u32>,
+    turn_mode: Option<String>,
+    reasoning_effort: Option<String>,
+    ultra_worker_effort: Option<String>,
+    foreground: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1119,6 +1239,7 @@ struct OpenAiCodexOAuthStatus {
     authenticated: bool,
     account_id: Option<String>,
     expires: Option<i64>,
+    source: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -1131,6 +1252,16 @@ struct OpenAiCodexOAuthResponse {
     auth_url: Option<String>,
     redirect_uri: Option<String>,
     hermes_sync: Option<Value>,
+    message: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenRouterOAuthStatus {
+    schema: String,
+    provider_id: String,
+    authenticated: bool,
+    active: bool,
     message: String,
 }
 
@@ -1292,6 +1423,9 @@ fn workspace_has_agent_cli(root: &Path) -> bool {
 }
 
 fn resolve_workspace_root(root_override: Option<String>) -> Result<PathBuf, String> {
+    let has_explicit_root = root_override
+        .as_ref()
+        .is_some_and(|value| !value.trim().is_empty());
     let candidate = if let Some(raw) = root_override {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -1332,7 +1466,83 @@ fn resolve_workspace_root(root_override: Option<String>) -> Result<PathBuf, Stri
         cursor = parent.to_path_buf();
     }
 
-    Ok(canonical)
+    if !has_explicit_root {
+        // An installed build has no source tree to walk up into, so fall back to the
+        // backend that ships inside the installer. Previously this list also held
+        // this developer's own checkout paths, which resolved on exactly one machine
+        // and left every other install silently pointing at the process cwd.
+        let mut known_roots = Vec::new();
+        if let Some(path) = std::env::var_os("NEYVIA_WORKSPACE_ROOT") {
+            known_roots.push(PathBuf::from(path));
+        }
+        if let Some(bundled) = runtime_env::bundled_backend_root() {
+            known_roots.push(bundled);
+        }
+        if let Some(discovered) = known_roots
+            .into_iter()
+            .find(|path| workspace_has_agent_cli(path))
+        {
+            return discovered.canonicalize().map_err(|err| {
+                format!("Failed to canonicalize discovered Neyvia workspace: {err}")
+            });
+        }
+    }
+
+    // Returning `canonical` here would hand back a directory that has no backend in
+    // it, turning a setup problem into an unrelated failure much deeper in the call
+    // stack. Say what is actually wrong instead.
+    if workspace_has_agent_cli(&canonical) {
+        return Ok(canonical);
+    }
+    Err(format!(
+        "Neyvia could not locate its backend. Looked in {} and its parents, the \
+         NEYVIA_WORKSPACE_ROOT override, and this installation's bundled resources. \
+         Run Neyvia's setup check for details.",
+        canonical.display()
+    ))
+}
+
+fn resolve_runtime_state_root(
+    app: &AppHandle,
+    backend_root: &Path,
+    root_override: Option<String>,
+) -> Result<PathBuf, String> {
+    if let Some(raw) = root_override.filter(|value| !value.trim().is_empty()) {
+        let candidate = PathBuf::from(raw.trim());
+        if !candidate.exists() {
+            return Err(format!(
+                "Workspace root does not exist: {}",
+                candidate.display()
+            ));
+        }
+        if !candidate.is_dir() {
+            return Err(format!(
+                "Workspace root is not a directory: {}",
+                candidate.display()
+            ));
+        }
+        return candidate
+            .canonicalize()
+            .map_err(|err| format!("Failed to canonicalize workspace root: {err}"));
+    }
+
+    let canonical_backend = backend_root
+        .canonicalize()
+        .map_err(|err| format!("Failed to resolve Neyvia backend root: {err}"))?;
+    let bundled_backend = runtime_env::bundled_backend_root()
+        .and_then(|path| path.canonicalize().ok());
+    if bundled_backend.as_ref() != Some(&canonical_backend) {
+        return Ok(canonical_backend);
+    }
+
+    let state_root = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| format!("Failed to resolve Neyvia application data: {err}"))?
+        .join("workspace");
+    fs::create_dir_all(&state_root)
+        .map_err(|err| format!("Failed to create Neyvia application workspace: {err}"))?;
+    Ok(state_root)
 }
 
 fn modified_nanos(value: SystemTime) -> u128 {
@@ -2005,6 +2215,139 @@ fn hide_child_console(command: &mut TokioCommand) {
     }
 }
 
+impl NativeToolWorkerProcess {
+    async fn call(&mut self, tool: &str, arguments: &Value) -> Result<Value, String> {
+        self.requests_served += 1;
+        let request_id = format!("native-tool-{}-{}", self.requests_served, Uuid::new_v4());
+        let request = json!({
+            "id": request_id,
+            "tool": tool,
+            "arguments": arguments,
+        });
+        let mut encoded = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
+        encoded.push(b'\n');
+        self.stdin
+            .write_all(&encoded)
+            .await
+            .map_err(|error| format!("Native tool worker write failed: {error}"))?;
+        self.stdin
+            .flush()
+            .await
+            .map_err(|error| format!("Native tool worker flush failed: {error}"))?;
+
+        let mut line = String::new();
+        let bytes_read = timeout(Duration::from_secs(120), self.stdout.read_line(&mut line))
+            .await
+            .map_err(|_| "Native tool worker timed out after 120s".to_string())?
+            .map_err(|error| format!("Native tool worker read failed: {error}"))?;
+        if bytes_read == 0 {
+            return Err("Native tool worker exited before returning a response".to_string());
+        }
+        let response: Value = serde_json::from_str(line.trim())
+            .map_err(|error| format!("Native tool worker returned invalid JSON: {error}"))?;
+        if response.get("id").and_then(Value::as_str) != Some(request_id.as_str()) {
+            return Err("Native tool worker response id did not match the request".to_string());
+        }
+        if response.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(response
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Native tool worker failed")
+                .to_string());
+        }
+        Ok(response.get("data").cloned().unwrap_or(Value::Null))
+    }
+}
+
+async fn spawn_native_tool_worker(
+    workspace_root: &Path,
+    nas_root: &str,
+) -> Result<NativeToolWorkerProcess, String> {
+    let interpreter = runtime_env::resolve_backend_python(&workspace_root).await?;
+    let mut command = interpreter.command();
+    hide_child_console(&mut command);
+    command.current_dir(workspace_root);
+    inject_agent_cli_pythonpath(&mut command, workspace_root);
+    inject_agent_cli_provider_env(&mut command)?;
+    command
+        .env("PYTHONUNBUFFERED", "1")
+        .arg("-m")
+        .arg("grant_agent.native_tool_worker")
+        .arg("--root")
+        .arg(workspace_root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    if !nas_root.is_empty() {
+        command.arg("--nas-root").arg(nas_root);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Failed to start native tool worker: {error}"))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Native tool worker stdin was unavailable".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Native tool worker stdout was unavailable".to_string())?;
+    Ok(NativeToolWorkerProcess {
+        root: workspace_root.to_path_buf(),
+        nas_root: nas_root.to_string(),
+        child,
+        stdin,
+        stdout: TokioBufReader::new(stdout),
+        requests_served: 0,
+    })
+}
+
+async fn call_persistent_native_tool_worker(
+    app: &AppHandle,
+    workspace_root: &Path,
+    nas_root: &str,
+    tool: &str,
+    arguments: &Value,
+) -> Result<Value, String> {
+    let state = app.state::<OverlayAppState>();
+    let mut worker_slot = state.native_tool_worker.lock().await;
+    let mut errors = Vec::new();
+    for attempt in 0..2 {
+        let needs_worker = worker_slot
+            .as_ref()
+            .map(|worker| worker.root != workspace_root || worker.nas_root != nas_root)
+            .unwrap_or(true);
+        if needs_worker {
+            if let Some(mut worker) = worker_slot.take() {
+                let _ = worker.child.kill().await;
+            }
+            match spawn_native_tool_worker(workspace_root, nas_root).await {
+                Ok(worker) => *worker_slot = Some(worker),
+                Err(error) => {
+                    errors.push(error);
+                    continue;
+                }
+            }
+        }
+        let result = worker_slot
+            .as_mut()
+            .ok_or_else(|| "Native tool worker was unavailable".to_string())?
+            .call(tool, arguments)
+            .await;
+        match result {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                errors.push(format!("attempt {}: {error}", attempt + 1));
+                if let Some(mut worker) = worker_slot.take() {
+                    let _ = worker.child.kill().await;
+                }
+            }
+        }
+    }
+    Err(errors.join("; "))
+}
+
 async fn run_agent_cli_json(
     app: &AppHandle,
     root_override: Option<String>,
@@ -2012,13 +2355,15 @@ async fn run_agent_cli_json(
     extra_args: Vec<String>,
     timeout_seconds: u64,
 ) -> Result<Value, String> {
-    let workspace_root = resolve_workspace_root(root_override)?;
+    let backend_root = resolve_workspace_root(None)?;
+    let workspace_root = resolve_runtime_state_root(app, &backend_root, root_override)?;
     let workspace_root_text = workspace_root.to_string_lossy().to_string();
 
-    let mut command = TokioCommand::new("python");
+    let interpreter = runtime_env::resolve_backend_python(&backend_root).await?;
+    let mut command = interpreter.command();
     hide_child_console(&mut command);
     command.current_dir(&workspace_root);
-    inject_agent_cli_pythonpath(&mut command, &workspace_root);
+    inject_agent_cli_pythonpath(&mut command, &backend_root);
     command.arg("-m").arg("grant_agent.cli").arg(subcommand);
     command.arg("--root").arg(&workspace_root_text);
     for arg in extra_args {
@@ -2098,6 +2443,108 @@ async fn run_agent_cli_json(
         }),
     );
     Ok(parsed)
+}
+
+#[tauri::command]
+async fn dispatch_neyvia_backend_command(
+    app: AppHandle,
+    command: String,
+    payload: Option<Value>,
+) -> Result<Value, String> {
+    let backend_root = resolve_workspace_root(None)?;
+    let canonical_backend = backend_root
+        .canonicalize()
+        .map_err(|err| format!("Failed to resolve Neyvia backend root: {err}"))?;
+    let state_root = resolve_runtime_state_root(&app, &canonical_backend, None)?;
+
+    let request = json!({
+        "command": command,
+        "payload": payload.unwrap_or_else(|| json!({})),
+    });
+    let request_text = serde_json::to_string(&request)
+        .map_err(|err| format!("Failed to encode Neyvia backend request: {err}"))?;
+
+    let interpreter = runtime_env::resolve_backend_python(&canonical_backend).await?;
+    let mut process = interpreter.command();
+    hide_child_console(&mut process);
+    process
+        .current_dir(&state_root)
+        .arg("-m")
+        .arg("grant_agent.desktop_bridge")
+        .arg("--root")
+        .arg(&state_root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    inject_agent_cli_pythonpath(&mut process, &canonical_backend);
+    inject_agent_cli_provider_env(&mut process)?;
+
+    let command_name = request
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    append_audit_entry(
+        &app,
+        "desktop.backend_invoked",
+        json!({
+            "command": command_name,
+            "stateRoot": state_root,
+        }),
+    );
+
+    let mut child = process
+        .spawn()
+        .map_err(|err| format!("Failed to start Neyvia desktop backend: {err}"))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Neyvia desktop backend stdin was unavailable.".to_string())?;
+    stdin
+        .write_all(request_text.as_bytes())
+        .await
+        .map_err(|err| format!("Failed to send Neyvia desktop backend request: {err}"))?;
+    drop(stdin);
+
+    let timeout_seconds = if matches!(
+        command_name.as_str(),
+        "send_agent_chat_command" | "image_playground_operation_command"
+    ) {
+        900
+    } else {
+        120
+    };
+    let output = timeout(
+        Duration::from_secs(timeout_seconds),
+        child.wait_with_output(),
+    )
+    .await
+    .map_err(|_| {
+        format!(
+            "Neyvia desktop backend command {command_name} timed out after {timeout_seconds}s"
+        )
+    })?
+    .map_err(|err| format!("Neyvia desktop backend command failed to finish: {err}"))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let parsed = parse_agent_cli_stdout(&stdout)?;
+    if !output.status.success() || parsed.get("ok").and_then(Value::as_bool) == Some(false) {
+        let detail = parsed
+            .get("error")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or(&stderr);
+        return Err(if detail.trim().is_empty() {
+            format!("Neyvia desktop backend command {command_name} failed.")
+        } else {
+            detail.to_string()
+        });
+    }
+    parsed
+        .get("data")
+        .cloned()
+        .ok_or_else(|| format!("Neyvia desktop backend command {command_name} returned no data."))
 }
 
 fn default_modes() -> HashMap<String, ModeDefinition> {
@@ -4810,7 +5257,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 
     TrayIconBuilder::with_id("vibe-overlay-tray")
         .menu(&menu)
-        .tooltip("Syntelos")
+        .tooltip("Neyvia")
         .show_menu_on_left_click(true)
         .on_menu_event(move |app, event| match event.id.as_ref() {
             TRAY_OPEN_ID => {
@@ -5379,13 +5826,228 @@ fn get_provider_secret_presence_command(
     Ok(output)
 }
 
+fn codex_cli_reports_authenticated(output: &str) -> bool {
+    let normalized = output.trim().to_ascii_lowercase();
+    normalized.contains("logged in using chatgpt")
+        || normalized.contains("logged in with chatgpt")
+        || normalized.contains("already logged in")
+}
+
+fn installed_codex_cli_candidates(local_app_data: &Path) -> Vec<PathBuf> {
+    let bin_root = local_app_data.join("OpenAI").join("Codex").join("bin");
+    let mut versioned = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&bin_root) {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join("codex.exe");
+            if !candidate.is_file() {
+                continue;
+            }
+            let modified = candidate
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            versioned.push((modified, candidate));
+        }
+    }
+    versioned.sort_by(|left, right| right.0.cmp(&left.0));
+    let mut candidates = versioned
+        .into_iter()
+        .map(|(_, candidate)| candidate)
+        .collect::<Vec<_>>();
+    candidates.push(bin_root.join("codex.exe"));
+    candidates
+}
+
+async fn codex_cli_is_authenticated() -> bool {
+    let mut candidates = Vec::new();
+    if let Some(explicit) = std::env::var_os("NEYVIA_CODEX_CLI") {
+        candidates.push(PathBuf::from(explicit));
+    }
+    if cfg!(windows) {
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            candidates.extend(installed_codex_cli_candidates(&PathBuf::from(
+                local_app_data,
+            )));
+        }
+        if let Some(app_data) = std::env::var_os("APPDATA") {
+            let npm_root = PathBuf::from(app_data).join("npm");
+            let codex_package = npm_root
+                .join("node_modules")
+                .join("@openai")
+                .join("codex")
+                .join("node_modules")
+                .join("@openai");
+            candidates.push(
+                codex_package
+                    .join("codex-win32-x64")
+                    .join("vendor")
+                    .join("x86_64-pc-windows-msvc")
+                    .join("bin")
+                    .join("codex.exe"),
+            );
+            candidates.push(
+                codex_package
+                    .join("codex-win32-arm64")
+                    .join("vendor")
+                    .join("aarch64-pc-windows-msvc")
+                    .join("bin")
+                    .join("codex.exe"),
+            );
+            candidates.push(npm_root.join("codex.cmd"));
+        }
+        candidates.push(PathBuf::from("codex.cmd"));
+    } else {
+        candidates.push(PathBuf::from("codex"));
+    }
+
+    for candidate in candidates {
+        let mut command = if cfg!(windows)
+            && candidate
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("cmd"))
+        {
+            let mut command = TokioCommand::new("cmd");
+            command
+                .arg("/d")
+                .arg("/s")
+                .arg("/c")
+                .arg(format!("\"{}\" login status", candidate.display()));
+            command
+        } else {
+            let mut command = TokioCommand::new(&candidate);
+            command.arg("login").arg("status");
+            command
+        };
+        hide_child_console(&mut command);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let Ok(Ok(output)) = timeout(Duration::from_secs(8), command.output()).await else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if codex_cli_reports_authenticated(&combined) {
+            return true;
+        }
+    }
+    false
+}
+
 #[tauri::command]
-fn get_openai_codex_oauth_status_command() -> Result<OpenAiCodexOAuthStatus, String> {
+async fn get_openai_codex_oauth_status_command() -> Result<OpenAiCodexOAuthStatus, String> {
     let credential = load_openai_codex_oauth_credential()?;
+    let cli_authenticated = if credential.is_none() {
+        codex_cli_is_authenticated().await
+    } else {
+        false
+    };
     Ok(OpenAiCodexOAuthStatus {
-        authenticated: credential.is_some(),
+        authenticated: credential.is_some() || cli_authenticated,
         account_id: credential.as_ref().and_then(|item| item.account_id.clone()),
         expires: credential.as_ref().and_then(|item| item.expires),
+        source: if credential.is_some() {
+            Some("neyvia-keyring".to_string())
+        } else if cli_authenticated {
+            Some("codex-cli-chatgpt".to_string())
+        } else {
+            None
+        },
+    })
+}
+
+#[tauri::command]
+fn get_openrouter_oauth_status_command() -> Result<OpenRouterOAuthStatus, String> {
+    let authenticated = load_provider_secret(OPENROUTER_PROVIDER_ID)?.is_some();
+    Ok(OpenRouterOAuthStatus {
+        schema: "neyvia.openrouter_oauth_status.v1".to_string(),
+        provider_id: OPENROUTER_PROVIDER_ID.to_string(),
+        authenticated,
+        active: false,
+        message: if authenticated {
+            "OpenRouter is connected through the OS credential store.".to_string()
+        } else {
+            "OpenRouter is not connected.".to_string()
+        },
+    })
+}
+
+#[tauri::command]
+async fn start_openrouter_oauth_command(
+    app: AppHandle,
+    callback_base_url: Option<String>,
+) -> Result<OpenRouterOAuthStatus, String> {
+    let _ = callback_base_url;
+    if load_provider_secret(OPENROUTER_PROVIDER_ID)?.is_some() {
+        return get_openrouter_oauth_status_command();
+    }
+    let (code_verifier, code_challenge) = generate_openai_codex_pkce();
+    let callback_nonce = generate_oauth_random_value();
+    let callback_path = format!("/openrouter/callback/{callback_nonce}");
+    let listener = StdTcpListener::bind(("127.0.0.1", 0))
+        .map_err(|error| format!("Failed to start the local OpenRouter OAuth callback: {error}"))?;
+    let callback_port = listener
+        .local_addr()
+        .map_err(|error| format!("Failed to inspect the OpenRouter OAuth callback: {error}"))?
+        .port();
+    let callback_url = format!("http://127.0.0.1:{callback_port}{callback_path}");
+    let auth_url = build_openrouter_authorize_url(&callback_url, &code_challenge);
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| format!("Failed to configure the OpenRouter OAuth callback: {error}"))?;
+    open_url_in_browser(&auth_url).await?;
+    append_audit_entry(
+        &app,
+        "openrouter.oauth_started",
+        json!({ "callbackPort": callback_port }),
+    );
+    let accepted_path = callback_path.clone();
+    let code = tokio::task::spawn_blocking(move || {
+        let deadline = Instant::now() + Duration::from_secs(OPENROUTER_OAUTH_TIMEOUT_SECONDS);
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    break read_openrouter_oauth_callback_from_stream(stream, &accepted_path);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        break Err(
+                            "OpenRouter OAuth timed out. Start the connection again.".to_string()
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(error) => {
+                    break Err(format!(
+                        "Failed to accept the OpenRouter OAuth callback: {error}"
+                    ));
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|error| format!("OpenRouter OAuth callback task failed: {error}"))??;
+    let key = exchange_openrouter_oauth_code(&code, &code_verifier).await?;
+    save_provider_secret(OPENROUTER_PROVIDER_ID, &key)?;
+    append_audit_entry(
+        &app,
+        "openrouter.oauth_saved",
+        json!({ "providerId": OPENROUTER_PROVIDER_ID, "saved": true }),
+    );
+    emit_control_room_changed(&app, "openrouter.oauth_saved");
+    Ok(OpenRouterOAuthStatus {
+        schema: "neyvia.openrouter_oauth_status.v1".to_string(),
+        provider_id: OPENROUTER_PROVIDER_ID.to_string(),
+        authenticated: true,
+        active: false,
+        message: "OpenRouter is connected through the OS credential store.".to_string(),
     })
 }
 
@@ -5644,7 +6306,7 @@ fn start_minimax_openclaw_auth_command(
         method: method.to_string(),
         command: command_line,
         status,
-        message: "MiniMax OpenClaw OAuth terminal launched. Finish the interactive login there, then verify auth in Syntelos.".to_string(),
+        message: "MiniMax OpenClaw OAuth terminal launched. Finish the interactive login there, then verify auth in Neyvia.".to_string(),
     })
 }
 
@@ -5838,6 +6500,132 @@ async fn get_control_room_snapshot_command(
 }
 
 #[tauri::command]
+async fn get_control_room_summary_command(
+    app: AppHandle,
+    payload: Option<ControlRoomSummaryPayload>,
+) -> Result<Value, String> {
+    let payload = payload.unwrap_or_default();
+    let mut summary =
+        run_agent_cli_json(&app, payload.root, "control-room-summary", vec![], 30).await?;
+    let provider_presence = provider_secret_presence_snapshot(&CONTROL_ROOM_PROVIDER_IDS)?;
+    if let Value::Object(root) = &mut summary {
+        root.insert("providerSecretPresence".to_string(), provider_presence);
+    }
+    Ok(summary)
+}
+
+#[tauri::command]
+async fn get_native_tool_catalog_command(
+    app: AppHandle,
+    payload: Option<Value>,
+) -> Result<Value, String> {
+    let payload = payload.unwrap_or_else(|| json!({}));
+    let root = payload
+        .get("root")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let mut args = Vec::new();
+    if let Some(nas_root) = payload
+        .get("nasRoot")
+        .or_else(|| payload.get("nas_root"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+    {
+        args.push("--nas-root".to_string());
+        args.push(nas_root.to_string());
+    }
+    if let Some(query) = payload
+        .get("query")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+    {
+        args.push("--query".to_string());
+        args.push(query.to_string());
+    }
+    if let Some(describe) = payload
+        .get("describe")
+        .or_else(|| payload.get("tool"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+    {
+        args.push("--describe".to_string());
+        args.push(describe.to_string());
+    }
+    run_agent_cli_json(&app, root, "native-tools", args, 45).await
+}
+
+#[tauri::command]
+async fn call_native_tool_command(app: AppHandle, payload: Option<Value>) -> Result<Value, String> {
+    let payload = payload.unwrap_or_else(|| json!({}));
+    let root = payload
+        .get("root")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let tool = payload
+        .get("tool")
+        .or_else(|| payload.get("name"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "tool is required".to_string())?;
+    let arguments = payload
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if !arguments.is_object() {
+        return Err("arguments must be an object".to_string());
+    }
+    let mut args = vec![
+        "--tool".to_string(),
+        tool.to_string(),
+        "--arguments-json".to_string(),
+        serde_json::to_string(&arguments).map_err(|error| error.to_string())?,
+    ];
+    let nas_root = payload
+        .get("nasRoot")
+        .or_else(|| payload.get("nas_root"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !nas_root.is_empty() {
+        args.push("--nas-root".to_string());
+        args.push(nas_root.clone());
+    }
+    if matches!(tool, "preview.screenshot" | "preview.annotate") {
+        let workspace_root = resolve_workspace_root(root.clone())?;
+        let started = Instant::now();
+        match call_persistent_native_tool_worker(&app, &workspace_root, &nas_root, tool, &arguments)
+            .await
+        {
+            Ok(value) => {
+                append_audit_entry(
+                    &app,
+                    "native_tool.worker_succeeded",
+                    json!({
+                        "tool": tool,
+                        "workspaceRoot": workspace_root,
+                        "durationMs": started.elapsed().as_millis() as u64,
+                    }),
+                );
+                return Ok(value);
+            }
+            Err(error) => append_audit_entry(
+                &app,
+                "native_tool.worker_fallback",
+                json!({
+                    "tool": tool,
+                    "workspaceRoot": workspace_root,
+                    "durationMs": started.elapsed().as_millis() as u64,
+                    "error": error,
+                }),
+            ),
+        }
+    }
+    run_agent_cli_json(&app, root, "native-tool-call", args, 120).await
+}
+
+#[tauri::command]
 fn inspect_codex_import_command() -> Result<CodexImportSnapshot, String> {
     Ok(cached_codex_import_snapshot())
 }
@@ -5885,6 +6673,112 @@ fn build_openai_codex_authorize_url(
     format!("{OPENAI_CODEX_OAUTH_ISSUER}/oauth/authorize?{query}")
 }
 
+fn build_openrouter_authorize_url(callback_url: &str, code_challenge: &str) -> String {
+    let query = [
+        ("callback_url", callback_url),
+        ("code_challenge", code_challenge),
+        ("code_challenge_method", "S256"),
+    ]
+    .into_iter()
+    .map(|(key, value)| format!("{key}={}", urlencoding::encode(value)))
+    .collect::<Vec<_>>()
+    .join("&");
+    format!("{OPENROUTER_OAUTH_AUTHORIZE_URL}?{query}")
+}
+
+fn read_openrouter_oauth_callback_from_stream(
+    mut stream: StdTcpStream,
+    expected_path: &str,
+) -> Result<String, String> {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|error| format!("Failed to configure the OpenRouter callback stream: {error}"))?;
+    let mut reader = BufReader::new(
+        stream
+            .try_clone()
+            .map_err(|error| format!("Failed to read the OpenRouter callback: {error}"))?,
+    );
+    let mut request_line = String::new();
+    reader
+        .read_line(&mut request_line)
+        .map_err(|error| format!("Failed to read the OpenRouter callback request: {error}"))?;
+    let request_target = request_line
+        .split_whitespace()
+        .nth(1)
+        .ok_or_else(|| "OpenRouter OAuth callback did not include a request path.".to_string())?;
+    let parsed = reqwest::Url::parse(&format!("http://127.0.0.1{request_target}"))
+        .map_err(|error| format!("OpenRouter OAuth callback was invalid: {error}"))?;
+    let path_matches = parsed.path() == expected_path;
+    let code = parsed
+        .query_pairs()
+        .find_map(|(key, value)| (key == "code").then(|| value.into_owned()))
+        .unwrap_or_default();
+    let accepted = path_matches && !code.trim().is_empty();
+    let (status, body) = if accepted {
+        (
+            "200 OK",
+            "OpenRouter approval received. Return to Neyvia while it completes the secure exchange.",
+        )
+    } else {
+        (
+            "400 Bad Request",
+            "Neyvia rejected the OpenRouter OAuth callback.",
+        )
+    };
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(response.as_bytes())
+        .map_err(|error| format!("Failed to write the OpenRouter callback response: {error}"))?;
+    if !path_matches {
+        return Err(
+            "OpenRouter OAuth callback path did not match the pending session.".to_string(),
+        );
+    }
+    if code.trim().is_empty() {
+        return Err("OpenRouter OAuth callback did not include an authorization code.".to_string());
+    }
+    Ok(code)
+}
+
+async fn exchange_openrouter_oauth_code(code: &str, code_verifier: &str) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct OpenRouterTokenResponse {
+        key: String,
+    }
+
+    let response = reqwest::Client::new()
+        .post(OPENROUTER_OAUTH_TOKEN_URL)
+        .json(&json!({
+            "code": code,
+            "code_verifier": code_verifier,
+            "code_challenge_method": "S256",
+        }))
+        .send()
+        .await
+        .map_err(|error| format!("OpenRouter OAuth exchange failed: {error}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response
+            .text()
+            .await
+            .unwrap_or_else(|_| "unreadable response body".to_string());
+        return Err(format!(
+            "OpenRouter OAuth endpoint returned {status}: {body}"
+        ));
+    }
+    let payload = response
+        .json::<OpenRouterTokenResponse>()
+        .await
+        .map_err(|error| format!("OpenRouter OAuth response was invalid: {error}"))?;
+    if payload.key.trim().is_empty() {
+        return Err("OpenRouter OAuth did not return a usable API key.".to_string());
+    }
+    Ok(payload.key)
+}
+
 async fn open_url_in_browser(target: &str) -> Result<(), String> {
     let mut command = if cfg!(target_os = "windows") {
         let mut command = TokioCommand::new("rundll32");
@@ -5925,9 +6819,9 @@ fn read_oauth_callback_from_stream(
         .ok_or_else(|| "OAuth callback did not include a request path.".to_string())?
         .to_string();
     let body = if path.starts_with("/auth/callback") {
-        "Authentication successful. Return to Syntelos to continue."
+        "Authentication successful. Return to Neyvia to continue."
     } else {
-        "Syntelos received an unexpected OAuth callback path."
+        "Neyvia received an unexpected OAuth callback path."
     };
     let status = if path.starts_with("/auth/callback") {
         "200 OK"
@@ -6084,9 +6978,7 @@ async fn exchange_openai_codex_oauth_code(
     })
 }
 
-async fn sync_openai_codex_oauth_to_wsl_hermes(
-    credential: &OpenAiCodexOAuthCredential,
-) -> Value {
+async fn sync_openai_codex_oauth_to_wsl_hermes(credential: &OpenAiCodexOAuthCredential) -> Value {
     if !cfg!(target_os = "windows") {
         return json!({ "synced": false, "reason": "wsl_unavailable" });
     }
@@ -6202,6 +7094,7 @@ fn is_allowed_external_url(url: &str) -> bool {
         "https://platform.openai.com/",
         "https://platform.minimax.io/",
         "https://platform.minimaxi.com/",
+        "https://openrouter.ai/",
     ]
     .iter()
     .any(|prefix| normalized.starts_with(prefix))
@@ -6379,10 +7272,37 @@ async fn start_control_room_mission_command(
         payload.mode.unwrap_or_else(|| "Autopilot".to_string()),
         "--budget-hours".to_string(),
         payload.budget_hours.unwrap_or(12).to_string(),
+        "--launch-async".to_string(),
     ];
     if let Some(run_until) = payload.run_until.filter(|value| !value.trim().is_empty()) {
         args.push("--run-until".to_string());
         args.push(run_until);
+    }
+    if let Some(reasoning_effort) = payload
+        .reasoning_effort
+        .filter(|value| !value.trim().is_empty() && value.trim() != "default")
+    {
+        args.push("--reasoning-effort".to_string());
+        args.push(reasoning_effort);
+    }
+    if let Some(ultra_worker_effort) = payload
+        .ultra_worker_effort
+        .filter(|value| !value.trim().is_empty() && value.trim() != "default")
+    {
+        args.push("--ultra-worker-effort".to_string());
+        args.push(ultra_worker_effort);
+    }
+    if let Some(route_overrides) = payload.route_overrides {
+        let serialized = serde_json::to_string(&route_overrides)
+            .map_err(|error| format!("Failed to serialize mission route overrides: {error}"))?;
+        args.push("--route-overrides-json".to_string());
+        args.push(serialized);
+    }
+    if let Some(mission_contract) = payload.mission_contract {
+        let serialized = serde_json::to_string(&mission_contract)
+            .map_err(|error| format!("Failed to serialize mission contract: {error}"))?;
+        args.push("--mission-contract-json".to_string());
+        args.push(serialized);
     }
     for success_check in payload.success_checks.unwrap_or_default() {
         if !success_check.trim().is_empty() {
@@ -6428,6 +7348,73 @@ async fn start_control_room_mission_command(
         args.push("--code-execution-required".to_string());
     }
     let response = run_agent_cli_json(&app, payload.root, "mission-start", args, 300).await?;
+    emit_control_room_changed(&app, "mission.started");
+    Ok(response)
+}
+
+#[tauri::command]
+async fn quickstart_control_room_mission_command(
+    app: AppHandle,
+    payload: ControlMissionQuickstartPayload,
+) -> Result<Value, String> {
+    let mut args = vec![
+        "--objective".to_string(),
+        payload.objective,
+        "--runtime".to_string(),
+        payload.runtime.unwrap_or_else(|| "auto".to_string()),
+        "--mode".to_string(),
+        payload.mode.unwrap_or_else(|| "Autopilot".to_string()),
+        "--budget-hours".to_string(),
+        payload.budget_hours.unwrap_or(4).to_string(),
+    ];
+    if let Some(workspace_id) = payload
+        .workspace_id
+        .filter(|value| !value.trim().is_empty())
+    {
+        args.push("--workspace-id".to_string());
+        args.push(workspace_id);
+    }
+    let raw_turn_mode = payload.turn_mode.unwrap_or_else(|| "standard".to_string());
+    let legacy_ultra = matches!(
+        raw_turn_mode
+            .trim()
+            .to_lowercase()
+            .replace('_', "-")
+            .as_str(),
+        "ultra" | "ultra-reasoning"
+    );
+    if !legacy_ultra && !raw_turn_mode.trim().is_empty() && raw_turn_mode.trim() != "standard" {
+        args.push("--turn-mode".to_string());
+        args.push(raw_turn_mode);
+    }
+    let reasoning_effort = payload.reasoning_effort.unwrap_or_else(|| {
+        if legacy_ultra {
+            "ultra".to_string()
+        } else {
+            "default".to_string()
+        }
+    });
+    if !reasoning_effort.trim().is_empty() && reasoning_effort.trim() != "default" {
+        args.push("--reasoning-effort".to_string());
+        args.push(reasoning_effort);
+    }
+    if let Some(ultra_worker_effort) = payload
+        .ultra_worker_effort
+        .filter(|value| !value.trim().is_empty() && value.trim() != "default")
+    {
+        args.push("--ultra-worker-effort".to_string());
+        args.push(ultra_worker_effort);
+    }
+    for success_check in payload.success_checks.unwrap_or_default() {
+        if !success_check.trim().is_empty() {
+            args.push("--success-check".to_string());
+            args.push(success_check);
+        }
+    }
+    if payload.foreground.unwrap_or(false) {
+        args.push("--foreground".to_string());
+    }
+    let response = run_agent_cli_json(&app, payload.root, "mission-quickstart", args, 300).await?;
     emit_control_room_changed(&app, "mission.started");
     Ok(response)
 }
@@ -6505,6 +7492,259 @@ async fn get_nas_storage_pressure_command(
         args.push("--no-write-latest".to_string());
     }
     run_agent_cli_json(&app, payload.root, "nas-storage-pressure", args, 120).await
+}
+
+#[tauri::command]
+async fn get_ios_studio_status_command(
+    app: AppHandle,
+    payload: Option<IosStudioRootPayload>,
+) -> Result<Value, String> {
+    let target_root = payload.and_then(|item| item.root);
+    run_agent_cli_json(
+        &app,
+        None,
+        "ios-studio-status",
+        ios_cli_target_args(target_root, vec![]),
+        120,
+    )
+    .await
+}
+
+fn ios_cli_target_args(root: Option<String>, args: Vec<String>) -> Vec<String> {
+    let Some(root) = root.filter(|value| !value.trim().is_empty()) else {
+        return args;
+    };
+    let mut rooted = vec!["--root".to_string(), root];
+    rooted.extend(args);
+    rooted
+}
+
+#[tauri::command]
+async fn create_ios_app_command(
+    app: AppHandle,
+    payload: IosStudioCreatePayload,
+) -> Result<Value, String> {
+    let mut args = vec![
+        "--name".to_string(),
+        payload.name,
+        "--bundle-id".to_string(),
+        payload.bundle_identifier,
+    ];
+    if let Some(directory) = payload.directory.filter(|value| !value.trim().is_empty()) {
+        args.push("--directory".to_string());
+        args.push(directory);
+    }
+    if payload.install_dependencies.unwrap_or(false) {
+        args.push("--install-dependencies".to_string());
+    }
+    run_agent_cli_json(
+        &app,
+        None,
+        "ios-studio-create",
+        ios_cli_target_args(payload.root, args),
+        1200,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn save_ios_builder_command(
+    app: AppHandle,
+    payload: IosStudioBuilderPayload,
+) -> Result<Value, String> {
+    let mut args = vec![
+        "--host".to_string(),
+        payload.host,
+        "--user".to_string(),
+        payload.user,
+        "--port".to_string(),
+        payload.port.unwrap_or(22).to_string(),
+    ];
+    if let Some(label) = payload.label.filter(|value| !value.trim().is_empty()) {
+        args.push("--label".to_string());
+        args.push(label);
+    }
+    if let Some(remote_root) = payload.remote_root.filter(|value| !value.trim().is_empty()) {
+        args.push("--remote-root".to_string());
+        args.push(remote_root);
+    }
+    if let Some(identity_file) = payload
+        .identity_file
+        .filter(|value| !value.trim().is_empty())
+    {
+        args.push("--identity-file".to_string());
+        args.push(identity_file);
+    }
+    if let Some(team_id) = payload
+        .apple_team_id
+        .filter(|value| !value.trim().is_empty())
+    {
+        args.push("--apple-team-id".to_string());
+        args.push(team_id);
+    }
+    if let Some(policy) = payload
+        .known_hosts_policy
+        .filter(|value| !value.trim().is_empty())
+    {
+        args.push("--known-hosts-policy".to_string());
+        args.push(policy);
+    }
+    run_agent_cli_json(
+        &app,
+        None,
+        "ios-studio-builder-save",
+        ios_cli_target_args(payload.root, args),
+        120,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn probe_ios_builder_command(
+    app: AppHandle,
+    payload: Option<IosStudioRootPayload>,
+) -> Result<Value, String> {
+    let target_root = payload.and_then(|item| item.root);
+    run_agent_cli_json(
+        &app,
+        None,
+        "ios-studio-builder-check",
+        ios_cli_target_args(target_root, vec![]),
+        120,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn install_windows_ios_toolchain_command(
+    app: AppHandle,
+    payload: Option<IosStudioWindowsPayload>,
+) -> Result<Value, String> {
+    let payload = payload.unwrap_or_default();
+    let mut args = Vec::new();
+    if let Some(engine) = payload.engine.filter(|value| !value.trim().is_empty()) {
+        args.push("--engine".to_string());
+        args.push(engine);
+    }
+    if let Some(distro) = payload.distro.filter(|value| !value.trim().is_empty()) {
+        args.push("--distro".to_string());
+        args.push(distro);
+    }
+    run_agent_cli_json(
+        &app,
+        None,
+        "ios-studio-windows-setup",
+        ios_cli_target_args(payload.root, args),
+        2400,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn save_windows_ios_config_command(
+    app: AppHandle,
+    payload: Option<IosStudioWindowsPayload>,
+) -> Result<Value, String> {
+    let payload = payload.unwrap_or_default();
+    let mut args = vec![
+        "--engine".to_string(),
+        payload.engine.unwrap_or_else(|| "auto".to_string()),
+        "--distro".to_string(),
+        payload.distro.unwrap_or_else(|| "default".to_string()),
+        "--minimum-ios".to_string(),
+        payload.minimum_ios.unwrap_or_else(|| "16.0".to_string()),
+    ];
+    if let Some(value) = payload
+        .identity_file
+        .filter(|value| !value.trim().is_empty())
+    {
+        args.push("--identity-file".to_string());
+        args.push(value);
+    }
+    if let Some(value) = payload
+        .certificate_file
+        .filter(|value| !value.trim().is_empty())
+    {
+        args.push("--certificate-file".to_string());
+        args.push(value);
+    }
+    if let Some(value) = payload
+        .provisioning_profile
+        .filter(|value| !value.trim().is_empty())
+    {
+        args.push("--provisioning-profile".to_string());
+        args.push(value);
+    }
+    run_agent_cli_json(
+        &app,
+        None,
+        "ios-studio-windows-save",
+        ios_cli_target_args(payload.root, args),
+        120,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn start_ios_preview_command(
+    app: AppHandle,
+    payload: Option<IosStudioPreviewPayload>,
+) -> Result<Value, String> {
+    let payload = payload.unwrap_or_default();
+    let mut args = vec![
+        "--port".to_string(),
+        payload.port.unwrap_or(19006).to_string(),
+    ];
+    if payload.install_dependencies == Some(false) {
+        args.push("--no-install".to_string());
+    }
+    run_agent_cli_json(
+        &app,
+        None,
+        "ios-studio-preview-start",
+        ios_cli_target_args(payload.root, args),
+        1200,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn stop_ios_preview_command(
+    app: AppHandle,
+    payload: Option<IosStudioRootPayload>,
+) -> Result<Value, String> {
+    let target_root = payload.and_then(|item| item.root);
+    run_agent_cli_json(
+        &app,
+        None,
+        "ios-studio-preview-stop",
+        ios_cli_target_args(target_root, vec![]),
+        120,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn start_ios_build_command(
+    app: AppHandle,
+    payload: Option<IosStudioBuildPayload>,
+) -> Result<Value, String> {
+    let payload = payload.unwrap_or_default();
+    let timeout_seconds = payload.timeout_seconds.unwrap_or(3600).clamp(300, 7200);
+    let args = vec![
+        "--mode".to_string(),
+        payload.mode.unwrap_or_else(|| "simulator".to_string()),
+        "--timeout-seconds".to_string(),
+        timeout_seconds.to_string(),
+    ];
+    run_agent_cli_json(
+        &app,
+        None,
+        "ios-studio-build",
+        ios_cli_target_args(payload.root, args),
+        timeout_seconds + 60,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -6590,7 +7830,8 @@ async fn run_authenticated_live_agent_proof_command(
         ));
     }
 
-    let mut command = TokioCommand::new("python");
+    let interpreter = runtime_env::resolve_backend_python(&workspace_root).await?;
+    let mut command = interpreter.command();
     hide_child_console(&mut command);
     command.current_dir(&workspace_root);
     inject_agent_cli_pythonpath(&mut command, &workspace_root);
@@ -6629,18 +7870,15 @@ async fn run_authenticated_live_agent_proof_command(
         }),
     );
 
-    let output = timeout(
-        Duration::from_millis(timeout_ms + 30_000),
-        command.output(),
-    )
-    .await
-    .map_err(|_| {
-        format!(
-            "verify_authenticated_live_agent.py timed out after {}ms",
-            timeout_ms
-        )
-    })?
-    .map_err(|err| format!("Failed to run verify_authenticated_live_agent.py: {err}"))?;
+    let output = timeout(Duration::from_millis(timeout_ms + 30_000), command.output())
+        .await
+        .map_err(|_| {
+            format!(
+                "verify_authenticated_live_agent.py timed out after {}ms",
+                timeout_ms
+            )
+        })?
+        .map_err(|err| format!("Failed to run verify_authenticated_live_agent.py: {err}"))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -6791,9 +8029,102 @@ async fn run_agent_soak_command(
     run_agent_cli_json(&app, payload.root, "soak", args, 900).await
 }
 
+/// Report what Neyvia needs in order to run, and what is currently present.
+///
+/// Read-only: this installs nothing and changes nothing, so the first-run surface
+/// can call it freely to decide what to offer the operator.
+#[tauri::command]
+async fn neyvia_runtime_preflight(root: Option<String>) -> Result<Value, String> {
+    let workspace_override = root
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from);
+    Ok(runtime_env::preflight(workspace_override).await)
+}
+
+/// Create Neyvia's managed dependency environment.
+///
+/// Only ever invoked from an explicit operator action — it writes to a per-user
+/// directory and installs the pinned dependency set recorded in the bundle.
+#[tauri::command]
+async fn neyvia_runtime_bootstrap(app: AppHandle) -> Result<Value, String> {
+    let outcome = runtime_env::bootstrap().await;
+    append_audit_entry(
+        &app,
+        "runtime.bootstrap",
+        match &outcome {
+            Ok(value) => json!({ "ok": true, "steps": value.get("steps") }),
+            Err(message) => json!({ "ok": false, "error": message }),
+        },
+    );
+    outcome
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_cli_login_status_only_accepts_authenticated_output() {
+        assert!(codex_cli_reports_authenticated("Logged in using ChatGPT"));
+        assert!(codex_cli_reports_authenticated("Already logged in"));
+        assert!(!codex_cli_reports_authenticated("Not logged in"));
+        assert!(!codex_cli_reports_authenticated(""));
+    }
+
+    #[test]
+    fn installed_codex_cli_candidates_include_versioned_and_stable_binaries() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "neyvia-codex-candidates-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .expect("system clock should be after Unix epoch")
+                .as_nanos()
+        ));
+        let bin_root = temp_root.join("OpenAI").join("Codex").join("bin");
+        let versioned = bin_root.join("release-id").join("codex.exe");
+        std::fs::create_dir_all(
+            versioned
+                .parent()
+                .expect("versioned Codex path should have a parent"),
+        )
+        .expect("temporary Codex directory should be created");
+        std::fs::write(&versioned, b"codex").expect("temporary Codex binary should be written");
+
+        let candidates = installed_codex_cli_candidates(&temp_root);
+
+        assert!(candidates.contains(&versioned));
+        assert!(candidates.contains(&bin_root.join("codex.exe")));
+        std::fs::remove_dir_all(&temp_root).expect("temporary Codex directory should be removed");
+    }
+
+    #[test]
+    fn openrouter_oauth_url_uses_pkce_and_loopback_callback() {
+        let auth_url = build_openrouter_authorize_url(
+            "http://127.0.0.1:49152/openrouter/callback/nonce",
+            "challenge",
+        );
+        let parsed = reqwest::Url::parse(&auth_url).expect("OpenRouter OAuth URL should parse");
+        let query = parsed.query_pairs().collect::<HashMap<_, _>>();
+
+        assert_eq!(parsed.scheme(), "https");
+        assert_eq!(parsed.host_str(), Some("openrouter.ai"));
+        assert_eq!(
+            query.get("callback_url").map(|value| value.as_ref()),
+            Some("http://127.0.0.1:49152/openrouter/callback/nonce")
+        );
+        assert_eq!(
+            query.get("code_challenge").map(|value| value.as_ref()),
+            Some("challenge")
+        );
+        assert_eq!(
+            query
+                .get("code_challenge_method")
+                .map(|value| value.as_ref()),
+            Some("S256")
+        );
+        assert!(!auth_url.contains("code_verifier"));
+    }
 
     #[test]
     fn pending_queue_caps_and_tracks_length() {
@@ -6899,7 +8230,16 @@ mod tests {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder =
-        tauri::Builder::default().plugin(tauri_plugin_global_shortcut::Builder::new().build());
+        tauri::Builder::default().plugin(tauri_plugin_process::init());
+
+    #[cfg(desktop)]
+    {
+        builder =
+            builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+
+    builder =
+        builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
 
     if cfg!(debug_assertions) {
         builder = builder.plugin(
@@ -6911,6 +8251,8 @@ pub fn run() {
 
     builder
         .invoke_handler(tauri::generate_handler![
+            neyvia_runtime_preflight,
+            neyvia_runtime_bootstrap,
             get_overlay_state,
             set_overlay_pinned,
             toggle_overlay_pin,
@@ -6946,6 +8288,8 @@ pub fn run() {
             start_openai_codex_oauth_command,
             complete_openai_codex_oauth_command,
             clear_openai_codex_oauth_command,
+            get_openrouter_oauth_status_command,
+            start_openrouter_oauth_command,
             get_minimax_openclaw_auth_status_command,
             start_minimax_openclaw_auth_command,
             get_openclaw_status,
@@ -6962,6 +8306,9 @@ pub fn run() {
             get_audit_log,
             get_autonomy_dashboard_snapshot,
             get_control_room_snapshot_command,
+            get_control_room_summary_command,
+            get_native_tool_catalog_command,
+            call_native_tool_command,
             inspect_codex_import_command,
             open_external_url_command,
             pick_folder_command,
@@ -6970,10 +8317,20 @@ pub fn run() {
             save_workspace_profile_command,
             delete_workspace_profile_command,
             start_control_room_mission_command,
+            quickstart_control_room_mission_command,
             apply_control_room_mission_action_command,
             send_control_room_mission_follow_up_command,
             apply_control_room_workspace_action_command,
             get_nas_storage_pressure_command,
+            get_ios_studio_status_command,
+            create_ios_app_command,
+            save_ios_builder_command,
+            probe_ios_builder_command,
+            install_windows_ios_toolchain_command,
+            save_windows_ios_config_command,
+            start_ios_preview_command,
+            stop_ios_preview_command,
+            start_ios_build_command,
             attach_verifier_proof_command,
             get_real_agent_runtime_proof_status_command,
             run_real_agent_runtime_proof_command,
@@ -6984,7 +8341,8 @@ pub fn run() {
             send_telegram_message_command,
             run_agent_vibe_status_command,
             run_agent_vibe_continue_command,
-            run_agent_soak_command
+            run_agent_soak_command,
+            dispatch_neyvia_backend_command
         ])
         .setup(|app| {
             let config_dir = app.path().app_config_dir()?;
@@ -7016,6 +8374,17 @@ pub fn run() {
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let _ = start_localhost_api(&app_handle).await;
+            });
+
+            // Older builds registered the website PWA worker inside WebView2.
+            // Run a non-destructive migration in the loaded document: only an
+            // existing worker/cache is removed, then the native shell reloads.
+            let cleanup_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                sleep(Duration::from_millis(500)).await;
+                if let Some(window) = cleanup_handle.get_webview_window(MAIN_WINDOW_LABEL) {
+                    let _ = window.eval(DESKTOP_SERVICE_WORKER_CLEANUP_SCRIPT);
+                }
             });
 
             start_night_mode_scheduler(app.handle());

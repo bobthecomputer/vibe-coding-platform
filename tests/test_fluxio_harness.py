@@ -199,7 +199,10 @@ class FluxioHarnessTests(unittest.TestCase):
             first_executor = next(
                 item for item in first["route_configs"] if item["role"] == "executor"
             )
-            self.assertEqual(first_planner["model"], "gpt-5.4-mini")
+            # The planner lane always stays on Codex gpt-5.6 Sol; budget_first only
+            # downgrades the executor.
+            self.assertEqual(first_planner["provider"], "openai-codex")
+            self.assertEqual(first_planner["model"], "gpt-5.6-sol")
             self.assertEqual(first_executor["model"], "gpt-5.4-mini")
 
             resumed = harness.run(
@@ -221,8 +224,8 @@ class FluxioHarnessTests(unittest.TestCase):
             resumed_executor = next(
                 item for item in resumed["route_configs"] if item["role"] == "executor"
             )
-            self.assertEqual(resumed_planner["model"], "gpt-5.5")
-            self.assertEqual(resumed_executor["model"], "gpt-5.5")
+            self.assertEqual(resumed_planner["model"], "gpt-5.6-sol")
+            self.assertEqual(resumed_executor["model"], "gpt-5.6-sol")
 
     def test_recommended_routes_apply_role_overrides_first(self) -> None:
         routes = recommended_model_routes(
@@ -239,9 +242,10 @@ class FluxioHarnessTests(unittest.TestCase):
         )
         planner = next(item for item in routes if item.role == "planner")
         executor = next(item for item in routes if item.role == "executor")
-        self.assertEqual(planner.model, "gpt-5.5")
+        self.assertEqual(planner.model, "gpt-5.6-sol")
         self.assertEqual(executor.provider, "minimax")
-        self.assertEqual(executor.model, "MiniMax-M2.7-highspeed")
+        # Legacy MiniMax model ids are canonicalized to the current M3 model.
+        self.assertEqual(executor.model, "MiniMax-M3")
         self.assertIn("override", executor.explanation.lower())
 
     def test_autotune_policy_waits_for_local_sample_size(self) -> None:

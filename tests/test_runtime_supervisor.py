@@ -14,6 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
 from grant_agent.models import DelegatedRuntimeSession, Mission, WorkspaceProfile
+from grant_agent.cluster import ClusterRegistry
 from grant_agent.runtime_supervisor import DelegatedRuntimeSupervisor, _coerce_platform_path, _pid_alive
 from grant_agent.runtime_worker import _popen_command
 
@@ -414,6 +415,9 @@ class RuntimeSupervisorTests(unittest.TestCase):
                 )
                 self.assertIn(session.status, {"launching", "running", "completed"})
                 self.assertEqual(session.mission_id, mission.mission_id)
+                self.assertTrue(session.cluster_job_id)
+                self.assertTrue(session.assigned_host)
+                self.assertTrue(session.host_lease_id)
 
                 for _ in range(20):
                     time.sleep(0.15)
@@ -433,6 +437,8 @@ class RuntimeSupervisorTests(unittest.TestCase):
                 self.assertTrue(
                     any(item["kind"] == "session.heartbeat" for item in session.latest_events)
                 )
+                cluster_job = ClusterRegistry(root).get_job(session.cluster_job_id)
+                self.assertEqual(cluster_job["status"], "completed")
                 # Explicit shutdown avoids transient file locks on Windows temp cleanup.
                 supervisor.stop_session(session)
                 time.sleep(0.2)
@@ -721,12 +727,16 @@ class RuntimeSupervisorTests(unittest.TestCase):
                 workspace_type="python",
             )
 
-            session = supervisor.start_session(
-                runtime_id="hermes",
-                mission=mission,
-                workspace=workspace,
-                source_step_id="step_delegate",
-            )
+            with mock.patch(
+                "grant_agent.runtime_supervisor.RUNTIME_AUTH_PREFLIGHT_TIMEOUT_SECONDS",
+                45.0,
+            ):
+                session = supervisor.start_session(
+                    runtime_id="hermes",
+                    mission=mission,
+                    workspace=workspace,
+                    source_step_id="step_delegate",
+                )
 
             self.assertEqual(session.status, "failed")
             self.assertEqual(session.exit_code, -1)
@@ -737,6 +747,7 @@ class RuntimeSupervisorTests(unittest.TestCase):
                 "provider_auth_unavailable",
                 pathlib.Path(session.events_path).read_text(encoding="utf-8"),
             )
+            self.assertEqual(run_mock.call_args.kwargs["timeout"], 45.0)
             popen_mock.assert_not_called()
 
     @mock.patch("grant_agent.runtime_supervisor.runtime_adapter_map")

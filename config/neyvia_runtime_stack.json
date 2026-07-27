@@ -1,0 +1,88 @@
+{
+  "schema": "neyvia.runtime-stack/v1",
+  "policy": {
+    "environmentIsolation": "managed-prefix",
+    "coreRuntimeOwns": [
+      "node",
+      "npm",
+      "npx",
+      "openclaw",
+      "hermes",
+      "codex",
+      "opencode",
+      "claude",
+      "kimi",
+      "grok",
+      "neyvia-agent"
+    ],
+    "proxyRuntimeOwns": [
+      "cli-proxy-api",
+      "proxy configuration",
+      "proxy OAuth material"
+    ],
+    "pathPrecedence": [
+      "core runtime",
+      "proxy runtime",
+      "system PATH"
+    ],
+    "credentialRule": "Keep OAuth and API credentials in the private runtime home. Never copy them into a release, WIP bundle, log, or frontend payload.",
+    "subscriptionRelayRule": "Third-party consumer-subscription relays are experimental, require an explicit risk acknowledgment, and are never the default provider route."
+  },
+  "platforms": {
+    "nas-linux": {
+      "coreRuntimeRoot": "/volume1/Saclay/projects/syntelos/runtime",
+      "proxyRuntimeRoot": "/volume1/Saclay/runtime",
+      "coreBinEnvironment": "SYNTELOS_RUNTIME_BIN_DIR",
+      "proxyRootEnvironment": "SYNTELOS_PROXY_RUNTIME_ROOT"
+    },
+    "windows-development": {
+      "coreRuntimeRoot": ".agent_control/runtime",
+      "proxyRuntimeRoot": ".agent_control/proxy-runtime",
+      "coreBinEnvironment": "SYNTELOS_RUNTIME_BIN_DIR",
+      "proxyRootEnvironment": "SYNTELOS_PROXY_RUNTIME_ROOT"
+    }
+  },
+  "requirements": {
+    "node": {
+      "pin": "22.23.1",
+      "openClawSupportedLines": [
+        "22.22.3+",
+        "24.15.0+",
+        "25.9.0+"
+      ]
+    },
+    "python": {
+      "minimum": "3.12.0",
+      "preferred": "3.12"
+    }
+  },
+  "acceptance": {
+    "runtimeCommands": [
+      "node",
+      "npm",
+      "openclaw",
+      "hermes",
+      "codex",
+      "opencode",
+      "claude",
+      "kimi",
+      "grok",
+      "neyvia-agent",
+      "cli-proxy-api"
+    ],
+    "truthfulStates": [
+      "ready",
+      "blocked-auth",
+      "blocked-balance",
+      "blocked-dependency",
+      "degraded",
+      "not-installed"
+    ],
+    "allGoodRequires": [
+      "compatible Node selected by the OpenClaw process",
+      "every declared agent-ready tool has an executable adapter",
+      "each enabled provider has a successful authenticated probe",
+      "CLIProxyAPI is loopback-only and returns at least one authenticated model"
+    ]
+  }
+}

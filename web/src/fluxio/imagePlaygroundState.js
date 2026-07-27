@@ -7,6 +7,33 @@ export const CANVAS_SIZE_PRESETS = [
   { id: "wide", label: "Wide", width: 1792, height: 1024 },
 ];
 
+export const IMAGE_PROMPT_PRESETS = [
+  {
+    id: "saas-workbench",
+    label: "Calm SaaS workbench",
+    intent: "Operational product interface influenced by Linear, with clear supervision hierarchy.",
+    style: "precise monochrome structure, restrained accent color, dense but readable controls",
+    negative: "generic AI-purple glow, marketing hero, decorative dashboards, illegible text",
+    strength: 0.72,
+  },
+  {
+    id: "artifact-review",
+    label: "Artifact review",
+    intent: "Evidence-first review surface with editable annotations and a visible provenance trail.",
+    style: "editorial proof layout, grounded typography, practical comparison controls",
+    negative: "fake charts, invented metrics, decorative terminal text, generic AI-purple glow",
+    strength: 0.68,
+  },
+  {
+    id: "mobile-safe-controls",
+    label: "Mobile-safe controls",
+    intent: "Operator controls that remain obvious and reachable on a phone-sized first viewport.",
+    style: "responsive compact cards, 44px targets, strong focus states, concise labels",
+    negative: "desktop-only sidebars, hover-only actions, tiny controls, generic AI-purple glow",
+    strength: 0.64,
+  },
+];
+
 export const IMAGE_TOOL_DEFINITIONS = [
   { id: "select", label: "Select", hint: "Move, resize, and reorder layers." },
   { id: "region", label: "Region", hint: "Mark an area for inpainting or continuation." },
@@ -191,6 +218,9 @@ export function isRealImageSession(item) {
   const requestId = String(item.requestId || "").trim();
   const status = String(item.status || "").toLowerCase();
   const providerStatus = String(item.providerStatus || "").toLowerCase();
+  const traceableAnnotationSession = Boolean(
+    requestId && String(item?.receipt?.promptHash || "").trim()
+  );
   const persistedArtifact = [
     item.outputArtifactPath,
     item.manifestPath,
@@ -204,11 +234,11 @@ export function isRealImageSession(item) {
   if (status.includes("provider_blocked") || providerStatus === "blocked") {
     return Boolean(requestId) && (provider.includes("codex") || provider.includes("openai"));
   }
-  return Boolean(requestId && persistedArtifact) && (
+  return traceableAnnotationSession || (Boolean(requestId && persistedArtifact) && (
     status.includes("generated") ||
     status.includes("edited") ||
     providerStatus === "available"
-  );
+  ));
 }
 
 export function nowIso() {

@@ -38,6 +38,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(loaded["checkpoint_id"], "ckpt_001")
         self.assertEqual(loaded["session_id"], "session_x")
         self.assertEqual(loaded["state"]["objective"], "demo")
+        self.assertEqual(list(path.parent.glob(f".{path.name}.*.tmp")), [])
 
 
 if __name__ == "__main__":

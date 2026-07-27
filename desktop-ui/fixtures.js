@@ -6,7 +6,7 @@ function clone(value) {
 
 const profiles = {
   defaultProfile: 'builder',
-  availableProfiles: ['beginner', 'builder', 'advanced', 'experimental'],
+  availableProfiles: ['beginner', 'builder', 'advanced', 'experimental', 'deep_research', 'experiment_lab'],
   details: {
     beginner: {
       description: 'Safer approvals, stronger explanations, and slower autonomy.',
@@ -28,6 +28,16 @@ const profiles = {
       ui: { motion: 'standard' },
       parameters: { profileName: 'experimental', autonomyLevel: 'maximum', approvalStrictness: 'hands_free', verificationCadence: 'continuous_until_blocked', explanationLevel: 'low', explorationBreadth: 'wide', autoContinueBehavior: 'continue_until_blocked', gitActionPolicy: 'profile_resolved', setupAutomationPolicy: 'repair_and_verify', learningAggressiveness: 'aggressive', uiDensity: 'comfortable', visibilityLevel: 'expert' },
     },
+    deep_research: {
+      description: 'Scientific research with source triangulation, competing explanations, and proof-gated synthesis.',
+      ui: { motion: 'standard' },
+      parameters: { profileName: 'deep_research', autonomyLevel: 'high', approvalStrictness: 'tiered', verificationCadence: 'each_cycle', explanationLevel: 'high', explorationBreadth: 'bounded', autoContinueBehavior: 'pause_on_failure', gitActionPolicy: 'approval_gated', setupAutomationPolicy: 'repair_and_verify', learningAggressiveness: 'bounded', uiDensity: 'comfortable', visibilityLevel: 'detailed', workflowKind: 'deep_research', recommendedReasoningEffort: 'high', modelLanePolicy: 'independent_evidence_lanes', maxModelLanes: 3, evidencePolicy: 'triangulated_sources_and_verifier', storagePolicy: 'artifact_manifest', retainFailedAttempts: true, requireBaseline: false },
+    },
+    experiment_lab: {
+      description: 'Measured model and architecture comparisons with a bounded NVMe/offload matrix.',
+      ui: { motion: 'standard' },
+      parameters: { profileName: 'experiment_lab', autonomyLevel: 'maximum', approvalStrictness: 'tiered', verificationCadence: 'each_cycle', explanationLevel: 'high', explorationBreadth: 'wide', autoContinueBehavior: 'pause_on_failure', gitActionPolicy: 'approval_gated', setupAutomationPolicy: 'repair_and_verify', learningAggressiveness: 'aggressive', uiDensity: 'comfortable', visibilityLevel: 'expert', workflowKind: 'experiment_lab', recommendedReasoningEffort: 'high', modelLanePolicy: 'bounded_subject_matrix', maxModelLanes: 6, evidencePolicy: 'reproducible_metrics_and_verifier', storagePolicy: 'nvme_offload_measured', retainFailedAttempts: true, requireBaseline: true },
+    },
   },
 };
 
@@ -43,9 +53,9 @@ const baseSnapshot = {
   workspaces: [
     {
       workspace_id: 'workspace_primary',
-      name: 'Syntelos Workspace',
+      name: 'Neyvia Workspace',
       root_path: 'C:/Users/paul/Projects/vibe-coding-platform',
-      default_runtime: 'openclaw',
+      default_runtime: 'hermes',
       workspace_type: 'tauri-python',
       user_profile: 'builder',
       runtimeStatus: { detected: true },
@@ -102,14 +112,6 @@ const baseSnapshot = {
   missions: [],
   runtimes: [
     {
-      runtime_id: 'openclaw',
-      label: 'OpenClaw',
-      detected: true,
-      doctor_summary: 'Ready for delegated execution.',
-      install_hint: '',
-      capabilities: [{ label: 'Remote approvals' }, { label: 'Skills' }],
-    },
-    {
       runtime_id: 'hermes',
       label: 'Hermes',
       detected: true,
@@ -117,9 +119,17 @@ const baseSnapshot = {
       install_hint: '',
       capabilities: [{ label: 'Delegation' }, { label: 'Skills and memory' }],
     },
+    {
+      runtime_id: 'openclaw',
+      label: 'OpenClaw',
+      detected: true,
+      doctor_summary: 'Ready for delegated execution.',
+      install_hint: '',
+      capabilities: [{ label: 'Remote approvals' }, { label: 'Skills' }],
+    },
   ],
   activity: [
-    { kind: 'mission.runtime_cycle', message: 'OpenClaw control cycle finished with status running.', timestamp: now },
+    { kind: 'mission.runtime_cycle', message: 'Hermes control cycle finished with status running.', timestamp: now },
     { kind: 'approval.request', message: 'Delegated runtime requested approval for deploy simulation.', timestamp: now },
   ],
   inbox: [],
@@ -153,6 +163,8 @@ const baseSnapshot = {
       { name: 'builder', description: 'Balanced autonomy and clarity.', executionScope: 'isolated', approvalMode: 'tiered', motion: 'standard' },
       { name: 'advanced', description: 'Faster autonomy with less guidance.', executionScope: 'isolated', approvalMode: 'tiered', motion: 'standard' },
       { name: 'experimental', description: 'Broader experimentation and autonomy.', executionScope: 'isolated', approvalMode: 'hands_free', motion: 'standard' },
+      { name: 'deep_research', description: 'Scientific synthesis with evidence and uncertainty.', executionScope: 'isolated', approvalMode: 'tiered', motion: 'standard' },
+      { name: 'experiment_lab', description: 'Bounded multi-model and storage experiments.', executionScope: 'isolated', approvalMode: 'tiered', motion: 'standard' },
     ],
     guidanceCards: [
       { card_id: 'guide_launch', title: 'Run a first mission', body: 'The planner and proof feed become much clearer after one real mission cycle.', kind: 'mission', panel: 'Missions' },
@@ -181,7 +193,7 @@ const baseSnapshot = {
       { dependencyId: 'hermes', label: 'Hermes', category: 'agent_runtime', required: true, installed: true, version: 'v0.9.0', details: 'Installed in WSL2 and verified against the latest upstream release.', repairActions: [], latestAction: {}, stage: 'healthy', blocked: false },
       { dependencyId: 'tauri_prereqs', label: 'Tauri prerequisites', category: 'desktop', required: false, installed: true, version: 'stable', details: 'Rust and Cargo are available for Tauri builds.', repairActions: [], latestAction: {}, stage: 'healthy', blocked: false },
       { dependencyId: 'telegram_ready', label: 'Telegram escalation', category: 'readiness', required: false, installed: false, version: '', details: 'Add a Telegram destination so long unattended runs can escalate approvals.', repairActions: [], latestAction: {}, stage: 'missing', blocked: false },
-      { dependencyId: 'guided_mission', label: 'First guided mission', category: 'readiness', required: true, installed: false, version: '', details: 'Finish setup by launching one real guided mission from Syntelos.', repairActions: [], latestAction: {}, stage: 'missing', blocked: true },
+      { dependencyId: 'guided_mission', label: 'First guided mission', category: 'readiness', required: true, installed: false, version: '', details: 'Finish setup by launching one real guided mission from Neyvia.', repairActions: [], latestAction: {}, stage: 'missing', blocked: true },
     ],
     repairActions: [],
     globalActions: [
@@ -194,7 +206,7 @@ const baseSnapshot = {
     ],
     actionHistory: [],
     actionHistoryByDependency: {},
-    blockerExplanations: ['Launch one real guided mission from Syntelos.'],
+    blockerExplanations: ['Launch one real guided mission from Neyvia.'],
   },
   skillLibrary: {
     recommendedPacks: [{ label: 'Repo Scan', execution_capable: true }],
@@ -205,10 +217,10 @@ const baseSnapshot = {
   workflowStudio: {
     recommendedMode: 'agent',
     recipes: [
-      { workflowId: 'agent_long_run', label: 'Long-Run Agent Session', description: 'Leave Syntelos to plan, execute, verify, and replan over many hours with approvals and proof kept visible.', status: 'ready', audience: 'all', surface: 'agent_view' },
+      { workflowId: 'agent_long_run', label: 'Long-Run Agent Session', description: 'Leave Neyvia to plan, execute, verify, and replan over many hours with approvals and proof kept visible.', status: 'ready', audience: 'all', surface: 'agent_view' },
       { workflowId: 'ui_review_loop', label: 'Live UI Review Loop', description: 'Use HMR, fixtures, proof, and replay-ready states while refining the desktop workbench.', status: 'ready', audience: 'builder', surface: 'builder_view' },
       { workflowId: 'safe_git_push', label: 'Safe Push Or Deploy', description: 'Inspect repo truth first, then offer profile-resolved push and GitHub Pages actions with approvals.', status: 'ready', audience: 'advanced', surface: 'builder_view' },
-      { workflowId: 'skill_authoring', label: 'Skill And Workflow Authoring', description: 'Create a new skill or workflow recipe, test it locally, and keep it reviewable inside Syntelos.', status: 'ready', audience: 'builder', surface: 'skill_studio' },
+      { workflowId: 'skill_authoring', label: 'Skill And Workflow Authoring', description: 'Create a new skill or workflow recipe, test it locally, and keep it reviewable inside Neyvia.', status: 'ready', audience: 'builder', surface: 'skill_studio' },
     ],
     learningQueue: [{ title: 'Promote approval recovery pattern', priority: 'medium' }],
   },
@@ -219,7 +231,7 @@ const baseSnapshot = {
       { sessionId: 'session_aa12', harnessId: 'fluxio_hybrid', runtimeId: 'openclaw', autopilotStatus: 'running', pauseReason: '' },
       { sessionId: 'session_bb34', harnessId: 'legacy_autonomous_engine', runtimeId: 'openclaw', autopilotStatus: 'completed', pauseReason: '' },
     ],
-    recommendation: 'Syntelos hybrid harness is active; keep shadow comparisons visible.',
+    recommendation: 'Neyvia native harness is active; keep shadow comparisons visible.',
   },
   bridgeLab: {
     schemaVersion: 'fluxio.app-capability/v0-draft',
@@ -423,9 +435,9 @@ const baseSnapshot = {
               ],
             },
             routeDefaults: [
-              { role: 'planner', runtimeId: 'hermes', provider: 'openai-codex', model: 'gpt-5.5', effort: 'xhigh' },
+              { role: 'planner', runtimeId: 'hermes', provider: 'openai-codex', model: 'gpt-5.6-sol', effort: 'xhigh' },
               { role: 'executor', runtimeId: 'opencode', provider: 'openrouter', model: 'glm-5.2', effort: 'high' },
-              { role: 'verifier', runtimeId: 'hermes', provider: 'openai-codex', model: 'gpt-5.5', effort: 'high' },
+              { role: 'verifier', runtimeId: 'hermes', provider: 'openai-codex', model: 'gpt-5.6-sol', effort: 'high' },
             ],
           },
         },
@@ -906,7 +918,7 @@ const liveReviewFixture = (() => {
     {
       mission_id: 'mission_bridge_context',
       workspace_id: 'workspace_primary',
-      runtime_id: 'openclaw',
+      runtime_id: 'hermes',
       selected_profile: 'builder',
       title: 'Map bridge context and app follow-up surfaces',
       objective: 'Compare bridge sessions, context previews, and callback readiness without blocking the main UI mission.',
@@ -959,7 +971,7 @@ const liveReviewFixture = (() => {
     {
       mission_id: 'mission_live_review',
       workspace_id: 'workspace_primary',
-      runtime_id: 'openclaw',
+      runtime_id: 'hermes',
       selected_profile: 'builder',
       title: 'Redesign delegated approval workbench',
       objective: 'Tighten the mission control UI, add fixture preview mode, and keep delegated approvals obvious.',
@@ -979,7 +991,7 @@ const liveReviewFixture = (() => {
         last_plan_summary: 'Planner paused after a delegated lane asked for approval on a high-risk action.',
       },
       proof: {
-        summary: 'Approve delegated deploy simulation before Syntelos continues.',
+        summary: 'Approve delegated deploy simulation before Neyvia continues.',
         pending_approvals: ['Approve delegated deploy simulation?'],
         failed_checks: [],
       },
@@ -1022,14 +1034,14 @@ const liveReviewFixture = (() => {
         },
       ],
       route_configs: [
-        { role: 'planner', provider: 'openai', model: 'gpt-5.4', budget_class: 'premium', explanation: 'Better planning quality.' },
-        { role: 'executor', provider: 'openai', model: 'gpt-5.4-mini', budget_class: 'efficient', explanation: 'Cheaper execution.' },
+        { role: 'planner', provider: 'openai', model: 'gpt-5.6-sol', budget_class: 'premium', explanation: 'Better planning quality.' },
+        { role: 'executor', provider: 'openai', model: 'gpt-5.6-luna', budget_class: 'efficient', explanation: 'Cheaper execution.' },
       ],
       effectiveRouteContract: {
         roles: [
-          { role: 'planner', provider: 'openai', model: 'gpt-5.4', budgetClass: 'premium', effort: 'high', source: 'workspace_override', reason: 'Keep approval planning explicit.' },
-          { role: 'executor', provider: 'openai', model: 'gpt-5.4-mini', budgetClass: 'efficient', effort: 'medium', source: 'workspace_override', reason: 'Execution stays cheaper during UI iteration.' },
-          { role: 'verifier', provider: 'openai', model: 'gpt-5.4', budgetClass: 'premium', effort: 'high', source: 'profile_default', reason: 'Verification still uses the stronger route.' },
+          { role: 'planner', provider: 'openai', model: 'gpt-5.6-sol', budgetClass: 'premium', effort: 'high', source: 'workspace_override', reason: 'Keep approval planning explicit.' },
+          { role: 'executor', provider: 'openai', model: 'gpt-5.6-luna', budgetClass: 'efficient', effort: 'medium', source: 'workspace_override', reason: 'Execution stays cheaper during UI iteration.' },
+          { role: 'verifier', provider: 'openai', model: 'gpt-5.6-sol', budgetClass: 'premium', effort: 'high', source: 'profile_default', reason: 'Verification still uses the stronger route.' },
         ],
       },
       action_history: [
@@ -1044,7 +1056,7 @@ const liveReviewFixture = (() => {
             sourceKind: 'delegated',
           },
           gate: { status: 'not_required' },
-          result: { result_summary: 'Delegated runtime lane launched under Syntelos supervision.', sourceKind: 'delegated' },
+          result: { result_summary: 'Delegated runtime lane launched under Neyvia supervision.', sourceKind: 'delegated' },
         },
         {
           action_id: 'action_live_2',
@@ -1063,7 +1075,7 @@ const liveReviewFixture = (() => {
       delegated_runtime_sessions: [
         {
           delegated_id: 'delegated_live_review',
-          runtime_id: 'openclaw',
+          runtime_id: 'hermes',
           status: 'waiting_for_approval',
           last_event: 'Approve delegated deploy simulation?',
           detail: 'Delegated runtime is waiting for approval.',
@@ -1089,6 +1101,39 @@ const liveReviewFixture = (() => {
       ],
     },
   ];
+  snapshot.runtimeCompartments = {
+    items: [
+      {
+        id: 'mission-chat-mission_live_review',
+        sessionId: 'mission-chat-mission_live_review',
+        missionId: 'mission_live_review',
+        runtime: 'hermes',
+        state: 'waiting_for_approval',
+        updatedAt: now,
+        route: { provider: 'openai-codex', model_id: 'gpt-5.6-sol', effort: 'high' },
+        messages: [
+          { role: 'assistant', text: 'The interface patch is ready for proof review.', at: now },
+        ],
+        turnReceipt: {
+          schema: 'fluxio.turn_receipt.v1',
+          command: 'Review the live mission supervision interface.',
+          runtime: 'hermes',
+          provider: 'openai-codex',
+          model: 'gpt-5.6-sol',
+          effort: 'high',
+          status: 'needs_approval',
+          changedFiles: [
+            { path: 'src/grant_agent/mission_control.py', additions: 28, deletions: 7, verification: 'passed' },
+            { path: 'tests/test_desktop_ui_contract.py', additions: 19, deletions: 0, proof: 'contract-test' },
+            { path: 'web/src/fluxio/FluxioReferenceShell.jsx', additions: 74, deletions: 12 },
+          ],
+          proofArtifacts: [
+            { kind: 'test', label: 'test_desktop_ui_contract.py contract-test', path: 'tests/test_desktop_ui_contract.py' },
+          ],
+        },
+      },
+    ],
+  };
   snapshot.inbox = [
     {
       missionId: 'mission_live_review',
@@ -1096,7 +1141,7 @@ const liveReviewFixture = (() => {
       destination: '123456789',
       ready: true,
       pendingCount: 1,
-      previewMessage: 'Approve delegated deploy simulation before Syntelos continues.',
+      previewMessage: 'Approve delegated deploy simulation before Neyvia continues.',
     },
   ];
   snapshot.activity = [
@@ -1156,7 +1201,7 @@ const verificationFailureFixture = (() => {
         pending_mutating_actions: 0,
         execution_scope: { execution_root: 'C:/Users/paul/Projects/vibe-coding-platform' },
         planner_loop_status: 'paused',
-        last_plan_summary: 'Verification failed twice, so Syntelos broadened diagnosis into environment and tooling.',
+        last_plan_summary: 'Verification failed twice, so Neyvia broadened diagnosis into environment and tooling.',
       },
       proof: {
         summary: 'Verification failed after execution. Review the widened diagnosis lane.',
@@ -1202,14 +1247,14 @@ const verificationFailureFixture = (() => {
         },
       ],
       route_configs: [
-        { role: 'planner', provider: 'openai', model: 'gpt-5.4', budget_class: 'premium', explanation: 'Broader diagnosis benefits from stronger planning.' },
-        { role: 'verifier', provider: 'openai', model: 'gpt-5.4', budget_class: 'premium', explanation: 'Verification quality matters here.' },
+        { role: 'planner', provider: 'openai', model: 'gpt-5.6-sol', budget_class: 'premium', explanation: 'Broader diagnosis benefits from stronger planning.' },
+        { role: 'verifier', provider: 'openai', model: 'gpt-5.6-sol', budget_class: 'premium', explanation: 'Verification quality matters here.' },
       ],
       effectiveRouteContract: {
         roles: [
-          { role: 'planner', provider: 'openai', model: 'gpt-5.4', budgetClass: 'premium', effort: 'high', source: 'profile_default', reason: 'Broader diagnosis benefits from stronger planning.' },
-          { role: 'executor', provider: 'openai', model: 'gpt-5.4-mini', budgetClass: 'efficient', effort: 'medium', source: 'profile_default', reason: 'Execution stays efficient during diagnosis.' },
-          { role: 'verifier', provider: 'openai', model: 'gpt-5.4', budgetClass: 'premium', effort: 'high', source: 'workspace_override', reason: 'Verification quality matters here.' },
+          { role: 'planner', provider: 'openai', model: 'gpt-5.6-sol', budgetClass: 'premium', effort: 'high', source: 'profile_default', reason: 'Broader diagnosis benefits from stronger planning.' },
+          { role: 'executor', provider: 'openai', model: 'gpt-5.6-luna', budgetClass: 'efficient', effort: 'medium', source: 'profile_default', reason: 'Execution stays efficient during diagnosis.' },
+          { role: 'verifier', provider: 'openai', model: 'gpt-5.6-sol', budgetClass: 'premium', effort: 'high', source: 'workspace_override', reason: 'Verification quality matters here.' },
         ],
       },
       action_history: [
@@ -1279,7 +1324,7 @@ const approvalResumedFixture = (() => {
         pending_mutating_actions: 0,
         execution_scope: { execution_root: 'C:/Users/paul/Projects/vibe-coding-platform' },
         planner_loop_status: 'paused',
-        last_plan_summary: 'Approval was granted while the operator was away. Syntelos is ready to resume from the same mission state.',
+        last_plan_summary: 'Approval was granted while the operator was away. Neyvia is ready to resume from the same mission state.',
       },
       proof: {
         summary: 'Latest approval requirement approved. Resume mission to continue.',
@@ -1311,13 +1356,13 @@ const approvalResumedFixture = (() => {
       proof_artifacts: ['Approval resolution recorded', 'Delegated lane completion report ready'],
       execution_scope: { strategy: 'direct', execution_root: 'C:/Users/paul/Projects/vibe-coding-platform' },
       route_configs: [
-        { role: 'planner', provider: 'openai', model: 'gpt-5.4', budget_class: 'premium', explanation: 'Planner keeps the resumed mission coherent.' },
+        { role: 'planner', provider: 'openai', model: 'gpt-5.6-sol', budget_class: 'premium', explanation: 'Planner keeps the resumed mission coherent.' },
       ],
       effectiveRouteContract: {
         roles: [
-          { role: 'planner', provider: 'openai', model: 'gpt-5.4', budgetClass: 'premium', effort: 'high', source: 'profile_default', reason: 'Planner keeps the resumed mission coherent.' },
-          { role: 'executor', provider: 'openai', model: 'gpt-5.4-mini', budgetClass: 'efficient', effort: 'medium', source: 'workspace_override', reason: 'Execution stays lighter for resumed follow-through.' },
-          { role: 'verifier', provider: 'openai', model: 'gpt-5.4', budgetClass: 'premium', effort: 'high', source: 'profile_default', reason: 'Verification still uses the premium route.' },
+          { role: 'planner', provider: 'openai', model: 'gpt-5.6-sol', budgetClass: 'premium', effort: 'high', source: 'profile_default', reason: 'Planner keeps the resumed mission coherent.' },
+          { role: 'executor', provider: 'openai', model: 'gpt-5.6-luna', budgetClass: 'efficient', effort: 'medium', source: 'workspace_override', reason: 'Execution stays lighter for resumed follow-through.' },
+          { role: 'verifier', provider: 'openai', model: 'gpt-5.6-sol', budgetClass: 'premium', effort: 'high', source: 'profile_default', reason: 'Verification still uses the premium route.' },
         ],
       },
       action_history: [
@@ -1326,7 +1371,7 @@ const approvalResumedFixture = (() => {
           executed_at: now,
           proposal: { kind: 'runtime_delegate', title: 'Delegate verification follow-up to Hermes', policy_decision: 'auto_run', target_scope: 'workspace', sourceKind: 'delegated' },
           gate: { status: 'not_required' },
-          result: { result_summary: 'Delegated runtime lane resumed under Syntelos supervision.', sourceKind: 'delegated' },
+          result: { result_summary: 'Delegated runtime lane resumed under Neyvia supervision.', sourceKind: 'delegated' },
         },
       ],
       delegated_runtime_sessions: [
@@ -1392,10 +1437,10 @@ const longRunResumedFixture = (() => {
         pending_mutating_actions: 0,
         execution_scope: { execution_root: 'C:/Users/paul/Projects/vibe-coding-platform' },
         planner_loop_status: 'running',
-        last_plan_summary: 'Syntelos completed the main execution and is waiting for the final proof summary before closing the mission.',
+        last_plan_summary: 'Neyvia completed the main execution and is waiting for the final proof summary before closing the mission.',
       },
       proof: {
-        summary: 'Delegated runtime lane is active. Syntelos will continue when it finishes.',
+        summary: 'Delegated runtime lane is active. Neyvia will continue when it finishes.',
         passed_checks: ['python -m pytest tests -q', 'npm run frontend:build'],
         pending_approvals: [],
         failed_checks: [],
@@ -1424,13 +1469,13 @@ const longRunResumedFixture = (() => {
       changed_files: ['desktop-ui/FluxioDesktop.jsx', 'desktop-ui/styles.css'],
       proof_artifacts: ['Completion report draft', 'Verification proof bundle assembled', 'Return summary pending operator review'],
       route_configs: [
-        { role: 'planner', provider: 'openai', model: 'gpt-5.4', budget_class: 'premium', explanation: 'Stronger planner for long unattended loops.' },
+        { role: 'planner', provider: 'openai', model: 'gpt-5.6-sol', budget_class: 'premium', explanation: 'Stronger planner for long unattended loops.' },
       ],
       effectiveRouteContract: {
         roles: [
-          { role: 'planner', provider: 'openai', model: 'gpt-5.4', budgetClass: 'premium', effort: 'high', source: 'profile_default', reason: 'Long unattended loops benefit from stronger planning.' },
-          { role: 'executor', provider: 'openai', model: 'gpt-5.4-mini', budgetClass: 'efficient', effort: 'medium', source: 'workspace_override', reason: 'Execution can stay efficient over long runs.' },
-          { role: 'verifier', provider: 'openai', model: 'gpt-5.4', budgetClass: 'premium', effort: 'high', source: 'profile_default', reason: 'Verification remains premium for unattended completion.' },
+          { role: 'planner', provider: 'openai', model: 'gpt-5.6-sol', budgetClass: 'premium', effort: 'high', source: 'profile_default', reason: 'Long unattended loops benefit from stronger planning.' },
+          { role: 'executor', provider: 'openai', model: 'gpt-5.6-luna', budgetClass: 'efficient', effort: 'medium', source: 'workspace_override', reason: 'Execution can stay efficient over long runs.' },
+          { role: 'verifier', provider: 'openai', model: 'gpt-5.6-sol', budgetClass: 'premium', effort: 'high', source: 'profile_default', reason: 'Verification remains premium for unattended completion.' },
         ],
       },
       action_history: [
@@ -1476,12 +1521,44 @@ const longRunResumedFixture = (() => {
   };
 })();
 
+const longHistoryFixture = (() => {
+  const snapshot = clone(longRunResumedFixture.snapshot);
+  const mission = snapshot.missions[0];
+  mission.title = 'Long-History Proof Load';
+  mission.action_history = Array.from({ length: 180 }, (_, index) => ({
+    action_id: `action_long_history_${index + 1}`,
+    executed_at: now,
+    proposal: {
+      kind: index % 3 === 0 ? 'test_run' : 'runtime_delegate',
+      title: `Historical action ${index + 1}`,
+      policy_decision: 'auto_run',
+      target_scope: 'workspace',
+      sourceKind: index % 3 === 0 ? 'local' : 'delegated',
+    },
+    gate: { status: 'not_required' },
+    result: {
+      result_summary: `Historical proof row ${index + 1} completed.`,
+      sourceKind: index % 3 === 0 ? 'local' : 'delegated',
+    },
+  }));
+  mission.proof_artifacts = Array.from(
+    { length: 120 },
+    (_, index) => `Checksummed proof artifact ${index + 1}`,
+  );
+  return {
+    name: 'Long-History Proof Load',
+    description: 'Exercises bounded rendering and proof navigation with a deliberately large history.',
+    snapshot,
+  };
+})();
+
 const fixtures = {
   live_review: liveReviewFixture,
   first_run: emptyStartFixture,
   verification_failure: verificationFailureFixture,
   approval_resumed: approvalResumedFixture,
   long_run_resumed: longRunResumedFixture,
+  long_history: longHistoryFixture,
 };
 
 export function listFixtureOptions() {

@@ -16,7 +16,9 @@ DEFAULT_RUNTIME_BIN_DIRS = [
     ROOT.parent.parent / "runtime" / "bin",
     ROOT.parent / "syntelos" / "runtime" / "bin",
 ]
-COMMANDS = ("node", "npm", "npx", "openclaw", "hermes", "python3", "python")
+CORE_COMMANDS = ("node", "npm", "npx", "openclaw", "hermes", "python3", "python")
+OPTIONAL_AGENT_COMMANDS = ("codex", "kimi", "claude", "grok")
+COMMANDS = (*CORE_COMMANDS, *OPTIONAL_AGENT_COMMANDS)
 
 
 def runtime_path_entries(extra_bin_dir: list[str] | None = None) -> list[str]:
@@ -40,6 +42,23 @@ def runtime_env(extra_bin_dir: list[str] | None = None) -> dict[str, str]:
     path_entries = runtime_path_entries(extra_bin_dir)
     if path_entries:
         env["PATH"] = os.pathsep.join([*path_entries, env.get("PATH", "")])
+    # Load provider overlays from adjacent runtime homes when present.
+    for bin_dir in path_entries:
+        home = Path(bin_dir).parent / "home"
+        for name in (".fluxio_provider_env",):
+            path = home / name
+            if not path.exists():
+                continue
+            for raw_line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip()
+                if key.startswith("export "):
+                    key = key.removeprefix("export ").strip()
+                if key and key not in env:
+                    env[key] = value.strip().strip("\"'")
     return env
 
 
@@ -83,8 +102,23 @@ def inspect_commands(extra_bin_dir: list[str] | None = None) -> dict[str, object
             and commands["openclaw"]["detected"]
             and commands["hermes"]["detected"]
         ),
+        "managedCliDetected": {
+            "codex": bool(commands["codex"]["detected"]),
+            "kimi-code": bool(commands["kimi"]["detected"]),
+            "claude-code": bool(commands["claude"]["detected"]),
+            "grok-build": bool(commands["grok"]["detected"]),
+        },
+        "managedCliAuthentication": {
+            "codex": "not_probed" if commands["codex"]["detected"] else "not_installed",
+            "kimi-code": "not_probed" if commands["kimi"]["detected"] else "not_installed",
+            "claude-code": "not_probed" if commands["claude"]["detected"] else "not_installed",
+            "grok-build": "not_probed" if commands["grok"]["detected"] else "not_installed",
+        },
         "installPlan": [
             "Run: python scripts/install_nas_runtime_stack.py --install-openclaw --install-hermes.",
+            "Install managed coding harnesses with --install-kimi-code --install-claude-code --install-grok-build.",
+            "Authenticate Claude Code with official Claude login, ANTHROPIC_API_KEY, Amazon Bedrock, or Google Vertex AI.",
+            "Authenticate Kimi with kimi login, and Grok Build with grok login --device-auth or XAI_API_KEY.",
             "Start the web backend with SYNTELOS_RUNTIME_BIN_DIR pointing to the runtime bin directory if it is not one of the default locations.",
             "Run openclaw onboard --install-daemon and configure provider auth before the first model request.",
             "Run hermes setup or connect provider auth before the first Hermes model request.",

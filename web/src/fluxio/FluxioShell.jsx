@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUp, CheckCircle2, FileText, Folder, FolderOpen, GitBranch, Home, RefreshCw, Search, Star, Terminal, X } from "lucide-react";
+import { ArrowUp, CheckCircle2, Database, FileText, Folder, FolderOpen, GitBranch, Home, RefreshCw, Search, ShieldCheck, Sparkles, Star, Terminal, X } from "lucide-react";
 
 import { buildFixtureSnapshot, listFixtureOptions } from "../../../desktop-ui/fixtures.js";
 import {
@@ -12,6 +12,8 @@ import {
   missionObjectivePlaceholder,
   missionStatusTone,
   previewLabel,
+  reconcileWorkspaceSelection,
+  resolveAgentLaunchWorkspace,
   runtimeLabel,
   selectedMission,
   selectedWorkspace,
@@ -27,7 +29,46 @@ import {
   WORKSPACE_SURFACE_IDS,
   deriveRuntimeOperations,
 } from "./workspaceModel.js";
-import { providerToneSlug } from "./FluxioBrandMark.jsx";
+import { managedCliRouteForRuntime } from "./providerModelCatalog.js";
+import {
+  ingestMissionDetail,
+  ingestMissionSummaries,
+  pullMissionEvents,
+  watchMission,
+} from "./neyviaMissionStore.js";
+import {
+  delegatedRuntimeFor,
+  findRuntimeInvocation,
+  getRuntimeRegistry,
+  loadRuntimeReadiness,
+  openRuntimeInvocation,
+  reapRuntimeInvocations,
+  sendRuntimeInvocationTurn,
+} from "./neyviaRuntimeStore.js";
+import { FluxioBrandMark, providerToneSlug } from "./FluxioBrandMark.jsx";
+import {
+  PRODUCT_MODE_STORAGE_KEY,
+  RED_TEAM_ROLE_OPTIONS,
+  buildDefaultOrchestrationRoles,
+  mergeRuntimePickerOptions,
+  normalizeProductMode,
+  productModeToSurface,
+  surfaceToProductMode,
+} from "./neyviaProductMode.js";
+import { NeyviaMessageChipList, NeyviaToolCallChip } from "./NeyviaToolVisuals.jsx";
+import { isRealAgentDialogueSource, isRealRuntimeReplySource } from "./transcriptVisibility.js";
+import {
+  NEYVIA_CU_TOOL_IDS,
+  NEYVIA_WAVE1_TOOL_IDS,
+  describeNeyviaCapability,
+  describeNeyviaSuiteTool,
+  emitNeyviaPlanContext,
+  executeNeyviaCapability,
+  executeNeyviaSuiteOperation,
+  openNeyviaOverlay,
+  planNeyviaCapability,
+  resolveNeyviaSuiteToolId,
+} from "./neyviaToolAvailability.js";
 
 const FluxioReferenceShell = lazy(() =>
   import("./FluxioReferenceShell.jsx").then(module => ({
@@ -80,8 +121,18 @@ function firstViewNextActionDisplayLine(value) {
   return String(value || "").trim().replace(/^Review proof\b/i, "Review evidence");
 }
 
+function formatOptionalRuntimeSize(value) {
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes) || bytes <= 0) return "Size shown when available";
+  const units = ["B", "KB", "MB", "GB"];
+  const unitIndex = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const amount = bytes / (1024 ** unitIndex);
+  return `${amount >= 10 || unitIndex === 0 ? amount.toFixed(0) : amount.toFixed(1)} ${units[unitIndex]}`;
+}
+
 const STORAGE_KEYS = {
   uiMode: "fluxio.ui.mode",
+  productMode: "fluxio.product.mode",
   telegramChatId: "fluxio.telegram.chatId",
   previewMode: "fluxio.preview.mode",
   liveSyncSeconds: "fluxio.live_sync.seconds",
@@ -187,6 +238,9 @@ function routeModelDisplayLabel(value, fallback = "Not reported") {
   }
   if (normalized === "minimax-m3") return "MiniMax M3";
   if (normalized === "minimax-m3-thinking") return "MiniMax M3 Thinking";
+  if (/^gpt-5\.6-(sol|terra|luna)$/.test(normalized)) {
+    return `GPT-5.6 ${titleizeToken(normalized.split("-").pop())}`;
+  }
   return raw.replace(/^gpt(?=[-_]|\d)/i, "GPT");
 }
 
@@ -262,11 +316,11 @@ const DEFAULT_MISSION_FORM = {
   runtime: "hermes",
   mode: "Autopilot",
   profile: "builder",
-  budgetHours: 12,
+  budgetHours: "",
   relativeStopMinutes: "",
   runUntil: "pause_on_failure",
   modelProvider: "openai-codex",
-  model: "gpt-5.5",
+  model: "gpt-5.6-sol",
   modelEffort: "high",
   selectedSkill: "hermes:simplify-code",
   messageChannel: "telegram",
@@ -293,10 +347,10 @@ const MISSION_STARTER_TEMPLATES = [
   {
     id: "f1-telemetry-analytics",
     label: "F1 telemetry analytics",
-    route: "Codex 5.5 high",
+    route: "GPT-5.6 Sol high",
     runtime: "hermes",
     modelProvider: "openai-codex",
-    model: "gpt-5.5",
+    model: "gpt-5.6-sol",
     modelEffort: "high",
     budgetHours: 8,
     objective:
@@ -313,7 +367,7 @@ const MISSION_STARTER_TEMPLATES = [
     route: "Hermes harness",
     runtime: "hermes",
     modelProvider: "openai-codex",
-    model: "gpt-5.5",
+    model: "gpt-5.6-sol",
     modelEffort: "high",
     budgetHours: 6,
     objective:
@@ -327,10 +381,10 @@ const MISSION_STARTER_TEMPLATES = [
   {
     id: "rf-wireless-mapping",
     label: "RF/wireless mapping",
-    route: "Codex 5.5 high",
+    route: "GPT-5.6 Sol high",
     runtime: "hermes",
     modelProvider: "openai-codex",
-    model: "gpt-5.5",
+    model: "gpt-5.6-sol",
     modelEffort: "high",
     budgetHours: 10,
     objective:
@@ -344,10 +398,10 @@ const MISSION_STARTER_TEMPLATES = [
   {
     id: "hardware-electrical-lab",
     label: "Hardware/electrical lab",
-    route: "Codex 5.5 high",
+    route: "GPT-5.6 Sol high",
     runtime: "hermes",
     modelProvider: "openai-codex",
-    model: "gpt-5.5",
+    model: "gpt-5.6-sol",
     modelEffort: "high",
     budgetHours: 8,
     objective:
@@ -356,24 +410,6 @@ const MISSION_STARTER_TEMPLATES = [
       "Include component constraints and at least one circuit/sensor experiment path.",
       "Generate a beginner-friendly explanation plus a practical next-build checklist.",
       "Attach a reviewable artifact in the mission proof.",
-    ].join("\n"),
-  },
-  {
-    id: "haps-auv-simulator-upgrade",
-    label: "Mission 3: HAPS/AUV simulator upgrade",
-    route: "MiniMax executor + Codex verifier",
-    runtime: "hermes",
-    modelProvider: "minimax",
-    model: "MiniMax-M3",
-    modelEffort: "high",
-    budgetHours: 12,
-    objective:
-      "Make the HAPS/AUV simulator understandable and useful: clarify what each control does, start the mission from the hub immediately, improve the UI state model, and verify it with real browser interaction.",
-    successChecks: [
-      "The simulator first screen explains state through labels, controls, and live feedback without tutorial filler.",
-      "The hub can launch the simulator mission directly and show planner, executor, verifier, and harness lanes.",
-      "Desktop and mobile browser checks prove the simulator is nonblank, readable, and interactive.",
-      "The verifier records what failed before accepting the upgrade.",
     ].join("\n"),
   },
   {
@@ -394,46 +430,6 @@ const MISSION_STARTER_TEMPLATES = [
     ].join("\n"),
   },
 ];
-
-const DEFAULT_HAPS_AUV_SIMULATOR_STATE = {
-  altitudeKm: 18,
-  auvDepthM: 120,
-  linkQuality: 76,
-  seaState: 3,
-};
-
-function hapsAuvSimulatorModel(state) {
-  const altitudeKm = Number(state?.altitudeKm ?? DEFAULT_HAPS_AUV_SIMULATOR_STATE.altitudeKm);
-  const auvDepthM = Number(state?.auvDepthM ?? DEFAULT_HAPS_AUV_SIMULATOR_STATE.auvDepthM);
-  const linkQuality = Number(state?.linkQuality ?? DEFAULT_HAPS_AUV_SIMULATOR_STATE.linkQuality);
-  const seaState = Number(state?.seaState ?? DEFAULT_HAPS_AUV_SIMULATOR_STATE.seaState);
-  const latencyMs = Math.round(34 + altitudeKm * 2.8 + auvDepthM * 0.18 + seaState * 12);
-  const enduranceHours = Math.max(2, Math.round(18 - altitudeKm * 0.18 - seaState * 0.7));
-  const acousticMargin = Math.max(0, Math.round(linkQuality - auvDepthM * 0.16 - seaState * 6));
-  const status =
-    acousticMargin < 28 || latencyMs > 145
-      ? "Risk watch"
-      : acousticMargin < 46 || seaState >= 5
-        ? "Constrained"
-        : "Nominal";
-  const recommendation =
-    status === "Nominal"
-      ? "Keep current altitude and collect wide-area telemetry."
-      : status === "Constrained"
-        ? "Reduce AUV depth or wait for calmer sea before high-bandwidth transfer."
-        : "Prioritize safety ping, surface relay, and verifier evidence before continuing.";
-  return {
-    altitudeKm,
-    auvDepthM,
-    linkQuality,
-    seaState,
-    latencyMs,
-    enduranceHours,
-    acousticMargin,
-    status,
-    recommendation,
-  };
-}
 
 const PREFERRED_HARNESS_OPTIONS = [
   { value: "fluxio_hybrid", label: "Syntelos Hybrid" },
@@ -509,6 +505,9 @@ const PROVIDER_AUTH_PRESENCE_IDS = [
   "minimax-portal",
 ];
 const ROUTE_MODEL_OPTIONS = [
+  "gpt-5.6-sol",
+  "gpt-5.6-terra",
+  "gpt-5.6-luna",
   "gpt-5.5",
   "gpt-5.4",
   "gpt-5.4-mini",
@@ -539,25 +538,28 @@ const ROUTE_MODEL_OPTIONS = [
   "opencode-go/mimo-v2-pro",
   "opencode-go/mimo-v2-omni",
   "opencode-go/hy3-preview",
-  "gpt-5.3-codex",
-  "gpt-5.3-codex-spark",
   "codex",
   "claude-sonnet-4.5",
   "claude-opus-4.1",
 ];
+const BOOTSTRAP_CODEX_REASONING_EFFORTS = {
+  "gpt-5.6-sol": ["low", "medium", "high", "xhigh", "max", "ultra"],
+  "gpt-5.6-terra": ["low", "medium", "high", "xhigh", "max", "ultra"],
+  "gpt-5.6-luna": ["low", "medium", "high", "xhigh", "max"],
+};
 const MODEL_QUICK_PRESETS = [
   {
     id: "coding_fast",
     label: "Codex High",
     provider: "openai-codex",
-    model: "gpt-5.5",
+    model: "gpt-5.6-sol",
     effort: "high",
   },
   {
     id: "planning_deep",
     label: "Planning Deep",
     provider: "openai-codex",
-    model: "gpt-5.5",
+    model: "gpt-5.6-sol",
     effort: "high",
   },
   {
@@ -603,7 +605,7 @@ function preferredCodexHighRoute(row = {}, role = "executor") {
   const effort = normalizeRouteEffort(row.effort || row.reasoningEffort, "high");
   const normalizedProvider = provider.toLowerCase();
   const normalizedModel = model.toLowerCase();
-  const promotedEffort = ["medium", "default", ""].includes(effort) ? "high" : effort;
+  const resolvedEffort = ["default", ""].includes(effort) ? "high" : effort;
   const providerFromModel = normalizedModel.includes("minimax")
     ? "minimax"
     : normalizedProvider === "openai" && (normalizedModel.includes("gpt") || normalizedModel.includes("codex") || !model)
@@ -611,25 +613,36 @@ function preferredCodexHighRoute(row = {}, role = "executor") {
       : provider;
   const shouldPromote =
     (normalizedProvider === "openai-codex" || normalizedProvider === "openai") &&
-    (!model || normalizedModel.includes("gpt-5.3-codex") || effort === "medium" || effort === "default");
+    (!model || normalizedModel.includes("gpt-5.3-codex"));
   if (!shouldPromote) {
     return {
       ...row,
       role: row.role || role,
       provider: providerFromModel,
-      model: model || (providerFromModel === "openai-codex" ? "gpt-5.5" : model),
-      effort: promotedEffort,
+      model: model || (providerFromModel === "openai-codex" ? "gpt-5.6-sol" : model),
+      effort: resolvedEffort,
     };
   }
   return {
     ...row,
     role: row.role || role,
     provider: "openai-codex",
-    model: "gpt-5.5",
+    model: "gpt-5.6-sol",
     effort: "high",
     source: row.source || "operator_preferred_default",
-    preferenceApplied: "codex_5_5_high",
+    preferenceApplied: "codex_5_6_sol_high",
   };
+}
+
+function firstDeclaredRouteField(field, fallback, ...rows) {
+  const source = rows.find(
+    row =>
+      row &&
+      typeof row === "object" &&
+      Object.prototype.hasOwnProperty.call(row, field) &&
+      row[field] !== undefined,
+  );
+  return source ? source[field] : fallback;
 }
 
 function routeModelWithoutProviderPrefix(provider, model) {
@@ -656,9 +669,9 @@ function buildMissionRouteOverrides(provider, model, effort) {
   }
   if (selectedProvider.toLowerCase().includes("minimax") || selectedModel.toLowerCase().includes("minimax")) {
     return [
-      { role: "planner", provider: "openai-codex", model: "gpt-5.5", effort: "high" },
+      { role: "planner", provider: "openai-codex", model: "gpt-5.6-sol", effort: "high" },
       { role: "executor", provider: "minimax", model: selectedModel, effort: selectedEffort },
-      { role: "verifier", provider: "openai-codex", model: "gpt-5.5", effort: "high" },
+      { role: "verifier", provider: "openai-codex", model: "gpt-5.6-sol", effort: "high" },
     ];
   }
   return ROUTE_ROLE_OPTIONS.map(role => ({
@@ -839,7 +852,7 @@ function buildDefaultRoutePlan(routeOverrides) {
           provider: match.provider || "openai-codex",
           model:
             match.model ||
-            (role === "planner" ? "gpt-5.5" : role === "executor" ? "gpt-5.5" : "gpt-5.5"),
+            "gpt-5.6-sol",
           effort: normalizeRouteEffort(
             match.effort || "high",
             "high",
@@ -1297,7 +1310,10 @@ function referenceSkillRowsFromCatalog(skillLibrary) {
     return [];
   }
   const sections = [
+    ["curated", skillLibrary.curatedPacks],
     ["installed", skillLibrary.userInstalledSkills],
+    ["learned", skillLibrary.learnedSkills],
+    ["recommended", skillLibrary.recommendedPacks],
   ];
   const seen = new Set();
   return sections.flatMap(([sourceType, rows]) =>
@@ -1310,9 +1326,6 @@ function referenceSkillRowsFromCatalog(skillLibrary) {
         (sourcePath.endsWith("\\skill.md") && sourcePath.includes("\\.codex\\skills\\")) ||
         (sourcePath.endsWith("/skill.md") && sourcePath.includes("/.codex/skills/")) ||
         (tags.includes("user-authored") && tags.includes("codex-skill"));
-      if (!isLocalCodexSkill) {
-        return [];
-      }
       const rawId =
         row?.skillId ||
         row?.skill_id ||
@@ -1337,11 +1350,11 @@ function referenceSkillRowsFromCatalog(skillLibrary) {
       const promotionState = titleizeToken(row?.promotionState || row?.promotion_state || row?.status || sourceType);
       return [{
         id,
-        kind: "skill",
+        kind: ["curated", "recommended"].includes(sourceType) ? "pack" : "skill",
         status: promotionState,
         badge: titleizeToken(sourceType),
         name: row?.label || row?.name || id,
-        summary: row?.summary || row?.description || row?.promptHint || "Local Codex skill loaded from your skill folder.",
+        summary: row?.summary || row?.description || row?.promptHint || `${titleizeToken(sourceType)} skill capability.`,
         description: row?.description || row?.summary || row?.promptHint || "",
         triggerConditions: row?.triggerConditions || row?.trigger_conditions || row?.promptHint || "",
         instructions,
@@ -1353,13 +1366,14 @@ function referenceSkillRowsFromCatalog(skillLibrary) {
         source: row?.source && typeof row.source === "object" ? row.source : null,
         sourcePath: row?.source?.path || row?.sourcePath || row?.source_path || "",
         sourceType,
+        sourceScope: isLocalCodexSkill ? "local-codex-skill" : `${sourceType}-catalog`,
         promotionState,
         testStatus,
         validationStatus: testStatus,
         publishReadiness: row?.editableStatus ? titleizeToken(row.editableStatus) : promotionState,
         reviewRequired: !["reviewed", "active"].includes(String(row?.promotionState || row?.status || "").toLowerCase()),
         learnedPromotion: sourceType === "learned" ? promotionState : "",
-        lastValidationSummary: row?.lastValidationSummary || `Local SKILL.md status: ${testStatus}.`,
+        lastValidationSummary: row?.lastValidationSummary || `${titleizeToken(sourceType)} catalog status: ${testStatus}.`,
         lastTestSummary: row?.lastTestSummary || `Usage ${row?.usageCount || 0} · helped ${row?.helpedCount || 0}.`,
         feedbackSummary: row?.feedbackSummary || {},
         assistant: {
@@ -1409,6 +1423,12 @@ function detectRouteModel(prompt) {
 
 function detectRouteEffort(prompt, fallback = "high") {
   const normalized = String(prompt || "").toLowerCase();
+  if (normalized.includes("ultra")) {
+    return "ultra";
+  }
+  if (normalized.includes("max reasoning") || normalized.includes("max effort") || normalized.includes("maximum reasoning")) {
+    return "max";
+  }
   if (normalized.includes("x high") || normalized.includes("xhigh") || normalized.includes("extra high")) {
     return "xhigh";
   }
@@ -1465,6 +1485,8 @@ function normalizeRouteDirectiveModel(value, provider = "") {
   if (direct) return direct;
   const included = ROUTE_MODEL_OPTIONS.find(option => normalized.includes(option.toLowerCase()));
   if (included) return included;
+  const genericCodexModel = normalized.match(/\bgpt-[0-9][a-z0-9.-]*\b/i)?.[0];
+  if (genericCodexModel) return genericCodexModel.toLowerCase();
   if (/\bdeepseek\b/.test(normalized) || compact.includes("deepseekv4")) {
     return normalized.includes("flash")
       ? "openrouter/deepseek/deepseek-v4-flash"
@@ -1809,7 +1831,7 @@ function missionLaunchRecommendation(form, workspace, shortcuts = [], routeTrust
   let taskLabel = base.taskLabel || "General coding";
   let taskType = launchTaskTypeFromLabel(taskLabel);
   let modelProvider = base.modelProvider || "openai-codex";
-  let model = base.model || "gpt-5.5";
+  let model = base.model || "gpt-5.6-sol";
   let modelReason = base.modelReason || "No specialist task type detected yet.";
   if (hasAny("frontend", "front-end", "ui", "ux", "interface", "design", "react", "css", "mobile", "tablet")) {
     taskLabel = "Frontend/UI/design";
@@ -1826,25 +1848,25 @@ function missionLaunchRecommendation(form, workspace, shortcuts = [], routeTrust
     taskLabel = "Hardware/electrical engineering";
     taskType = "hardware_electrical";
     modelProvider = "openai-codex";
-    model = "gpt-5.5";
+    model = "gpt-5.6-sol";
     modelReason = "Hardware work needs stronger reasoning for constraints and simulation artifacts.";
   } else if (hasAny("f1", "formula 1", "formula one", "telemetry", "lap time", "racing", "analytics", "dashboard")) {
     taskLabel = "F1/data analytics";
     taskType = "data_f1_analytics";
     modelProvider = "openai-codex";
-    model = "gpt-5.5";
+    model = "gpt-5.6-sol";
     modelReason = "F1 and analytics work stays on high-effort Codex until value-scored route trust proves an efficient route.";
   } else if (hasAny("red team", "red-team", "security", "threat", "vulnerability", "hardening", "attack surface")) {
     taskLabel = "Security/red-team";
     taskType = "security_red_team";
     modelProvider = "openai-codex";
-    model = "gpt-5.5";
+    model = "gpt-5.6-sol";
     modelReason = "Security work should use a premium model so difficulty can escalate with proof quality.";
   }
   const routeTrust = launchTrustEvidence(taskType, routeTrustCoverage);
   if (routeTrust.repairRequired) {
     modelProvider = "openai-codex";
-    model = "gpt-5.5";
+    model = "gpt-5.6-sol";
     modelReason = routeTrust.modelPolicy || `Repair mode: ${routeTrust.nextAction}`;
     confidence = Math.min(confidence, routeTrust.confidence, 68);
   }
@@ -1853,9 +1875,9 @@ function missionLaunchRecommendation(form, workspace, shortcuts = [], routeTrust
     {
       role: "planner",
       provider: "openai-codex",
-      model: "gpt-5.5",
+      model: "gpt-5.6-sol",
       effort: "high",
-      reason: "Codex 5.5 high decomposes the mission and chooses the route.",
+      reason: "GPT-5.6 Sol high decomposes the mission and chooses the route.",
     },
     {
       role: "executor",
@@ -1867,9 +1889,9 @@ function missionLaunchRecommendation(form, workspace, shortcuts = [], routeTrust
     {
       role: "verifier",
       provider: "openai-codex",
-      model: "gpt-5.5",
+      model: "gpt-5.6-sol",
       effort: "high",
-      reason: "Codex 5.5 high verifies proof, diffs, browser output, and receipts.",
+      reason: "GPT-5.6 Sol high verifies proof, diffs, browser output, and receipts.",
     },
     {
       role: "supervisor",
@@ -2112,7 +2134,13 @@ const AGENT_BLOCKER_STATUSES = ["needs_approval", "blocked", "verification_faile
 const AGENT_QUEUED_PAUSE_STATES = ["queued", "resume_available"];
 
 function hasTauriBackend() {
-  return Boolean(globalThis.window?.__TAURI__ || globalThis.window?.__TAURI_INTERNALS__);
+  const location = globalThis.location;
+  return Boolean(
+    isTauri() ||
+      globalThis.__TAURI_INTERNALS__ ||
+      location?.protocol === "tauri:" ||
+      location?.hostname === "tauri.localhost",
+  );
 }
 
 function webBackendBaseUrl() {
@@ -2848,6 +2876,9 @@ function hexToRgba(hex, alpha = 1) {
 }
 
 const BACKEND_CALL_SUBSCRIBERS = new Set();
+const DESKTOP_PYTHON_BACKEND_COMMANDS = new Set([
+  "send_agent_chat_command",
+]);
 let localBackendSessionPromise = null;
 
 function subscribeBackendCalls(handler) {
@@ -2887,7 +2918,14 @@ async function callBackend(command, payload = undefined, options = {}) {
   try {
     let response;
     if (hasTauriBackend()) {
-      response = payload === undefined ? await invoke(command) : await invoke(command, payload);
+      if (DESKTOP_PYTHON_BACKEND_COMMANDS.has(command)) {
+        response = await invoke("dispatch_neyvia_backend_command", {
+          command,
+          payload: payload ?? {},
+        });
+      } else {
+        response = payload === undefined ? await invoke(command) : await invoke(command, payload);
+      }
     } else {
       const base = webBackendBaseUrl();
       const apiUrl = `${base}/api/backend`;
@@ -3038,6 +3076,15 @@ async function callBackendWithRetry(
   throw lastError || new Error(`${command} failed after retries.`);
 }
 
+function createClientLaunchToken(prefix = "launch") {
+  const safePrefix = String(prefix || "launch").replace(/[^a-z0-9_-]+/gi, "-").slice(0, 32) || "launch";
+  if (typeof window !== "undefined" && window.crypto?.randomUUID) {
+    return `${safePrefix}_${window.crypto.randomUUID()}`;
+  }
+  const randomPart = Math.random().toString(36).slice(2, 12);
+  return `${safePrefix}_${Date.now().toString(36)}_${randomPart}`;
+}
+
 function useToastQueue() {
   const [items, setItems] = useState([]);
 
@@ -3113,6 +3160,65 @@ function missionStatusValue(mission) {
       mission?.missionStatus ||
       "",
   ).trim().toLowerCase();
+}
+
+function missionAcceptsRuntimeFollowUp(mission) {
+  const status = missionStatusValue(mission);
+  if (!["launching", "running"].includes(status)) {
+    return false;
+  }
+  const remainingSeconds = Number(
+    mission?.state?.remaining_runtime_seconds ??
+      mission?.state?.remainingRuntimeSeconds ??
+      mission?.remaining_runtime_seconds ??
+      mission?.remainingRuntimeSeconds,
+  );
+  if (Number.isFinite(remainingSeconds) && remainingSeconds <= 0) {
+    return false;
+  }
+  const hasLiveSession = asList(mission?.delegated_runtime_sessions).some(session => {
+    const sessionStatus = String(session?.status || "").trim().toLowerCase();
+    const heartbeat = String(session?.heartbeat_status || session?.heartbeatStatus || "").trim().toLowerCase();
+    return (
+      ["launching", "running", "waiting_for_approval"].includes(sessionStatus) &&
+      !["dead", "missing", "offline", "stale", "stopped"].includes(heartbeat)
+    );
+  });
+  if (hasLiveSession) {
+    return true;
+  }
+  const createdAt = timeValue(mission?.created_at || mission?.createdAt);
+  return status === "launching" && Number.isFinite(createdAt) && Date.now() - createdAt < 120_000;
+}
+
+function missionHasVisibleHistory(mission, selectedMissionId = "") {
+  const missionId = String(mission?.mission_id || mission?.missionId || "").trim();
+  if (!missionId) return false;
+  if (missionId === String(selectedMissionId || "").trim()) return true;
+  const status = missionStatusValue(mission);
+  if (["completed", "failed", "stopped", "blocked", "verification_failed"].includes(status)) {
+    return true;
+  }
+  const proof = mission?.proof || {};
+  const hasProof =
+    asList(proof?.changed_files).length > 0 ||
+    asList(proof?.artifacts).length > 0 ||
+    asList(proof?.failed_checks).length > 0 ||
+    asList(proof?.passed_checks).length > 0;
+  const hasRuntimeWork = asList(mission?.delegated_runtime_sessions).some(session => {
+    const sessionStatus = String(session?.status || "").trim().toLowerCase();
+    return (
+      Number(session?.pid || session?.supervisor_pid || 0) > 0 ||
+      Boolean(session?.lease_id || session?.host_lease_id || session?.worker_heartbeat_at) ||
+      ["launching", "running", "completed", "failed", "stopped", "waiting_for_approval"].includes(sessionStatus)
+    );
+  });
+  const hasRecordedWork =
+    Number(mission?.state?.cycle_count || 0) > 0 ||
+    Boolean(mission?.state?.latest_session_id) ||
+    asList(mission?.action_history).length > 0 ||
+    asList(mission?.mission_receipts).length > 0;
+  return hasProof || hasRuntimeWork || hasRecordedWork || ["launching", "running"].includes(status);
 }
 
 function isStaleVerifierBlockedMission(mission) {
@@ -3312,6 +3418,90 @@ function mergeAuthenticatedLiveSummaries(bootstrapSummary, enrichedSummary) {
     notifications,
     systemAuditDigest: mergedSystemAudit,
     summaryCache: newest.summaryCache || older.summaryCache || null,
+  };
+}
+
+function inspectLiveSummaryContract(summary, { refreshing = false } = {}) {
+  const payload = summary && typeof summary === "object" ? summary : null;
+  if (!payload?.schema) {
+    return {
+      schema: "neyvia.live_summary_contract.v1",
+      state: refreshing ? "loading" : "unavailable",
+      usable: false,
+      blocking: !refreshing,
+      label: refreshing ? "Connecting to live data" : "Live data unavailable",
+      detail: refreshing
+        ? "Neyvia is waiting for the authenticated control-room summary."
+        : "No authenticated control-room summary was returned. Mission counts are not trustworthy until Refresh succeeds.",
+      reportedMissionCount: null,
+      returnedMissionCount: 0,
+      reportedWorkspaceCount: null,
+      returnedWorkspaceCount: 0,
+    };
+  }
+
+  const counts = payload.counts && typeof payload.counts === "object" ? payload.counts : {};
+  const missionRows = asList(payload.missions);
+  const workspaceRows = asList(payload.workspaces);
+  const parsedMissionCount = Number(counts.missions);
+  const parsedWorkspaceCount = Number(counts.workspaces);
+  const reportedMissionCount = Number.isFinite(parsedMissionCount) && parsedMissionCount >= 0
+    ? parsedMissionCount
+    : missionRows.length;
+  const reportedWorkspaceCount = Number.isFinite(parsedWorkspaceCount) && parsedWorkspaceCount >= 0
+    ? parsedWorkspaceCount
+    : workspaceRows.length;
+  const mismatchReasons = [];
+  if (reportedMissionCount > 0 && missionRows.length === 0) {
+    mismatchReasons.push(`${reportedMissionCount} missions were declared but no mission rows were returned`);
+  }
+  if (reportedWorkspaceCount > 0 && workspaceRows.length === 0) {
+    mismatchReasons.push(`${reportedWorkspaceCount} workspaces were declared but no workspace rows were returned`);
+  }
+  if (missionRows.length > reportedMissionCount) {
+    mismatchReasons.push(`${missionRows.length} mission rows exceed the declared total of ${reportedMissionCount}`);
+  }
+  if (workspaceRows.length > reportedWorkspaceCount) {
+    mismatchReasons.push(`${workspaceRows.length} workspace rows exceed the declared total of ${reportedWorkspaceCount}`);
+  }
+
+  const summaryCache = payload.summaryCache && typeof payload.summaryCache === "object" ? payload.summaryCache : {};
+  const cacheStatus = String(summaryCache.status || "").trim().toLowerCase();
+  const cacheFreshness = String(summaryCache.freshness || "").trim().toLowerCase();
+  const stale = cacheStatus === "stale-while-revalidate" || cacheFreshness === "control-files-changed";
+  const partial = missionRows.length < reportedMissionCount || workspaceRows.length < reportedWorkspaceCount;
+  if (mismatchReasons.length > 0) {
+    return {
+      schema: "neyvia.live_summary_contract.v1",
+      state: "mismatch",
+      usable: false,
+      blocking: true,
+      label: "Live data inconsistent",
+      detail: `${mismatchReasons.join("; ")}. Refresh before launching or continuing work.`,
+      mismatchReasons,
+      reportedMissionCount,
+      returnedMissionCount: missionRows.length,
+      reportedWorkspaceCount,
+      returnedWorkspaceCount: workspaceRows.length,
+    };
+  }
+
+  return {
+    schema: "neyvia.live_summary_contract.v1",
+    state: stale ? "stale" : partial ? "partial" : "ready",
+    usable: true,
+    blocking: false,
+    label: stale ? "Live data changing" : partial ? "Live summary" : "Live data verified",
+    detail: stale
+      ? "Control files changed after this summary; the visible rows remain available while Refresh catches up."
+      : partial
+        ? `${missionRows.length} priority rows shown from ${reportedMissionCount} tracked missions.`
+        : `${reportedMissionCount} tracked mission${reportedMissionCount === 1 ? "" : "s"} matched the returned summary.`,
+    mismatchReasons: [],
+    reportedMissionCount,
+    returnedMissionCount: missionRows.length,
+    reportedWorkspaceCount,
+    returnedWorkspaceCount: workspaceRows.length,
   };
 }
 
@@ -4567,6 +4757,7 @@ function TranscriptMessage({
   return (
     <article
       className={`agent-message role-${role} ${toneClass(item.tone || "neutral")} ${item.emphasis ? "emphasis" : ""} ${item.processMessage ? "process-message" : ""} ${highlighted ? "highlighted" : ""} ${pinned ? "pinned" : ""}`.trim()}
+      data-pending={item.pending ? "true" : undefined}
       id={item.id}
     >
       <div className="agent-message-top">
@@ -4586,12 +4777,17 @@ function TranscriptMessage({
         </details>
       ) : null}
       {item.chips?.length ? (
-        <div className="agent-message-chips">
-          {item.chips.map(chip => (
-            <span className="mini-pill muted" key={`${item.id}-${chip}`}>
-              {chip}
-            </span>
-          ))}
+        <NeyviaMessageChipList
+          chips={item.chips}
+          className="agent-message-chips"
+          limit={6}
+          message={item}
+          plainClassName="mini-pill muted"
+        />
+      ) : null}
+      {item.pending ? (
+        <div className="agent-message-chips" data-neyvia-composing="true">
+          <NeyviaToolCallChip phase="composing" title="Writing" toolId="compose" />
         </div>
       ) : null}
       <div className="agent-message-actions">
@@ -4678,12 +4874,17 @@ function AgentChatMessage({ item, highlighted = false, onFocusTrace = () => {} }
         {item.title ? <p className="agent-chat-primary">{item.title}</p> : null}
         {secondaryText ? <p className="agent-chat-secondary">{secondaryText}</p> : null}
         {item.chips?.length ? (
-          <div className="agent-chat-chips">
-            {item.chips.slice(0, 4).map(chip => (
-              <span className="mini-pill muted" key={`${item.id}-${chip}`}>
-                {chip}
-              </span>
-            ))}
+          <NeyviaMessageChipList
+            chips={item.chips}
+            className="agent-chat-chips"
+            limit={4}
+            message={item}
+            plainClassName="mini-pill muted"
+          />
+        ) : null}
+        {item.pending ? (
+          <div className="agent-chat-chips" data-neyvia-composing="true">
+            <NeyviaToolCallChip phase="composing" title="Writing" toolId="compose" />
           </div>
         ) : null}
       </div>
@@ -5314,7 +5515,7 @@ function saveableRouteOverrides(routeOverrides) {
         role: item.role,
         provider: item.provider,
         model: item.model.trim(),
-        ...(effort !== "default" ? { effort } : {}),
+        effort,
       };
     });
 }
@@ -5348,7 +5549,7 @@ function mergeRouteOverridesByRole(routeOverrides, routePatches) {
     const current = existing.find(item => item.role === role) || {
       role,
       provider: "openai-codex",
-      model: "gpt-5.5",
+      model: "gpt-5.6-sol",
       effort: "high",
     };
     const patch = patchByRole.get(role);
@@ -5380,8 +5581,14 @@ function normalizeRouteEffort(value, fallback = "default") {
   if (["high"].includes(normalized)) {
     return "high";
   }
-  if (["xhigh", "extrahigh", "veryhigh", "max", "highest"].includes(normalized)) {
+  if (["xhigh", "extrahigh", "veryhigh"].includes(normalized)) {
     return "xhigh";
+  }
+  if (["max", "maximum", "highest"].includes(normalized)) {
+    return "max";
+  }
+  if (["ultra", "delegate", "delegated", "multiagent"].includes(normalized)) {
+    return "ultra";
   }
   return fallback;
 }
@@ -5490,7 +5697,7 @@ function profileFormFromWorkspace(workspace, fallbackProfile) {
       return {
         role,
         provider: item.provider || "openai-codex",
-        model: item.model || "gpt-5.5",
+        model: item.model || "gpt-5.6-sol",
         effort: item.effort || "high",
       };
     }),
@@ -5626,14 +5833,7 @@ function isRealAgentDialogueTranscriptTurn(item) {
   if (!text || isRouteMetadataText(text) || isGeneratedContextFollowUpTurnText(text) || isVerificationProbeDialogueTurnText(text)) {
     return false;
   }
-  const source = String(item?.source || "").trim().toLowerCase();
-  return [
-    "operator-submitted",
-    "backend-model-message",
-    "backend-runtime-reply",
-    "runtime-compartment",
-    "runtime_compartment",
-  ].includes(source);
+  return isRealAgentDialogueSource(item?.source);
 }
 
 function transcriptHasRealRuntimeReply(turns) {
@@ -5647,7 +5847,7 @@ function transcriptHasRealRuntimeReply(turns) {
     return (
       role === "assistant" &&
       !isRouteMetadataText(text) &&
-      ["backend-model-message", "backend-runtime-reply", "runtime-compartment", "runtime_compartment"].includes(source)
+      isRealRuntimeReplySource(source)
     );
   });
 }
@@ -5800,10 +6000,12 @@ function transcriptTurnsFromRuntimeCompartment(compartment, sessionId = "") {
   return turns.slice(-MAX_CHAT_SESSION_TRANSCRIPT_TURNS);
 }
 
-function buildChatSession(workspaceId, seedText = "") {
+function buildChatSession(workspaceId, seedText = "", sessionId = "") {
   const now = new Date().toISOString();
   return {
-    id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+    id:
+      String(sessionId || "").trim() ||
+      `chat-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
     workspaceId: String(workspaceId || "").trim(),
     title: summarizeChatSessionTitle(seedText),
     createdAt: now,
@@ -5849,7 +6051,7 @@ function recommendedRouteForLane(item) {
   return {
     role: role || "planner",
     provider: "openai-codex",
-    model: "gpt-5.5",
+    model: "gpt-5.6-sol",
     effort: "high",
     budgetClass: "premium",
     reason: "Builder route receipt: Codex/OpenAI is preferred for planning and verification.",
@@ -6169,32 +6371,75 @@ function inferSurfaceFromAction(action) {
 const FLUXIO_TUTORIAL_STEPS = [
   {
     id: "welcome",
-    title: "Welcome to Syntelos",
-    body: "One agent workspace that follows you across the desktop app, the NAS web app, and your phone. This short tour shows the controls that matter.",
+    title: "Welcome to Neyvia",
+    body: "One supervised agent workspace across desktop, NAS web, and phone. This short tour covers launcher, chat, and orchestration.",
   },
   {
-    id: "composer",
-    title: "Start from a prompt",
-    body: "Describe what you want to build and press Run. Model, Reasoning, Mode, and Storage sit right beside the composer, so there are no setup screens.",
+    id: "launcher",
+    title: "Launcher first",
+    body: "From Chat, describe what you want done. New Chat and New Orchestration create durable conversations; capabilities only appear when the backend reports them.",
   },
   {
-    id: "modes",
-    title: "Agent modes",
-    body: "The Mode button cycles Standard, Plan (a written plan before any edits), Fast (low effort with a one-hour cap), and 1M context (a deep run with high effort).",
+    id: "chat",
+    title: "Chat stays focused",
+    body: "The center lane is the thread. Live tool calls, roles, and skill packs sit beside it — not as a separate admin dashboard.",
   },
   {
-    id: "storage",
-    title: "Conversations that follow you",
-    body: "Storage on Auto or NAS syncs sessions and transcripts through the backend so you can continue on web or phone. Local keeps them on this device only.",
+    id: "orchestration",
+    title: "Orchestration shows the graph",
+    body: "Decompose a goal into agent waves, pause selected nodes, and assemble evidence at the Synthesis Gate before adopting a result.",
   },
   {
-    id: "preview",
-    title: "Preview is the proof",
-    body: "Preview renders the real program your missions build, including clickable local pages, and attaches screenshots and receipts to the run.",
+    id: "presets",
+    title: "UI presets change the chrome",
+    body: "Settings → Appearance offers Minimal, Creator, Researcher, and Engineer. Each preset changes density, labels, and the session toolbar.",
   },
 ];
 
 function FluxioTutorialOverlay({ open, step, onNext, onBack, onClose }) {
+  const panelRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const returnTarget = document.activeElement;
+    const focusableSelector =
+      'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+    const firstFocusable = panelRef.current?.querySelector(focusableSelector);
+    firstFocusable?.focus();
+    const handleKeyDown = event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current?.();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = [...(panelRef.current?.querySelectorAll(focusableSelector) || [])];
+      if (!focusable.length) {
+        event.preventDefault();
+        panelRef.current?.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      if (returnTarget instanceof HTMLElement && document.contains(returnTarget)) {
+        returnTarget.focus();
+      }
+    };
+  }, [open, step]);
+
   if (!open) return null;
   const total = FLUXIO_TUTORIAL_STEPS.length;
   const boundedStep = Math.max(0, Math.min(step, total - 1));
@@ -6202,15 +6447,21 @@ function FluxioTutorialOverlay({ open, step, onNext, onBack, onClose }) {
   const last = boundedStep >= total - 1;
   return (
     <div
-      aria-label="Feature tour"
+      aria-labelledby="neyvia-legacy-tutorial-title"
       aria-modal="true"
       className="fluxio-tutorial-overlay"
       data-fluxio-tutorial="true"
       role="dialog"
     >
-      <div className="fluxio-tutorial-panel" data-tutorial-step={current.id} key={current.id}>
+      <div
+        className="fluxio-tutorial-panel"
+        data-tutorial-step={current.id}
+        key={current.id}
+        ref={panelRef}
+        tabIndex={-1}
+      >
         <span className="fluxio-tutorial-progress">{boundedStep + 1} / {total}</span>
-        <h2>{current.title}</h2>
+        <h2 id="neyvia-legacy-tutorial-title">{current.title}</h2>
         <p>{current.body}</p>
         <div className="fluxio-tutorial-actions">
           <button data-tutorial-skip="true" onClick={onClose} type="button">
@@ -6371,6 +6622,11 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       ? initialSurface
       : "agent",
   );
+  const [referenceLabTab, setReferenceLabTab] = useState("experiments");
+  const [agentPreviewRequestKey, setAgentPreviewRequestKey] = useState(0);
+  const handleAgentPreviewRequestHandled = useCallback(() => {
+    setAgentPreviewRequestKey(0);
+  }, []);
   const [agentScene, setAgentScene] = useState(
     ["run", "live"].includes(requestedAgentScene) ? requestedAgentScene : "run",
   );
@@ -6390,6 +6646,8 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   }));
   const [codexImportSnapshot, setCodexImportSnapshot] = useState(storedCodexImportSnapshot);
   const [codexImportRefreshing, setCodexImportRefreshing] = useState(false);
+  const [progressiveSetupSnapshot, setProgressiveSetupSnapshot] = useState(null);
+  const [cliInstallerDialog, setCliInstallerDialog] = useState(null);
   const initialPreviewMode = previewModeOptions.some(option => option.id === storedPreviewMode) ? storedPreviewMode : "live";
   const [previewMode, setPreviewMode] = useState(initialPreviewMode);
   const [liveSyncSeconds, setLiveSyncSeconds] = useState(
@@ -6419,7 +6677,14 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   const [chatSessionTranscripts, setChatSessionTranscripts] = useState(
     storedChatSessionTranscripts,
   );
+  const [conversationHydrationVersion, setConversationHydrationVersion] = useState(0);
   const [chatRequestsInFlight, setChatRequestsInFlight] = useState(0);
+  const [newMissionDraftRequested, setNewMissionDraftRequested] = useState(false);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.documentElement.dataset.fluxioNewMissionDraft = String(newMissionDraftRequested);
+    document.documentElement.dataset.fluxioSelectedMission = String(selectedMissionId || "");
+  }, [newMissionDraftRequested, selectedMissionId]);
   const baseAgentStartRequested =
     initialSurface === "agent" &&
     !requestedMissionId &&
@@ -6460,14 +6725,44 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   }, []);
   const [showWorkspaceDialog, setShowWorkspaceDialog] = useState(false);
   const [showMissionDialog, setShowMissionDialog] = useState(false);
+  const [missionLaunchFeedback, setMissionLaunchFeedback] = useState(null);
   const [showEscalationDialog, setShowEscalationDialog] = useState(false);
   const [workspaceBrowser, setWorkspaceBrowser] = useState(DEFAULT_WORKSPACE_BROWSER_STATE);
   const [workspaceForm, setWorkspaceForm] = useState(DEFAULT_WORKSPACE_FORM);
   const [missionForm, setMissionForm] = useState(DEFAULT_MISSION_FORM);
-  const [hapsAuvSimulatorState, setHapsAuvSimulatorState] = useState(DEFAULT_HAPS_AUV_SIMULATOR_STATE);
+  const [orchestrationDraft, setOrchestrationDraft] = useState({
+    parallelAgents: 1,
+    observationCount: 3,
+    mergePolicy: "best_score",
+    crossMissionAwareness: "observe",
+  });
+  const [orchestrationSaving, setOrchestrationSaving] = useState(false);
+  const [chatRedTeamRoleId, setChatRedTeamRoleId] = useState(() => {
+    if (typeof window === "undefined") return "operator";
+    const stored = window.localStorage?.getItem("fluxio.chat.red_team_role") || "operator";
+    return RED_TEAM_ROLE_OPTIONS.some(item => item.id === stored) ? stored : "operator";
+  });
+  const [chatSkillPackId, setChatSkillPackId] = useState(() => {
+    if (typeof window === "undefined") return "operator-core";
+    return window.localStorage?.getItem("fluxio.chat.skill_pack") || "operator-core";
+  });
+  const [orchestrationRoles, setOrchestrationRoles] = useState(() => {
+    if (typeof window === "undefined") return buildDefaultOrchestrationRoles("hermes");
+    try {
+      const stored = JSON.parse(window.localStorage?.getItem("fluxio.orchestration.roles") || "null");
+      if (Array.isArray(stored) && stored.length > 0) return stored;
+    } catch {
+      /* ignore */
+    }
+    return buildDefaultOrchestrationRoles("hermes");
+  });
   const [workspaceProfileForm, setWorkspaceProfileForm] = useState(
     profileFormFromWorkspace(null, "builder"),
   );
+  const workspaceProfileFormRef = useRef(workspaceProfileForm);
+  useEffect(() => {
+    workspaceProfileFormRef.current = workspaceProfileForm;
+  }, [workspaceProfileForm]);
   const [skillStudioFilter, setSkillStudioFilter] = useState("all");
   const [skillStudioQuery, setSkillStudioQuery] = useState("");
   const [activeRoadmapItemId, setActiveRoadmapItemId] = useState("");
@@ -6484,6 +6779,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   const [runtimeProofUpdatedAt, setRuntimeProofUpdatedAt] = useState("");
   const [openAICodexOAuthFlow, setOpenAICodexOAuthFlow] = useState(storedOpenAICodexOAuthFlow);
   const [miniMaxOAuthFlow, setMiniMaxOAuthFlow] = useState(DEFAULT_MINIMAX_OAUTH_FLOW);
+  const [openRouterOAuthConnecting, setOpenRouterOAuthConnecting] = useState(false);
   const [codeExecutionEnabled, setCodeExecutionEnabled] = useState(storedCodeExecutionEnabled);
   const [codeExecutionMemory, setCodeExecutionMemory] = useState(
     CODE_EXECUTION_MEMORY_OPTIONS.some(option => option.value === storedCodeExecutionMemory)
@@ -6508,6 +6804,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   const folderAttachmentInputRef = useRef(null);
   const [activeCommentTarget, setActiveCommentTarget] = useState(null);
   const [agentRouteRole, setAgentRouteRole] = useState("executor");
+  const [agentRouteDraftByRole, setAgentRouteDraftByRole] = useState({});
   const [agentRuntimeFocus, setAgentRuntimeFocus] = useState("all");
   const [showThinkingTrace, setShowThinkingTrace] = useState(false);
   const [pinnedNexusIds, setPinnedNexusIds] = useState(storedUiState.pinnedNexusIds || []);
@@ -6599,6 +6896,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     openClawHasToken: false,
     openClawMessages: [],
     providerSecretPresence: {},
+    openAICodexOAuthStatus: null,
   });
 
   const mountedRef = useRef(true);
@@ -6608,6 +6906,8 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   const conversationStateLoadedRef = useRef(false);
   const conversationStateHydratingRef = useRef(false);
   const conversationStorageUserSelectedRef = useRef(false);
+  const conversationHydratedSessionIdsRef = useRef(new Set());
+  const conversationSessionPromiseRef = useRef(new Map());
   const browserNotificationSeenIdsRef = useRef(
     new Set(normalizeStoredIdList(loadStoredJson(STORAGE_KEYS.browserNotificationSeenIds, []))),
   );
@@ -6618,6 +6918,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   const authPromptedRef = useRef(false);
   const oauthSessionCheckedRef = useRef(false);
   const skillsSummaryRefreshRef = useRef("");
+  const surfaceSummaryRefreshRef = useRef("");
   const phoneSummaryRefreshRef = useRef("");
   const studioAssistantPendingRef = useRef(null);
   const goalModeLastResumeRef = useRef("");
@@ -6626,6 +6927,9 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   const markAction = useCallback(
     action => {
       reportUiAction(action);
+      if (typeof document !== "undefined") {
+        document.documentElement.dataset.fluxioLastAction = String(action || "");
+      }
     },
     [reportUiAction],
   );
@@ -6751,6 +7055,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       } = options || {};
       markAction(`select:${actionLabel}:${normalizedMissionId}`);
       setActiveChatSessionId("");
+      setNewMissionDraftRequested(false);
       setRouteMissionId(normalizedMissionId);
       setSelectedMissionId(normalizedMissionId);
       setData(current => {
@@ -6856,6 +7161,23 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.uiMode, uiMode);
   }, [uiMode]);
+
+  useEffect(() => {
+    const productMode = surfaceToProductMode(surface);
+    localStorage.setItem(STORAGE_KEYS.productMode || PRODUCT_MODE_STORAGE_KEY, productMode);
+  }, [surface]);
+
+  useEffect(() => {
+    localStorage.setItem("fluxio.chat.red_team_role", chatRedTeamRoleId);
+  }, [chatRedTeamRoleId]);
+
+  useEffect(() => {
+    localStorage.setItem("fluxio.chat.skill_pack", chatSkillPackId);
+  }, [chatSkillPackId]);
+
+  useEffect(() => {
+    localStorage.setItem("fluxio.orchestration.roles", JSON.stringify(orchestrationRoles));
+  }, [orchestrationRoles]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.surface, surface);
@@ -7036,9 +7358,15 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     }
     let cancelled = false;
     conversationStateHydratingRef.current = true;
+    conversationHydratedSessionIdsRef.current.clear();
     callBackendWithTimeout(
       "get_conversation_state_command",
-      { root: null },
+      {
+        root: null,
+        summaryMode: "bootstrap",
+        activeChatSessionId,
+        turnLimit: 24,
+      },
       4500,
     ).then(remoteState => {
       if (cancelled || !remoteState || typeof remoteState !== "object") {
@@ -7050,6 +7378,11 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       }
       const remoteSessions = normalizeChatSessions(remoteState.chatSessions || []);
       const remoteTranscripts = normalizeChatSessionTranscripts(remoteState.chatSessionTranscripts || {});
+      for (const sessionId of asList(remoteState.hydratedSessionIds)) {
+        if (sessionId) {
+          conversationHydratedSessionIdsRef.current.add(String(sessionId));
+        }
+      }
       if (remoteSessions.length > 0) {
         setChatSessions(current => normalizeChatSessions([...remoteSessions, ...current]));
       }
@@ -7077,13 +7410,77 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       if (!cancelled) {
         conversationStateLoadedRef.current = true;
         conversationStateHydratingRef.current = false;
+        setConversationHydrationVersion(current => current + 1);
       }
     });
     return () => {
       cancelled = true;
       conversationStateHydratingRef.current = false;
     };
-  }, [activeChatSessionId, baseAgentStartRequested, conversationStorageMode, previewMode]);
+  }, [baseAgentStartRequested, conversationStorageMode, previewMode]);
+
+  useEffect(() => {
+    const sessionId = String(activeChatSessionId || "").trim();
+    if (
+      !sessionId ||
+      previewMode !== "live" ||
+      conversationStorageMode === "local" ||
+      !hasCommandBackend() ||
+      !conversationStateLoadedRef.current ||
+      conversationStateHydratingRef.current ||
+      conversationHydratedSessionIdsRef.current.has(sessionId)
+    ) {
+      return undefined;
+    }
+    let cancelled = false;
+    let request = conversationSessionPromiseRef.current.get(sessionId);
+    if (!request) {
+      request = callBackendWithTimeout(
+        "get_conversation_session_state_command",
+        { root: null, sessionId, turnLimit: MAX_CHAT_SESSION_TRANSCRIPT_TURNS },
+        4500,
+      );
+      conversationSessionPromiseRef.current.set(sessionId, request);
+    }
+    request.then(remoteSession => {
+      if (cancelled || !remoteSession || typeof remoteSession !== "object") {
+        return;
+      }
+      const remoteTurns = normalizeChatSessionTranscripts({
+        [sessionId]: remoteSession.turns || [],
+      });
+      if (remoteSession.session && typeof remoteSession.session === "object") {
+        setChatSessions(current =>
+          normalizeChatSessions([remoteSession.session, ...current]),
+        );
+      }
+      setChatSessionTranscripts(current =>
+        normalizeChatSessionTranscripts({
+          ...current,
+          [sessionId]: [
+            ...asList(remoteTurns[sessionId]),
+            ...asList(current?.[sessionId]),
+          ],
+        }),
+      );
+      conversationHydratedSessionIdsRef.current.add(sessionId);
+    }).catch(() => {
+      // Keep any local transcript usable; a later session change can retry the remote detail.
+      conversationHydratedSessionIdsRef.current.add(sessionId);
+    }).finally(() => {
+      if (conversationSessionPromiseRef.current.get(sessionId) === request) {
+        conversationSessionPromiseRef.current.delete(sessionId);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeChatSessionId,
+    conversationHydrationVersion,
+    conversationStorageMode,
+    previewMode,
+  ]);
 
   useEffect(() => {
     if (
@@ -7100,6 +7497,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         "save_conversation_state_command",
         {
           root: null,
+          mergeExistingTranscripts: true,
           storageMode: conversationStorageMode,
           activeChatSessionId,
           chatSessions: normalizeChatSessions(chatSessions),
@@ -7119,6 +7517,25 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.localTasks, JSON.stringify(localTasks));
   }, [localTasks]);
+
+  useEffect(() => {
+    if (surface !== "settings" || previewMode !== "live" || !hasCommandBackend()) {
+      return undefined;
+    }
+    let cancelled = false;
+    void callBackend("get_progressive_setup_command", { root: null })
+      .then(result => {
+        if (!cancelled && result?.schema === "neyvia.first_run.v1") {
+          setProgressiveSetupSnapshot(result);
+        }
+      })
+      .catch(() => {
+        // The detailed setup doctor remains visible; no readiness is invented.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [previewMode, surface]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.deletedLocalTaskIds, JSON.stringify(deletedLocalTaskIds));
@@ -7358,15 +7775,23 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           return;
         }
 
-        const summary = await callBackendWithTimeout(
-          "get_control_room_summary_command",
-          { payload: { root: null, summaryMode: "bootstrap" } },
-          CONTROL_ROOM_SUMMARY_TIMEOUT_MS,
-        );
+        const surfaceRefreshMatch = String(reason || "").match(/^(builder|settings|images)-surface-full-summary$/);
+        const surfaceRefreshReason = surfaceRefreshMatch ? `${surfaceRefreshMatch[1]}_surface_full_summary` : "";
+        const summary = surfaceRefreshReason
+          ? null
+          : await callBackendWithTimeout(
+              "get_control_room_summary_command",
+              { payload: { root: null, summaryMode: "bootstrap" } },
+              CONTROL_ROOM_SUMMARY_TIMEOUT_MS,
+            );
         if (mountedRef.current && summary && typeof summary === "object") {
           setData(current => ({
             ...current,
             summary,
+            modelCatalog:
+              summary.modelCatalog && typeof summary.modelCatalog === "object"
+                ? summary.modelCatalog
+                : current.modelCatalog,
             providerSecretPresence:
               summary.providerSecretPresence && typeof summary.providerSecretPresence === "object"
                 ? summary.providerSecretPresence
@@ -7374,6 +7799,42 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           }));
           await waitMs(0);
         }
+
+        if (reason === "initialize") {
+          // Bootstrap already includes the mission index, route headline, provider presence,
+          // push state, and model catalog. Reconcile the lightweight Codex auth command as a
+          // separate truth source so an older summary can never render a false login blocker.
+          const openAICodexOAuthStatus = await callBackendWithTimeout(
+            "get_openai_codex_oauth_status_command",
+          ).catch(() => null);
+          if (
+            mountedRef.current &&
+            openAICodexOAuthStatus &&
+            typeof openAICodexOAuthStatus === "object"
+          ) {
+            setData(current => ({
+              ...current,
+              openAICodexOAuthStatus,
+              providerSecretPresence: {
+                ...(current.providerSecretPresence || {}),
+                ...(openAICodexOAuthStatus.authenticated ? { "openai-codex": true } : {}),
+              },
+            }));
+          }
+          // Rich diagnostics stay lazy until their surface opens.
+          return;
+        }
+
+        const modelCatalogPromise = callBackendWithTimeout(
+          "get_model_catalog_command",
+          { payload: { root: null } },
+        ).catch(() => null);
+        void modelCatalogPromise.then(catalog => {
+          if (!mountedRef.current || !catalog || typeof catalog !== "object") {
+            return;
+          }
+          setData(current => ({ ...current, modelCatalog: catalog }));
+        });
 
         const [
           enrichedSummary,
@@ -7383,10 +7844,12 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           openClawStatus,
           openClawHasToken,
           providerSecretPresencePrimary,
+          modelCatalogPrimary,
+          openAICodexOAuthStatus,
         ] = await Promise.all([
           callBackendWithTimeout(
             "get_control_room_summary_command",
-            { payload: { root: null } },
+            { payload: { root: null, ...(surfaceRefreshReason ? { reason: surfaceRefreshReason } : {}) } },
             CONTROL_ROOM_SUMMARY_TIMEOUT_MS,
           ).catch(() => null),
           callBackendWithTimeout("list_pending_approvals").catch(() => []),
@@ -7398,6 +7861,8 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
             "get_provider_secret_presence_command",
             { providerIds: PROVIDER_AUTH_PRESENCE_IDS },
           ).catch(() => ({})),
+          modelCatalogPromise,
+          callBackendWithTimeout("get_openai_codex_oauth_status_command").catch(() => null),
         ]);
 
         if (!mountedRef.current) {
@@ -7405,15 +7870,18 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         }
 
         const liveSummary = mergeAuthenticatedLiveSummaries(summary, enrichedSummary) || summary;
-        const providerSecretPresence =
-          (liveSummary?.providerSecretPresence && typeof liveSummary.providerSecretPresence === "object"
-            ? liveSummary.providerSecretPresence
-            : null) ||
-          (summary?.providerSecretPresence && typeof summary.providerSecretPresence === "object"
+        const providerSecretPresence = {
+          ...(summary?.providerSecretPresence && typeof summary.providerSecretPresence === "object"
             ? summary.providerSecretPresence
-            : null) ||
-          providerSecretPresencePrimary ||
-          {};
+            : {}),
+          ...(liveSummary?.providerSecretPresence && typeof liveSummary.providerSecretPresence === "object"
+            ? liveSummary.providerSecretPresence
+            : {}),
+          ...(providerSecretPresencePrimary && typeof providerSecretPresencePrimary === "object"
+            ? providerSecretPresencePrimary
+            : {}),
+          ...(openAICodexOAuthStatus?.authenticated ? { "openai-codex": true } : {}),
+        };
 
         try {
           localStorage.removeItem(STORAGE_KEYS.controlRoomSnapshot);
@@ -7424,6 +7892,11 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           ...current,
           snapshot: null,
           summary: liveSummary,
+          modelCatalog:
+            (modelCatalogPrimary && typeof modelCatalogPrimary === "object" ? modelCatalogPrimary : null) ||
+            (liveSummary?.modelCatalog && typeof liveSummary.modelCatalog === "object" ? liveSummary.modelCatalog : null) ||
+            current.modelCatalog ||
+            null,
           onboarding: liveSummary?.onboarding || current.onboarding || null,
           pendingApprovals: Array.isArray(pendingApprovals) ? pendingApprovals : [],
           pendingQuestions: Array.isArray(pendingQuestions) ? pendingQuestions : [],
@@ -7435,8 +7908,12 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
             providerSecretPresence && typeof providerSecretPresence === "object"
               ? providerSecretPresence
               : {},
+          openAICodexOAuthStatus:
+            openAICodexOAuthStatus && typeof openAICodexOAuthStatus === "object"
+              ? openAICodexOAuthStatus
+              : current.openAICodexOAuthStatus,
         }));
-        if (["initialize", "manual", "workspace-save", "codex-workspace-import", "codex-workspace-import-all"].includes(reason)) {
+        if (["manual", "workspace-save", "codex-workspace-import", "codex-workspace-import-all"].includes(reason)) {
           void refreshCodexImportSnapshot({ showToast: false });
         }
 
@@ -7471,9 +7948,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           summary:
             liveSummaryAfterSnapshotError && typeof liveSummaryAfterSnapshotError === "object"
               ? liveSummaryAfterSnapshotError
-              : previewMode === "live"
-                ? current.summary || null
-                : null,
+              : null,
         }));
         const recoveredWithLiveSummary = Boolean(
           liveSummaryAfterSnapshotError &&
@@ -7640,16 +8115,34 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       return undefined;
     }
     let cancelled = false;
+    let intervalId = null;
     const tick = () => {
       if (!cancelled) {
         void refreshRuntimeProofStatus({ silent: true });
       }
     };
-    tick();
-    const intervalId = window.setInterval(tick, RUNTIME_PROOF_REFRESH_INTERVAL_MS);
+    const startPolling = () => {
+      if (cancelled) return;
+      tick();
+      intervalId = window.setInterval(tick, RUNTIME_PROOF_REFRESH_INTERVAL_MS);
+    };
+    const idleId =
+      typeof window.requestIdleCallback === "function"
+        ? window.requestIdleCallback(startPolling, { timeout: 3000 })
+        : null;
+    const timeoutId =
+      idleId == null ? window.setTimeout(startPolling, 1800) : null;
     return () => {
       cancelled = true;
-      window.clearInterval(intervalId);
+      if (idleId != null && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(idleId);
+      }
+      if (timeoutId != null) {
+        window.clearTimeout(timeoutId);
+      }
+      if (intervalId != null) {
+        window.clearInterval(intervalId);
+      }
     };
   }, [previewMode, refreshRuntimeProofStatus]);
 
@@ -7671,30 +8164,32 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         : null) ||
       preferredControlWorkspace(workspaces, sourceMissions);
     setSelectedWorkspaceId(current => {
-      const currentWorkspace = workspaces.find(item => item.workspace_id === current);
+      const nextId = reconcileWorkspaceSelection({
+        workspaces,
+        currentWorkspaceId: current,
+        routeWorkspaceId: routeMission?.workspace_id || "",
+        preferredWorkspaceId: preferredWorkspace?.workspace_id || "",
+        preserveMissing: previewMode === "live",
+      });
       if (routeMission?.workspace_id && current !== routeMission.workspace_id) {
         return routeMission.workspace_id;
       }
-      if (!currentWorkspace) {
-        return preferredWorkspace?.workspace_id || workspaces[0]?.workspace_id || null;
+      if (!current) {
+        return nextId || preferredWorkspace?.workspace_id || workspaces[0]?.workspace_id || null;
       }
       if (routeMissionId) {
         return current;
       }
-      const preferredMission = preferredControlMission(sourceMissions);
-      if (
-        preferredMission?.workspace_id &&
-        preferredMission.workspace_id !== current &&
-        controlMissionPriority(preferredMission) > 0
-      ) {
-        const currentWorkspaceBest = preferredControlMission(
-          sourceMissions.filter(item => item?.workspace_id === current),
-        );
-        if (controlMissionPriority(preferredMission) > controlMissionPriority(currentWorkspaceBest)) {
-          return preferredMission.workspace_id;
-        }
-      }
-      return current;
+      // Refreshes may pick an initial workspace, but must never steal an
+      // explicit project selection just because another project has a newer
+      // or higher-priority mission.
+      return reconcileWorkspaceSelection({
+        workspaces,
+        currentWorkspaceId: current,
+        routeWorkspaceId: "",
+        preferredWorkspaceId: preferredWorkspace?.workspace_id || "",
+        preserveMissing: previewMode === "live",
+      }) || current;
     });
   }, [data.snapshot, data.summary, previewMode, routeMissionId]);
 
@@ -7707,7 +8202,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       if (activeChatSessionId) {
         return null;
       }
-      if (baseAgentStartRequested) {
+      if (baseAgentStartRequested || newMissionDraftRequested) {
         return null;
       }
       const routedMission = routeMissionId
@@ -7736,7 +8231,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       }
       return current;
     });
-  }, [activeChatSessionId, baseAgentStartRequested, data.snapshot, data.summary, previewMode, routeMissionId]);
+  }, [activeChatSessionId, baseAgentStartRequested, data.snapshot, data.summary, newMissionDraftRequested, previewMode, routeMissionId]);
 
   useEffect(() => {
     if (previewMode !== "live" || !hasCommandBackend() || !selectedMissionId) {
@@ -7767,6 +8262,9 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       if (detailMissionId && detailMissionId !== selectedMissionId) {
         return;
       }
+      // Feed the shared projection: Builder and Agent Live read the same
+      // mission/event/artifact records from here instead of each holding a copy.
+      ingestMissionDetail(selectedMissionId, detail);
       setData(current => ({ ...current, missionDetail: detail }));
     }).catch(error => {
       if (cancelled) {
@@ -7787,6 +8285,73 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       cancelled = true;
     };
   }, [previewMode, selectedMissionId]);
+
+  // Incremental mission events. One refcounted subscription per mission, shared
+  // by every surface watching it, resuming from the cursor rather than
+  // re-reading the whole timeline. New events are merged into the loaded detail
+  // so Builder's history and Agent Live's live room stay the same records.
+  useEffect(() => {
+    if (previewMode !== "live" || !hasCommandBackend() || !selectedMissionId) {
+      return undefined;
+    }
+    const stopWatching = watchMission(selectedMissionId, "fluxio-shell");
+    let cancelled = false;
+    void pullMissionEvents(selectedMissionId)
+      .then(delta => {
+        if (cancelled || !delta?.events?.length) return;
+        setData(current => {
+          const detail = current.missionDetail;
+          const detailMissionId = String(detail?.missionId || detail?.mission_id || "").trim();
+          if (!detail || detailMissionId !== selectedMissionId) return current;
+          const known = new Set(
+            asList(detail.events).map(event =>
+              [
+                event?.timestamp || event?.created_at || "",
+                event?.kind || event?.event || "",
+                String(event?.message || event?.detail || "").slice(0, 160),
+              ].join("|"),
+            ),
+          );
+          const appended = delta.events.filter(
+            event =>
+              !known.has(
+                [
+                  event?.timestamp || event?.created_at || "",
+                  event?.kind || event?.event || "",
+                  String(event?.message || event?.detail || "").slice(0, 160),
+                ].join("|"),
+              ),
+          );
+          if (!appended.length) return current;
+          return {
+            ...current,
+            missionDetail: { ...detail, events: [...appended, ...asList(detail.events)].slice(0, 240) },
+          };
+        });
+      })
+      .catch(() => {
+        // Incremental refresh is additive: a failure leaves the loaded detail
+        // in place rather than blanking a timeline the operator is reading.
+      });
+    return () => {
+      cancelled = true;
+      stopWatching();
+    };
+  }, [previewMode, selectedMissionId]);
+
+  useEffect(() => {
+    const freshSummarySurfaces = new Set(["builder", "settings", "images"]);
+    if (previewMode !== "live" || !freshSummarySurfaces.has(surface) || !hasCommandBackend()) {
+      surfaceSummaryRefreshRef.current = "";
+      return undefined;
+    }
+    if (surfaceSummaryRefreshRef.current === surface) {
+      return undefined;
+    }
+    surfaceSummaryRefreshRef.current = surface;
+    void refreshAll(`${surface}-surface-full-summary`);
+    return undefined;
+  }, [previewMode, refreshAll, surface]);
 
   useEffect(() => {
     if (previewMode !== "live" || surface !== "skills" || !hasCommandBackend()) {
@@ -7833,10 +8398,12 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     if (previewMode !== "live" || surface !== "phone" || !hasCommandBackend()) {
       return undefined;
     }
-    const missionCount = asList(data.summary?.missions).length;
-    const notificationCount = asList(data.summary?.notifications).length;
+    const hasMissionIndex = Array.isArray(data.summary?.missions);
+    const hasNotificationFeed = Array.isArray(data.summary?.notifications);
+    const missionCount = hasMissionIndex ? data.summary.missions.length : 0;
+    const notificationCount = hasNotificationFeed ? data.summary.notifications.length : 0;
     const hasPushState = Boolean(data.summary?.webPushStatus?.schema || data.summary?.ntfyStatus?.schema);
-    if (data.summary?.schema && missionCount > 0 && notificationCount > 0 && hasPushState) {
+    if (data.summary?.schema && hasMissionIndex && hasNotificationFeed && hasPushState) {
       return undefined;
     }
     const refreshKey = `${surface}:${data.summary?.generatedAt || data.summary?.summaryMode || "pending"}:${missionCount}:${notificationCount}:${Number(hasPushState)}`;
@@ -8050,6 +8617,9 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
 
   const snapshot = data.snapshot || EMPTY_OBJECT;
   const summarySnapshot = data.summary && typeof data.summary === "object" ? data.summary : EMPTY_OBJECT;
+  const liveSummaryContract = inspectLiveSummaryContract(summarySnapshot, {
+    refreshing: previewMode === "live" && isRefreshing,
+  });
   const missionDetailSnapshot = data.missionDetail && typeof data.missionDetail === "object" ? data.missionDetail : EMPTY_OBJECT;
   const missionProofDigest =
     missionDetailSnapshot.proofDigest && typeof missionDetailSnapshot.proofDigest === "object"
@@ -8588,6 +9158,15 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   }, [browserNotifications.enabled, browserNotifications.permission, visibleNotificationItems, recordBrowserNotificationReceipt]);
   const onboarding = data.onboarding || snapshot.onboarding || EMPTY_OBJECT;
   const setupHealth = snapshot.setupHealth || onboarding.setupHealth || EMPTY_OBJECT;
+  const modelCatalog = data.modelCatalog || summarySnapshot.modelCatalog || snapshot.modelCatalog || EMPTY_OBJECT;
+  const routeModelOptions = useMemo(
+    () =>
+      uniq([
+        ...asList(modelCatalog.selectableModels).map(item => item?.id || item?.slug).filter(Boolean),
+        ...ROUTE_MODEL_OPTIONS,
+      ]).filter(modelId => !String(modelId).toLowerCase().startsWith("gpt-5.3")),
+    [modelCatalog.selectableModels],
+  );
   const snapshotWorkspaces = Array.isArray(snapshot.workspaces) ? snapshot.workspaces : EMPTY_ARRAY;
   const summaryWorkspaces = Array.isArray(summarySnapshot.workspaces) ? summarySnapshot.workspaces : EMPTY_ARRAY;
   const workspaces =
@@ -8604,6 +9183,41 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       : snapshotMissions.length > 0
         ? snapshotMissions
         : summaryMissions;
+  // Mission summaries are the light half of the shared projection: Builder rows
+  // and Agent Live headers come from these records, while events and artifacts
+  // load separately and survive every snapshot refresh.
+  useEffect(() => {
+    if (!missions.length) return;
+    ingestMissionSummaries(missions);
+  }, [missions]);
+
+  // Runtime readiness is loaded once so provider availability is a stated fact
+  // before an operator picks a mode, and so an unavailable integration never
+  // delays or misrepresents the rest of the interface.
+  useEffect(() => {
+    if (previewMode !== "live" || !hasCommandBackend()) return undefined;
+    void loadRuntimeReadiness();
+    return undefined;
+  }, [previewMode]);
+
+  // No external runtime may outlive its owning Neyvia session. Whenever the set
+  // of live sessions changes, invocations parented to a session that no longer
+  // exists are closed locally and in the durable registry.
+  const liveSessionIdsKey = useMemo(() => {
+    const ids = [
+      ...chatSessions.map(item => String(item?.id || "")),
+      ...missions.map(item => String(item?.mission_id || item?.missionId || "")),
+    ].filter(Boolean);
+    return [...new Set(ids)].sort().join("|");
+  }, [chatSessions, missions]);
+
+  useEffect(() => {
+    if (previewMode !== "live" || !hasCommandBackend()) return undefined;
+    const liveSessionIds = liveSessionIdsKey ? liveSessionIdsKey.split("|") : [];
+    void reapRuntimeInvocations(liveSessionIds);
+    return undefined;
+  }, [liveSessionIdsKey, previewMode]);
+
   const effectiveSnapshot = useMemo(
     () =>
       previewMode !== "live" && snapshotWorkspaces.length > 0 && snapshotMissions.length > 0
@@ -8743,7 +9357,15 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     ],
   );
 
-  const missionOptions = workspaceMissions.length > 0 ? workspaceMissions : missions;
+  const rawMissionOptions = workspaceMissions.length > 0 ? workspaceMissions : missions;
+  const visibleMissions = useMemo(
+    () => missions.filter(item => missionHasVisibleHistory(item, mission?.mission_id || selectedMissionId)),
+    [mission?.mission_id, missions, selectedMissionId],
+  );
+  const missionOptions = useMemo(
+    () => rawMissionOptions.filter(item => missionHasVisibleHistory(item, mission?.mission_id || selectedMissionId)),
+    [mission?.mission_id, rawMissionOptions, selectedMissionId],
+  );
   const selectedMissionRow = useMemo(() => {
     const selectedId = String(mission?.mission_id || selectedMissionId || "").trim();
     if (!selectedId) {
@@ -8753,11 +9375,11 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   }, [mission, missionOptions, selectedMissionId]);
   const launchBlockedMissions = useMemo(
     () =>
-      missions.filter(item =>
+      visibleMissions.filter(item =>
         missionStatusValue(item) === "blocked" &&
         !["archived", "dismissed"].includes(String(item?.state?.archive_state || item?.archiveState || "").toLowerCase()),
       ),
-    [missions],
+    [visibleMissions],
   );
   const launchWorkspaceBlockedMissions = useMemo(
     () =>
@@ -8783,6 +9405,45 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   const launchBlockedMissionDetail = launchPrimaryBlockedMission
     ? missionBlockerLine(launchPrimaryBlockedMission)
     : "New Hermes missions can launch asynchronously from this screen.";
+
+  useEffect(() => {
+    const state = selectedMissionRow?.state || {};
+    setOrchestrationDraft({
+      parallelAgents: Math.max(1, Math.min(8, Number(state.parallel_agents ?? state.parallelAgents ?? 1))),
+      observationCount: Math.max(1, Math.min(24, Number(state.observation_count ?? state.observationCount ?? 3))),
+      mergePolicy: state.merge_policy || state.mergePolicy || "best_score",
+      crossMissionAwareness:
+        state.cross_mission_awareness || state.crossMissionAwareness || "observe",
+    });
+  }, [selectedMissionRow?.mission_id, selectedMissionRow?.state]);
+
+  const saveMissionOrchestration = useCallback(async () => {
+    const missionId = String(selectedMissionRow?.mission_id || mission?.mission_id || "").trim();
+    if (!missionId || previewMode !== "live") {
+      pushToast("Select a live mission before changing orchestration.", "warn");
+      return;
+    }
+    setOrchestrationSaving(true);
+    try {
+      await callBackend(
+        "configure_control_room_mission_orchestration_command",
+        {
+          payload: {
+            missionId,
+            ...orchestrationDraft,
+            reason: "Operator updated the compact Builder orchestration controls.",
+          },
+        },
+        { throwOnError: true },
+      );
+      await refreshAll("mission-orchestration-updated");
+      pushToast("Mission orchestration updated.", "info");
+    } catch (error) {
+      pushToast(`Mission orchestration update failed: ${error}`, "error");
+    } finally {
+      setOrchestrationSaving(false);
+    }
+  }, [mission?.mission_id, orchestrationDraft, previewMode, pushToast, refreshAll, selectedMissionRow?.mission_id]);
   const quickSetupActions = useMemo(
     () => [...(setupHealth.repairActions || []), ...(setupHealth.globalActions || [])].slice(0, 3),
     [setupHealth.globalActions, setupHealth.repairActions],
@@ -8840,7 +9501,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           ? requestedSuccessChecks.join("\n")
           : current.successChecks,
     }));
-    setShowMissionDialog(true);
+    openAgentComposerEntry();
   }, [searchParams, workspaces]);
 
   const activeChatSession = useMemo(
@@ -8943,7 +9604,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       setSelectedMissionId(routeMissionId);
       return;
     }
-    if (baseAgentStartRequested) {
+    if (baseAgentStartRequested || newMissionDraftRequested) {
       if (selectedMissionId !== null) {
         setSelectedMissionId(null);
       }
@@ -8980,7 +9641,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     ) {
       setSelectedMissionId(preferred.mission_id);
     }
-  }, [activeChatSessionId, baseAgentStartRequested, chatSessions, missionOptions, missions, routeMissionId, selectedMissionId]);
+  }, [activeChatSessionId, baseAgentStartRequested, chatSessions, missionOptions, missions, newMissionDraftRequested, routeMissionId, selectedMissionId]);
 
   useEffect(() => {
     const liveIds = workspaces.map(item => item.workspace_id);
@@ -9088,6 +9749,10 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     workspace?.user_profile,
     workspace?.workspace_id,
   ]);
+
+  useEffect(() => {
+    setAgentRouteDraftByRole({});
+  }, [workspace?.workspace_id]);
 
   useEffect(() => {
     setMissionForm(current => ({
@@ -9236,7 +9901,6 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       pushToast("No blocked mission is attached to the launch lane.", "warn");
       return;
     }
-    setShowMissionDialog(false);
     setSurface("agent");
     selectLiveMission(missionId, {
       nextSurface: "agent",
@@ -9751,6 +10415,14 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   );
 
   const handleAgentRouteFieldChange = useCallback((field, value) => {
+    setAgentRouteDraftByRole(current => ({
+      ...current,
+      [agentRouteRole]: {
+        ...(current[agentRouteRole] || {}),
+        role: agentRouteRole,
+        [field]: value,
+      },
+    }));
     setWorkspaceProfileForm(current => ({
       ...current,
       routeOverrides: updateRouteOverride(current.routeOverrides, agentRouteRole, {
@@ -9758,6 +10430,55 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       }),
     }));
   }, [agentRouteRole]);
+
+  const handleAgentRouteFieldSelect = useCallback(async (field, value) => {
+    const routePatch = {
+      [field]: value,
+      ...(field === "model" && /^gpt-/i.test(String(value || ""))
+        ? { provider: "openai-codex" }
+        : {}),
+    };
+    markAction(`agent:route-select:${agentRouteRole}:${field}`);
+    setAgentRouteDraftByRole(current => ({
+      ...current,
+      [agentRouteRole]: {
+        ...(current[agentRouteRole] || {}),
+        role: agentRouteRole,
+        ...routePatch,
+      },
+    }));
+    const currentProfile = workspaceProfileFormRef.current;
+    const nextProfile = authModesForRouteProfile(
+      {
+        ...currentProfile,
+        routeOverrides: updateRouteOverride(
+          currentProfile.routeOverrides,
+          agentRouteRole,
+          routePatch,
+        ),
+      },
+      data.providerSecretPresence || {},
+    );
+    workspaceProfileFormRef.current = nextProfile;
+    setWorkspaceProfileForm(nextProfile);
+    if (!workspace) {
+      pushToast("Route selection is staged until a workspace is selected.", "warn");
+      return false;
+    }
+    if (previewMode !== "live" || !hasCommandBackend()) {
+      pushToast("Route selection is staged in preview mode.", "info");
+      return false;
+    }
+    return saveWorkspacePolicy(nextProfile);
+  }, [
+    agentRouteRole,
+    data.providerSecretPresence,
+    markAction,
+    previewMode,
+    pushToast,
+    saveWorkspacePolicy,
+    workspace,
+  ]);
 
   const handleAgentRouteSave = useCallback(async () => {
     markAction(`agent:route-save:${agentRouteRole}`);
@@ -9882,8 +10603,15 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     });
   }, []);
 
+  const openAgentComposerEntry = useCallback(() => {
+    setSurface("agent");
+    setAgentScene("run");
+    focusAgentComposer();
+  }, [focusAgentComposer]);
+
   const openMissionDialog = useCallback(() => {
     markAction("open:mission-dialog");
+    setMissionLaunchFeedback(null);
     setMissionForm(current => ({
       ...current,
       workspaceId: workspace?.workspace_id || current.workspaceId || "",
@@ -9895,17 +10623,25 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           : current.objective,
     }));
     setShowMissionDialog(true);
+    openAgentComposerEntry();
   }, [
     markAction,
     mission,
     mission?.runtime_id,
     mission?.selected_profile,
+    openAgentComposerEntry,
     operatorDraft,
     profileId,
     workspace?.default_runtime,
     workspace?.user_profile,
     workspace?.workspace_id,
   ]);
+
+  useEffect(() => {
+    const openFromQaHook = () => openMissionDialog();
+    window.addEventListener("neyvia:qa-open-mission-launcher", openFromQaHook);
+    return () => window.removeEventListener("neyvia:qa-open-mission-launcher", openFromQaHook);
+  }, [openMissionDialog]);
 
   const handleQualityRoadmapAction = useCallback(
     async item => {
@@ -10476,7 +11212,6 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
 
       if (previewMode !== "live" || !hasCommandBackend()) {
         pushToast("Preview mode cannot launch missions.", "warn");
-        setShowMissionDialog(false);
         return;
       }
 
@@ -10522,9 +11257,18 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           ? saveableRouteOverrides(mergeRouteOverridesByRole(selectedModelRouteOverrides, routeDirectiveOverrides))
           : selectedModelRouteOverrides;
         let workspacePolicySaved = true;
+        setMissionLaunchFeedback({
+          tone: "info",
+          message: "Dispatching the mission to the live runtime...",
+        });
         if (workspace && missionTargetsSelectedWorkspace) {
+          setMissionLaunchFeedback({
+            tone: "info",
+            message: "Saving the selected route without blocking mission dispatch...",
+          });
           workspacePolicySaved = await saveWorkspacePolicy(routeProfile, {
             retryAttempts: 3,
+            refresh: false,
           });
           if (!workspacePolicySaved) {
             pushToast(
@@ -10546,7 +11290,9 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                 .map(line => line.trim())
                 .filter(Boolean),
               mode: missionForm.mode,
-              budgetHours: Number(missionForm.budgetHours || 12),
+              ...(Number(missionForm.budgetHours) > 0
+                ? { budgetHours: Number(missionForm.budgetHours) }
+                : {}),
               relativeStopMinutes: relativeStopMinutes > 0 ? relativeStopMinutes : undefined,
               runUntil: missionForm.runUntil,
               routeOverrides: missionRouteOverrides,
@@ -10595,10 +11341,15 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           setSurface("agent");
           setAgentScene("run");
         }
-        setShowMissionDialog(false);
         setMissionForm(DEFAULT_MISSION_FORM);
+        setMissionLaunchFeedback(null);
+        setShowMissionDialog(false);
         await refreshAll("mission-start");
       } catch (error) {
+        setMissionLaunchFeedback({
+          tone: "error",
+          message: `Mission launch failed: ${error}`,
+        });
         pushToast(`Mission launch failed: ${error}`, "error");
       }
     },
@@ -10621,6 +11372,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     ],
   );
 
+  const selectedAgentRouteRef = useRef(null);
   const handleMissionQuickstart = useCallback(async (objectiveOverride = "", formOverride = null) => {
     markAction("submit:mission-quickstart");
     const quickstartForm = formOverride && typeof formOverride === "object"
@@ -10635,9 +11387,6 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     }
     if (previewMode !== "live" || !hasCommandBackend()) {
       pushToast("Preview mode cannot launch missions.", "warn");
-      if (showMissionDialog) {
-        setShowMissionDialog(false);
-      }
       return;
     }
     let targetWorkspace = quickstartForm.workspaceId
@@ -10662,9 +11411,25 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     try {
       const routeDirective = parseRouteDirectiveText(objective);
       const routeDirectiveOverrides = saveableRouteOverrides(routeDirective.routeOverrides);
-      let quickstartRouteOverrides = [];
+      const quickstartSelectedRoute = selectedAgentRouteRef.current || {
+        provider: quickstartForm.modelProvider || "openai-codex",
+        model: quickstartForm.model || "gpt-5.6-sol",
+        effort: normalizeRouteEffort(quickstartForm.modelEffort, "high"),
+      };
+      const selectedMissionRouteOverrides = ["planner", "backend", "frontend", "executor", "verifier"].map(role => ({
+        role,
+        provider: quickstartSelectedRoute.provider,
+        model: quickstartSelectedRoute.model,
+        ...(normalizeRouteEffort(quickstartSelectedRoute.effort, "default") !== "default"
+          ? { effort: normalizeRouteEffort(quickstartSelectedRoute.effort, "high") }
+          : {}),
+      }));
+      let quickstartRouteOverrides = selectedMissionRouteOverrides;
       if (routeDirectiveOverrides.length) {
-        quickstartRouteOverrides = routeDirectiveOverrides;
+        quickstartRouteOverrides = mergeRouteOverridesByRole(
+          selectedMissionRouteOverrides,
+          routeDirectiveOverrides,
+        );
         if (routeDirective.applyGlobally && workspace && targetWorkspace?.workspace_id === workspace.workspace_id) {
           const nextProfile = authModesForRouteProfile(
             {
@@ -10676,17 +11441,21 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           await saveWorkspacePolicy(nextProfile, { retryAttempts: 3 });
         }
       }
+      const clientLaunchToken = createClientLaunchToken("mission-quickstart");
       const quickstartResult = await callBackendWithRetry(
         "quickstart_control_room_mission_command",
         {
           payload: {
             root: null,
+            clientLaunchToken,
             objective,
             workspaceId: launchWorkspaceId,
             runtime: "auto",
             mode: quickstartForm.mode || "Autopilot",
             turnMode: agentTurnMode,
-            budgetHours: Number(quickstartForm.budgetHours || 4),
+            ...(Number(quickstartForm.budgetHours) > 0
+              ? { budgetHours: Number(quickstartForm.budgetHours) }
+              : {}),
             successChecks: String(quickstartForm.successChecks || "")
               .split("\n")
               .map(line => line.trim())
@@ -10697,6 +11466,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         { attempts: 3 },
       );
       pushToast("Quick mission launched.", "info");
+      setNewMissionDraftRequested(false);
       const launchedMissionId = String(
         quickstartResult?.mission_id ||
           quickstartResult?.missionId ||
@@ -10717,7 +11487,6 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         setSurface("agent");
         setAgentScene("run");
       }
-      setShowMissionDialog(false);
       setMissionForm(DEFAULT_MISSION_FORM);
       await refreshAll("mission-quickstart");
     } catch (error) {
@@ -10734,7 +11503,6 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     refreshAll,
     saveWorkspacePolicy,
     selectLiveMission,
-    showMissionDialog,
     workspace,
     workspaceProfileForm,
     workspaces,
@@ -10745,356 +11513,50 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       markAction(`mission-template:${template?.id || "starter"}`);
       setMissionForm(current => ({
         ...current,
+        templateId: template?.id || current.templateId || "",
         workspaceId: current.workspaceId || selectedWorkspaceId || workspace?.workspace_id || "",
         runtime: template.runtime || current.runtime || "hermes",
         modelProvider: template.modelProvider || current.modelProvider || "openai-codex",
-        model: template.model || current.model || "gpt-5.5",
+        model: template.model || current.model || "gpt-5.6-sol",
         modelEffort: template.modelEffort || current.modelEffort || "high",
-        budgetHours: template.budgetHours || current.budgetHours || 8,
+        budgetHours: template.budgetHours ?? current.budgetHours ?? "",
         mode: current.mode || "Autopilot",
         profile: current.profile || workspace?.user_profile || "builder",
         objective: template.objective || current.objective,
         successChecks: template.successChecks || current.successChecks,
       }));
+      setShowMissionDialog(true);
       pushToast(`${template.label || "Starter mission"} loaded into the launcher.`, "info");
     },
     [markAction, pushToast, selectedWorkspaceId, workspace?.user_profile, workspace?.workspace_id],
   );
 
-  const handleMissionTemplateLaunch = useCallback(
-    async template => {
-      markAction(`mission-template-launch:${template?.id || "starter"}`);
-      const workspaceId =
-        missionForm.workspaceId ||
-        selectedWorkspaceId ||
-        workspace?.workspace_id ||
-        workspaces[0]?.workspace_id ||
-        "";
-      const templateForm = {
-        ...DEFAULT_MISSION_FORM,
-        ...missionForm,
-        workspaceId,
-        runtime: template?.runtime || missionForm.runtime || "hermes",
-        modelProvider: template?.modelProvider || missionForm.modelProvider || "openai-codex",
-        model: template?.model || missionForm.model || "gpt-5.5",
-        modelEffort: template?.modelEffort || missionForm.modelEffort || "high",
-        budgetHours: template?.budgetHours || missionForm.budgetHours || 8,
-        mode: missionForm.mode || "Autopilot",
-        profile: missionForm.profile || workspace?.user_profile || "builder",
-        runUntil: template?.runUntil || missionForm.runUntil,
-        selectedSkill: template?.selectedSkill || missionForm.selectedSkill,
-        messageChannel: template?.messageChannel || missionForm.messageChannel,
-        objective: template?.objective || missionForm.objective || "",
-        successChecks: template?.successChecks || missionForm.successChecks || "",
-      };
-      setMissionForm(templateForm);
-
-      if (!templateForm.workspaceId || !String(templateForm.objective || "").trim()) {
-        pushToast("Choose a workspace and mission template first.", "warn");
-        setShowMissionDialog(true);
-        return;
-      }
-      if (previewMode !== "live" || !hasCommandBackend()) {
-        pushToast("Preview mode cannot launch missions.", "warn");
-        setShowMissionDialog(true);
-        return;
-      }
-
-      const targetWorkspace = workspaces.find(item => item?.workspace_id === templateForm.workspaceId) || null;
-      const storageBlockReason = missionLaunchStorageBlockReason(liveSystemAuditDigest, targetWorkspace);
-      if (storageBlockReason) {
-        pushToast(storageBlockReason, "error");
-        setShowMissionDialog(true);
-        return;
-      }
-
-      try {
-        const relativeStopMinutes = Math.max(
-          0,
-          Number.parseInt(String(templateForm.relativeStopMinutes || "").trim(), 10) || 0,
-        );
-        const missionTargetsSelectedWorkspace =
-          Boolean(workspace?.workspace_id) &&
-          workspace.workspace_id === templateForm.workspaceId;
-        const nextProfile = authModesForRouteProfile(
-          workspaceProfileForm,
-          data.providerSecretPresence || {},
-        );
-        const templateRouteOverrides = buildMissionRouteOverrides(
-          templateForm.modelProvider || "openai-codex",
-          templateForm.model || "gpt-5.5",
-          templateForm.modelEffort,
-        );
-        let workspacePolicySaved = true;
-        if (workspace && missionTargetsSelectedWorkspace) {
-          workspacePolicySaved = await saveWorkspacePolicy(nextProfile, {
-            retryAttempts: 3,
-          });
-          if (!workspacePolicySaved) {
-            pushToast(
-              "Workspace policy save failed; mission launch will continue using the in-memory route overrides.",
-              "warn",
-            );
-          }
-        }
-        const launchResult = await callBackendWithRetry(
-          "start_control_room_mission_command",
-          {
-            payload: {
-              root: null,
-              workspaceId: templateForm.workspaceId,
-              runtime: templateForm.runtime,
-              objective: String(templateForm.objective || "").trim(),
-              successChecks: String(templateForm.successChecks || "")
-                .split("\n")
-                .map(line => line.trim())
-                .filter(Boolean),
-              mode: templateForm.mode,
-              budgetHours: Number(templateForm.budgetHours || 12),
-              relativeStopMinutes: relativeStopMinutes > 0 ? relativeStopMinutes : undefined,
-              runUntil: templateForm.runUntil,
-              routeOverrides: templateRouteOverrides,
-              selectedSkill: templateForm.selectedSkill,
-              messageChannel: templateForm.messageChannel,
-              missionProvenance: {
-                originRuntime: templateForm.runtime,
-                originProvider: templateForm.modelProvider,
-                originModel: templateForm.model,
-                producer: "mission_template",
-                templateId: template?.id || "",
-                transportProvider: templateForm.messageChannel,
-                selectedSkill: templateForm.selectedSkill,
-              },
-              profile: templateForm.profile,
-              escalationDestination: telegramChatId.trim() || null,
-              codeExecution: codeExecutionEnabled,
-              codeExecutionMemory: codeExecutionMemory,
-              codeExecutionRequired: false,
-            },
-          },
-          { attempts: 3 },
-        );
-        pushToast(
-          workspacePolicySaved
-            ? `${template?.label || "Starter mission"} launched.`
-            : `${template?.label || "Starter mission"} launched with route overrides while workspace-policy save is pending.`,
-          "info",
-        );
-        const launchedMissionId = String(
-          launchResult?.mission_id ||
-            launchResult?.missionId ||
-            launchResult?.mission?.mission_id ||
-            launchResult?.mission?.missionId ||
-            "",
-        ).trim();
-        setUiMode("agent");
-        setActiveChatSessionId("");
-        if (launchedMissionId) {
-          selectLiveMission(launchedMissionId, {
-            nextSurface: "agent",
-            nextAgentScene: "run",
-            openBuilderDetail: false,
-            actionLabel: "mission-template-launch",
-          });
-        } else {
-          setSurface("agent");
-          setAgentScene("run");
-        }
-        setShowMissionDialog(false);
-        setMissionForm(DEFAULT_MISSION_FORM);
-        await refreshAll("mission-template-launch");
-      } catch (error) {
-        pushToast(`Template mission launch failed: ${error}`, "error");
-      }
-    },
-    [
-      codeExecutionEnabled,
-      codeExecutionMemory,
-      data.providerSecretPresence,
-      liveSystemAuditDigest,
-      markAction,
-      missionForm,
-      previewMode,
-      pushToast,
-      refreshAll,
-      saveWorkspacePolicy,
-      selectLiveMission,
-      selectedWorkspaceId,
-      telegramChatId,
-      workspace,
-      workspaceProfileForm,
-      workspaces,
-    ],
-  );
-
-  const hapsAuvSimulator = useMemo(
-    () => hapsAuvSimulatorModel(hapsAuvSimulatorState),
-    [hapsAuvSimulatorState],
-  );
-  const updateHapsAuvSimulator = useCallback((key, value) => {
-    setHapsAuvSimulatorState(current => ({
-      ...current,
-      [key]: Number(value),
-    }));
-  }, []);
-  const handleHapsAuvSimulatorKeyDown = useCallback(
-    (key, event) => {
-      const input = event.currentTarget;
-      const min = Number(input.min || 0);
-      const max = Number(input.max || 100);
-      const step = Number(input.step || 1) || 1;
-      const value = Number(input.value || 0);
-      let nextValue = null;
-
-      if (event.key === "ArrowRight" || event.key === "ArrowUp") {
-        nextValue = value + step;
-      } else if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
-        nextValue = value - step;
-      } else if (event.key === "PageUp") {
-        nextValue = value + step * 5;
-      } else if (event.key === "PageDown") {
-        nextValue = value - step * 5;
-      } else if (event.key === "Home") {
-        nextValue = min;
-      } else if (event.key === "End") {
-        nextValue = max;
-      }
-
-      if (nextValue === null) {
-        return;
-      }
-      event.preventDefault();
-      updateHapsAuvSimulator(key, Math.min(max, Math.max(min, nextValue)));
-    },
-    [updateHapsAuvSimulator],
-  );
-  const resetHapsAuvSimulator = useCallback(() => {
-    setHapsAuvSimulatorState(DEFAULT_HAPS_AUV_SIMULATOR_STATE);
-  }, []);
-  const renderMissionStarterTemplate = useCallback(
+  const renderCanonicalMissionTemplate = useCallback(
     template => {
-      if (template.id !== "haps-auv-simulator-upgrade") {
-        return (
-          <button
-            className={providerToneSlug(template.modelProvider)}
-            data-mission-template-id={template.id}
-            key={template.id}
-            onClick={() => handleMissionTemplateApply(template)}
-            type="button"
-          >
-            <strong>{template.label}</strong>
-            <small>{template.route} &middot; {titleizeToken(template.runtime)}</small>
-            <p>{template.objective}</p>
-          </button>
-        );
-      }
+      const selected = String(missionForm.templateId || "") === String(template.id || "");
       return (
-        <article
-          className={`mission-template-simulator ${providerToneSlug(template.modelProvider)}`.trim()}
-          data-haps-auv-simulator="true"
+        <button
+          aria-pressed={selected}
+          className={`neyvia-mission-recipe ${providerToneSlug(template.modelProvider)} ${selected ? "is-selected" : ""}`.trim()}
+          data-mission-template-action="configure"
           data-mission-template-id={template.id}
           data-mission-template-provider={template.modelProvider || "unknown"}
           key={template.id}
+          onClick={() => handleMissionTemplateApply(template)}
+          type="button"
         >
-          <div className="mission-template-simulator-head">
-            <div>
-              <strong>{template.label}</strong>
-              <small>{template.route} &middot; {titleizeToken(template.runtime)}</small>
-            </div>
-            <button
-              aria-label={`Launch ${template.label}`}
-              data-mission-template-action="launch"
-              onClick={() => handleMissionTemplateLaunch(template)}
-              type="button"
-            >
-              Launch
-            </button>
-          </div>
+          <strong>{template.label}</strong>
+          <small>{template.route} &middot; {titleizeToken(template.runtime)}</small>
           <p>{template.objective}</p>
-          <div className="haps-auv-simulator-controls">
-            <label>
-              <span>HAPS altitude</span>
-              <input
-                aria-label="HAPS altitude kilometers"
-                max="24"
-                min="12"
-                onChange={event => updateHapsAuvSimulator("altitudeKm", event.target.value)}
-                onInput={event => updateHapsAuvSimulator("altitudeKm", event.target.value)}
-                onKeyDown={event => handleHapsAuvSimulatorKeyDown("altitudeKm", event)}
-                type="range"
-                value={hapsAuvSimulator.altitudeKm}
-              />
-              <em>{hapsAuvSimulator.altitudeKm} km</em>
-            </label>
-            <label>
-              <span>AUV depth</span>
-              <input
-                aria-label="AUV depth meters"
-                max="260"
-                min="20"
-                onChange={event => updateHapsAuvSimulator("auvDepthM", event.target.value)}
-                onInput={event => updateHapsAuvSimulator("auvDepthM", event.target.value)}
-                onKeyDown={event => handleHapsAuvSimulatorKeyDown("auvDepthM", event)}
-                step="10"
-                type="range"
-                value={hapsAuvSimulator.auvDepthM}
-              />
-              <em>{hapsAuvSimulator.auvDepthM} m</em>
-            </label>
-            <label>
-              <span>Link quality</span>
-              <input
-                aria-label="Simulator link quality"
-                max="100"
-                min="20"
-                onChange={event => updateHapsAuvSimulator("linkQuality", event.target.value)}
-                onInput={event => updateHapsAuvSimulator("linkQuality", event.target.value)}
-                onKeyDown={event => handleHapsAuvSimulatorKeyDown("linkQuality", event)}
-                type="range"
-                value={hapsAuvSimulator.linkQuality}
-              />
-              <em>{hapsAuvSimulator.linkQuality}%</em>
-            </label>
-            <label>
-              <span>Sea state</span>
-              <input
-                aria-label="Simulator sea state"
-                max="7"
-                min="0"
-                onChange={event => updateHapsAuvSimulator("seaState", event.target.value)}
-                onInput={event => updateHapsAuvSimulator("seaState", event.target.value)}
-                onKeyDown={event => handleHapsAuvSimulatorKeyDown("seaState", event)}
-                type="range"
-                value={hapsAuvSimulator.seaState}
-              />
-              <em>{hapsAuvSimulator.seaState}</em>
-            </label>
-          </div>
-          <div className="haps-auv-simulator-readout" data-haps-auv-simulator-readout="true">
-            <span>{hapsAuvSimulator.status}</span>
-            <strong>{hapsAuvSimulator.latencyMs} ms relay &middot; {hapsAuvSimulator.acousticMargin}% acoustic margin</strong>
-            <p>{hapsAuvSimulator.recommendation}</p>
-            <small>{hapsAuvSimulator.enduranceHours} h endurance estimate</small>
-          </div>
-          <button
-            className="haps-auv-simulator-reset"
-            data-haps-auv-simulator-reset="true"
-            onClick={resetHapsAuvSimulator}
-            type="button"
-          >
-            Reset scenario
-          </button>
-        </article>
+        </button>
       );
     },
-    [
-      handleHapsAuvSimulatorKeyDown,
-      handleMissionTemplateApply,
-      handleMissionTemplateLaunch,
-      hapsAuvSimulator,
-      resetHapsAuvSimulator,
-      updateHapsAuvSimulator,
-    ],
+    [handleMissionTemplateApply, missionForm.templateId],
+  );
+
+  const renderMissionStarterTemplate = useCallback(
+    template => renderCanonicalMissionTemplate(template),
+    [renderCanonicalMissionTemplate],
   );
 
   const handleRouteTrustSampleLaunch = useCallback(
@@ -11119,7 +11581,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         successChecks: checks.length > 0 ? checks.join("\n") : current.successChecks,
         budgetHours: String(item?.sampleMissionBudgetHours || current.budgetHours || 4),
       }));
-      setShowMissionDialog(true);
+      openAgentComposerEntry();
       pushToast("Sampling mission template loaded.", "info");
     },
     [markAction, pushToast, selectedWorkspaceId, workspace, workspaces],
@@ -11217,14 +11679,14 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   }, [markAction, openMissionDialog, runMissionAction, viewModel.topBar.primaryAction]);
 
   const createChatSessionForWorkspace = useCallback(
-    ({ workspaceId = "", seedText = "", focus = true } = {}) => {
+    ({ workspaceId = "", seedText = "", sessionId = "", focus = true } = {}) => {
       const resolvedWorkspaceId =
         String(workspaceId || "").trim() ||
         selectedWorkspaceId ||
         workspace?.workspace_id ||
         workspaces[0]?.workspace_id ||
         "";
-      const created = buildChatSession(resolvedWorkspaceId, seedText);
+      const created = buildChatSession(resolvedWorkspaceId, seedText, sessionId);
       setChatSessions(current => normalizeChatSessions([created, ...current]));
       setChatSessionTranscripts(current => {
         if (current?.[created.id]) {
@@ -11960,7 +12422,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       "Do not restate this routing/context block unless the operator asks. Do not invent tool results.",
     ].filter(Boolean);
 
-    appendChatSessionTurn(missionSessionId, {
+    const userChatTurn = appendChatSessionTurn(missionSessionId, {
       role: "user",
       title: followUp,
       detail: "",
@@ -11973,7 +12435,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     const pendingChatTurn = appendChatSessionTurn(missionSessionId, {
       role: "assistant",
       title: "Thinking...",
-      detail: `Routing to ${titleizeToken(runtime)} with ${route.model || titleizeToken(route.provider)} for a real mission reply.`,
+      detail: `Starting with ${titleizeToken(runtime)} and ${route.model || titleizeToken(route.provider)}. Neyvia will continue through a compatible runtime if this path cannot finish.`,
       meta: "Hermes",
       tone: "neutral",
       pending: true,
@@ -12002,6 +12464,9 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
             missionId: mission.mission_id,
             history: chatHistory,
             sessionId: missionSessionId,
+            conversationId: missionSessionId,
+            userTurnId: userChatTurn?.id || "",
+            assistantTurnId: pendingChatTurn?.id || "",
             systemContext: systemContextLines.join("\n"),
             requestStartedAt: new Date(requestStartedAt).toISOString(),
             ...commentPayload,
@@ -12015,8 +12480,13 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       );
       const reply = cleanRuntimeReplyText(result?.reply || result?.finalMessage || result?.message);
       const compartment = result?.compartment && typeof result.compartment === "object" ? result.compartment : {};
+      if (["persisted", "replayed"].includes(String(result?.conversationPersistence?.status || ""))) {
+        window.dispatchEvent(new CustomEvent("neyvia:conversation-updated", {
+          detail: result.conversationPersistence,
+        }));
+      }
       const resultStatus = String(result?.status || compartment.state || "").toLowerCase();
-      const resultFailed = ["failed", "error", "timeout"].includes(resultStatus);
+      const resultFailed = result?.ok === false || ["failed", "error", "timeout"].includes(resultStatus);
       const runtimeErrorDetail = String(
         result?.error ||
           result?.errorMessage ||
@@ -12025,7 +12495,11 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           asList(compartment.blockers)[0] ||
           "",
       ).trim();
-      const runtimeResultTitle = reply || (resultFailed ? "The runtime failed before a readable reply." : "The runtime finished without a readable reply.");
+      if (resultFailed) {
+        throw new Error(
+          runtimeErrorDetail || reply || `The runtime returned ${resultStatus || "a failed response"}.`,
+        );
+      }
       const compartmentChips = [
         compartment.runtime ? `runtime ${titleizeToken(compartment.runtime)}` : `runtime ${titleizeToken(result?.runtime || runtime)}`,
         compartment.route?.model || result?.route?.model_id || result?.route?.model || route.model || "",
@@ -12405,8 +12879,23 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     [snapshot?.bridgeLab?.connectedSessions, summarySnapshot?.bridgeLab?.connectedSessions],
   );
   const effectiveRouteRows = useMemo(
-    () => (Array.isArray(mission?.effectiveRouteContract?.roles) ? mission.effectiveRouteContract.roles : []),
-    [mission?.effectiveRouteContract?.roles],
+    () => {
+      const roles =
+        missionDetailSnapshot?.routeConfigs ||
+        mission?.effectiveRouteContract?.roles ||
+        mission?.effective_route_contract?.roles ||
+        mission?.routeConfigs ||
+        mission?.route_configs ||
+        [];
+      return Array.isArray(roles) ? roles : [];
+    },
+    [
+      missionDetailSnapshot?.routeConfigs,
+      mission?.effectiveRouteContract?.roles,
+      mission?.effective_route_contract?.roles,
+      mission?.routeConfigs,
+      mission?.route_configs,
+    ],
   );
   const missionRuntimeContract = useMemo(
     () =>
@@ -12519,7 +13008,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   const workspaceNavItems = useMemo(
     () =>
       orderedWorkspaceRows.map(item => {
-        const workspaceMissionRows = missions.filter(entry => entry?.workspace_id === item.workspace_id);
+        const workspaceMissionRows = visibleMissions.filter(entry => entry?.workspace_id === item.workspace_id);
         const activeCount = workspaceMissionRows.filter(
           entry => !["completed", "failed"].includes(entry?.state?.status || ""),
         ).length;
@@ -12544,7 +13033,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           ].filter(Boolean),
         };
       }),
-    [missions, orderedWorkspaceRows],
+    [orderedWorkspaceRows, visibleMissions],
   );
   const missionNavItems = useMemo(
     () =>
@@ -12595,8 +13084,8 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     [orderedMissionRows, workspaceById],
   );
   const splitMissionOptions = useMemo(
-    () => missions.filter(item => item?.mission_id && item.mission_id !== mission?.mission_id),
-    [mission?.mission_id, missions],
+    () => visibleMissions.filter(item => item?.mission_id && item.mission_id !== mission?.mission_id),
+    [mission?.mission_id, visibleMissions],
   );
   const splitMission = useMemo(
     () =>
@@ -12605,6 +13094,14 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       null,
     [splitMissionId, splitMissionOptions],
   );
+  const orchestrationMissionRows = useMemo(() => {
+    const workspaceId = selectedMissionRow?.workspace_id || workspace?.workspace_id || "";
+    return visibleMissions
+      .filter(item => !workspaceId || item?.workspace_id === workspaceId)
+      .filter(item => !["completed", "failed", "stopped"].includes(missionStatusValue(item)))
+      .sort((left, right) => timeValue(deriveMissionLatestTimestamp(right)) - timeValue(deriveMissionLatestTimestamp(left)))
+      .slice(0, 5);
+  }, [selectedMissionRow?.workspace_id, visibleMissions, workspace?.workspace_id]);
   const builderRootItems = useMemo(() => builderBoard.roots || [], [builderBoard.roots]);
   const builderProjectHealthItems = useMemo(
     () => builderBoard.workspaceHealth || [],
@@ -13157,10 +13654,12 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   ]);
   const runtimeOptions = useMemo(
     () =>
-      asList(snapshot?.runtimes).map(item => ({
-        value: item.runtime_id,
-        label: item.label || runtimeLabel(item.runtime_id),
-      })),
+      mergeRuntimePickerOptions(
+        asList(snapshot?.runtimes).map(item => ({
+          value: item.runtime_id,
+          label: item.label || runtimeLabel(item.runtime_id),
+        })),
+      ),
     [snapshot?.runtimes],
   );
   const runtimeStatusById = useMemo(
@@ -13190,17 +13689,45 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         requestedAgentRouteOverride?.role === agentRouteRole
           ? requestedAgentRouteOverride
           : {};
+      const draft = agentRouteDraftByRole[agentRouteRole] || {};
       const explicit = workspaceProfileForm.routeOverrides.find(item => item.role === agentRouteRole) || {};
       const effective = effectiveRouteRows.find(item => item.role === agentRouteRole) || {};
       return preferredCodexHighRoute({
         role: agentRouteRole,
-        provider: requested.provider || explicit.provider || effective.provider || "openai-codex",
-        model: requested.model || explicit.model || effective.model || "gpt-5.5",
-        effort: normalizeRouteEffort(requested.effort || explicit.effort || effective.effort, "high"),
+        provider: requested.provider || draft.provider || effective.provider || explicit.provider || "openai-codex",
+        model: firstDeclaredRouteField(
+          "model",
+          "gpt-5.6-sol",
+          requested,
+          draft,
+          effective,
+          explicit,
+        ),
+        effort: normalizeRouteEffort(requested.effort || explicit.effort || effective.effort, "default"),
       }, agentRouteRole);
     },
-    [agentRouteRole, effectiveRouteRows, requestedAgentRouteOverride, workspaceProfileForm.routeOverrides],
+    [agentRouteDraftByRole, agentRouteRole, effectiveRouteRows, requestedAgentRouteOverride, workspaceProfileForm.routeOverrides],
   );
+  useEffect(() => {
+    selectedAgentRouteRef.current = selectedAgentRoute;
+  }, [selectedAgentRoute]);
+  const selectedCatalogModel = useMemo(
+    () =>
+      asList(modelCatalog.models).find(
+        item => String(item?.id || "").toLowerCase() === String(selectedAgentRoute.model || "").toLowerCase(),
+      ) || null,
+    [modelCatalog.models, selectedAgentRoute.model],
+  );
+  const selectedModelEffortOptions = useMemo(() => {
+    const supported = asList(
+      selectedCatalogModel?.reasoningEfforts ||
+        BOOTSTRAP_CODEX_REASONING_EFFORTS[String(selectedAgentRoute.model || "").toLowerCase()],
+    ).map(item => String(item).toLowerCase());
+    if (supported.length === 0) {
+      return MODEL_EFFORT_OPTIONS.filter(option => !["max", "ultra"].includes(option.value));
+    }
+    return MODEL_EFFORT_OPTIONS.filter(option => option.value === "default" || supported.includes(option.value));
+  }, [selectedAgentRoute.model, selectedCatalogModel?.reasoningEfforts]);
   const referenceRouteByRole = useMemo(
     () =>
       Object.fromEntries(
@@ -13209,20 +13736,28 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
             requestedAgentRouteOverride?.role === role
               ? requestedAgentRouteOverride
               : {};
+          const draft = agentRouteDraftByRole[role] || {};
           const explicit = workspaceProfileForm.routeOverrides.find(item => item.role === role) || {};
           const effective = effectiveRouteRows.find(item => item.role === role) || {};
           return [
             role,
             preferredCodexHighRoute({
               role,
-              provider: requested.provider || explicit.provider || effective.provider || "openai-codex",
-              model: requested.model || explicit.model || effective.model || "gpt-5.5",
-              effort: normalizeRouteEffort(requested.effort || explicit.effort || effective.effort, "high"),
+              provider: requested.provider || draft.provider || effective.provider || explicit.provider || "openai-codex",
+              model: firstDeclaredRouteField(
+                "model",
+                "gpt-5.6-sol",
+                requested,
+                draft,
+                effective,
+                explicit,
+              ),
+              effort: normalizeRouteEffort(requested.effort || draft.effort || effective.effort || explicit.effort, "high"),
             }, role),
           ];
         }),
       ),
-    [effectiveRouteRows, requestedAgentRouteOverride, workspaceProfileForm.routeOverrides],
+    [agentRouteDraftByRole, effectiveRouteRows, requestedAgentRouteOverride, workspaceProfileForm.routeOverrides],
   );
   const activeEffectiveRoute = useMemo(
     () => {
@@ -13360,7 +13895,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
 
   const handleSidebarLocal = useCallback(() => {
     markAction("quick:local");
-    if (workspaces.length === 0) {
+    if (workspaces.length === 0 && !chatConversationActive) {
       setShowWorkspaceDialog(true);
       return;
     }
@@ -14067,12 +14602,12 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       return;
     }
     const text = operatorDraft.trim();
-    if (!mission?.mission_id && text) {
+    if ((!mission?.mission_id || !missionAcceptsRuntimeFollowUp(mission)) && text) {
       void handleMissionQuickstart(text);
       return;
     }
     openMissionDialog();
-  }, [handleMissionQuickstart, mission?.mission_id, openMissionDialog, operatorDraft, workspaces.length]);
+  }, [handleMissionQuickstart, mission, openMissionDialog, operatorDraft, workspaces.length]);
   const agentRuntimeSelectValue = mission ? agentRuntimeFocus : missionForm.runtime;
   const handleAgentIdleChat = useCallback(async (options = {}) => {
     const runOptions = options && typeof options === "object" && !("nativeEvent" in options) ? options : {};
@@ -14087,30 +14622,40 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       requestedAgentRouteOverride?.role === chatRole
         ? requestedAgentRouteOverride
         : {};
+    const draftRoute = agentRouteDraftByRole[chatRole] || {};
     const explicitRoute =
       workspaceProfileForm.routeOverrides.find(item => item.role === chatRole) || {};
     const effectiveRoute =
       effectiveRouteRows.find(item => item.role === chatRole) || {};
+    // Ecosystem override: Neyvia stays the interface while a named runtime owns
+    // the conversation loop. Only a runtime the backend reported ready can take
+    // it, so an unavailable delegate never silently redirects a real turn.
+    const conversationDelegate = delegatedRuntimeFor("conversation-loop");
     const route = preferredCodexHighRoute({
       role: chatRole,
       provider:
+        conversationDelegate?.runtime ||
         requestedRoute.provider ||
-        explicitRoute.provider ||
+        draftRoute.provider ||
         effectiveRoute.provider ||
+        explicitRoute.provider ||
         selectedAgentRoute.provider ||
         activeEffectiveRoute.provider ||
         "openai",
       model:
+        conversationDelegate?.model ||
         requestedRoute.model ||
-        explicitRoute.model ||
+        draftRoute.model ||
         effectiveRoute.model ||
+        explicitRoute.model ||
         selectedAgentRoute.model ||
         activeEffectiveRoute.model ||
         "",
       effort: normalizeRouteEffort(
         requestedRoute.effort ||
-          explicitRoute.effort ||
+          draftRoute.effort ||
           effectiveRoute.effort ||
+          explicitRoute.effort ||
           selectedAgentRoute.effort ||
           activeEffectiveRoute.effort,
         "medium",
@@ -14121,7 +14666,12 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       workspaceId: workspace?.workspace_id || selectedWorkspaceId || "",
     });
     const activeSessionId = activeSession?.id || "";
-    const runtime = agentRuntimeSelectValue === "all" ? workspace?.default_runtime || missionForm.runtime || "hermes" : agentRuntimeSelectValue;
+    const runtime = conversationDelegate?.runtime
+      || (agentRuntimeSelectValue === "all"
+        ? String(route.provider || "").toLowerCase() === "openai-codex"
+          ? "codex"
+          : workspace?.default_runtime || missionForm.runtime || "hermes"
+        : agentRuntimeSelectValue);
     const commentPayload =
       runOptions.sourceType === "comment"
         ? executableCommentPayload(activeCommentTarget, text, route, runtime)
@@ -14166,7 +14716,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       channel: "chat",
       sessionId: activeSessionId || undefined,
     });
-    appendChatSessionTurn(activeSessionId, {
+    const userChatTurn = appendChatSessionTurn(activeSessionId, {
       role: "user",
       title: text,
       detail: "",
@@ -14180,7 +14730,9 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     const pendingChatTurn = appendChatSessionTurn(activeSessionId, {
       role: "assistant",
       title: "Thinking...",
-      detail: `Routing to ${titleizeToken(runtime)} with ${route.model || titleizeToken(route.provider)} for a real model reply.`,
+      detail: conversationDelegate
+        ? `Starting with delegated ${titleizeToken(conversationDelegate.runtime)} and ${route.model || titleizeToken(route.provider)}. Neyvia remains responsible for completing the turn.`
+        : `Starting with ${titleizeToken(runtime)} and ${route.model || titleizeToken(route.provider)}. Neyvia will continue through a compatible runtime if this path cannot finish.`,
       meta: "Syntelos",
       tone: "neutral",
       pending: true,
@@ -14191,7 +14743,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     });
     const pendingReply = appendOperatorEntry({
       title: "Thinking...",
-      detail: `Routing to ${titleizeToken(runtime)} with ${route.model || titleizeToken(route.provider)} for a real model reply.`,
+      detail: `Starting with ${titleizeToken(runtime)} and ${route.model || titleizeToken(route.provider)}. Neyvia will continue through a compatible runtime if this path cannot finish.`,
       meta: "Syntelos",
       tone: "neutral",
       channel: "chat",
@@ -14242,8 +14794,21 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
             workspacePath,
             history: chatHistory,
             sessionId: activeSessionId || `syntelos-chat-${workspaceId || "workspace"}`,
+            conversationId: activeSessionId,
+            userTurnId: userChatTurn?.id || "",
+            assistantTurnId: pendingChatTurn?.id || "",
             systemContext: systemContextLines.join("\n"),
             requestStartedAt: new Date(requestStartedAt).toISOString(),
+            // Inspectable delegation: the receipt records which runtime powered
+            // this turn and which invocation authorised it.
+            runtimeDelegation: conversationDelegate
+              ? {
+                  responsibility: conversationDelegate.responsibility,
+                  runtime: conversationDelegate.runtime,
+                  mode: conversationDelegate.mode,
+                  invocationId: conversationDelegate.invocationId,
+                }
+              : null,
             ...commentPayload,
           },
         },
@@ -14255,6 +14820,11 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       );
       const reply = cleanRuntimeReplyText(result?.reply || result?.finalMessage || result?.message);
       const compartment = result?.compartment && typeof result.compartment === "object" ? result.compartment : {};
+      if (["persisted", "replayed"].includes(String(result?.conversationPersistence?.status || ""))) {
+        window.dispatchEvent(new CustomEvent("neyvia:conversation-updated", {
+          detail: result.conversationPersistence,
+        }));
+      }
       const resultStatus = String(result?.status || compartment.state || "").toLowerCase();
       const resultFailed = ["failed", "error", "timeout"].includes(resultStatus);
       const runtimeErrorDetail = String(
@@ -14309,6 +14879,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           pending: false,
           conversationTurn: true,
           messageKind: "dialogue",
+          runtimeId: result?.runtime || compartment.runtime || runtime,
           source: resultFailed ? "backend-runtime-error" : reply ? "backend-runtime-reply" : "backend-runtime-empty",
           chips: compartmentChips,
           technicalDetail: compartmentTrace,
@@ -14384,6 +14955,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     activeEffectiveRoute.effort,
     activeEffectiveRoute.model,
     activeEffectiveRoute.provider,
+    agentRouteDraftByRole,
     agentRouteRole,
     agentRuntimeSelectValue,
     appendOperatorEntry,
@@ -14416,11 +14988,34 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     workspaces,
   ]);
   const handleAgentIdleSubmit = useCallback(() => {
-    if (workspaces.length === 0) {
-      setShowWorkspaceDialog(true);
+    if (newMissionDraftRequested && previewMode === "live" && hasCommandBackend()) {
+      const newMissionText = operatorDraft.trim();
+      if (!newMissionText) {
+        pushToast("Write a mission goal first.", "warn");
+        return;
+      }
+      void handleMissionQuickstart(newMissionText);
       return;
     }
-    if (chatConversationActive && !(previewMode === "live" && !mission?.mission_id)) {
+    if (surfaceToProductMode(surface) === "chat") {
+      const text = operatorDraft.trim();
+      if (!text) {
+        pushToast("Write a message first.", "warn");
+        return;
+      }
+      void handleAgentIdleChat();
+      return;
+    }
+    if (mission?.mission_id && !missionAcceptsRuntimeFollowUp(mission)) {
+      const text = operatorDraft.trim();
+      if (!text) {
+        pushToast("Write a mission goal first.", "warn");
+        return;
+      }
+      void handleMissionQuickstart(text);
+      return;
+    }
+    if (chatConversationActive) {
       const text = operatorDraft.trim();
       if (!text) {
         pushToast("Write a message first.", "warn");
@@ -14438,25 +15033,97 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       pushToast("Write a message first.", "warn");
       return;
     }
-    void handleMissionQuickstart(text);
+    void handleAgentIdleChat();
   }, [
     chatConversationActive,
     handleAgentFollowUp,
     handleAgentIdleChat,
     handleMissionQuickstart,
-    mission?.mission_id,
+    mission,
+    newMissionDraftRequested,
     operatorDraft,
     previewMode,
     pushToast,
-    workspaces.length,
+    surface,
   ]);
   const agentRuntimeHint = !mission
     ? "Choose the runtime for the next mission launch."
     : agentRuntimeFocus === "all"
       ? `Main conversation stays intact. Trace is showing every visible runtime lane. Active lane: ${runtimeLabel(mission?.runtime_id)}.`
       : `Main conversation stays intact. Trace is filtered to ${runtimeLabel(agentRuntimeFocus)} while the chat view keeps the full exchange visible.`;
-  const agentCyclePhase =
-    mission?.missionLoop?.currentCyclePhase || mission?.state?.current_cycle_phase || "plan";
+  const agentCurrentPhase =
+    mission?.missionRun?.flightRecorder?.currentPhase ||
+    mission?.missionRun?.currentPhase ||
+    mission?.mission_run?.flight_recorder?.current_phase ||
+    mission?.mission_run?.current_phase ||
+    mission?.missionLoop?.currentCyclePhase ||
+    mission?.state?.current_cycle_phase ||
+    mission?.phase ||
+    "plan";
+  const agentMissionRun = mission?.missionRun || mission?.mission_run || EMPTY_OBJECT;
+  const agentFocusedTaskRows = useMemo(() => {
+    const receiptTasks = asList(agentMissionRun?.latestReceipt?.tasks || agentMissionRun?.latestReceipt?.tasks_attempted);
+    const runTasks = asList(agentMissionRun?.tasks || agentMissionRun?.currentTasks);
+    const stateTasks = asList(mission?.state?.remaining_steps || mission?.remainingSteps);
+    return [...receiptTasks, ...runTasks, ...stateTasks]
+      .map((item, index) => {
+        const row = item && typeof item === "object" ? item : { title: item };
+        return {
+          id: String(row.id || row.step_id || row.taskId || `task-${index + 1}`),
+          title: String(row.title || row.summary || row.label || row.description || row || "Mission task").trim(),
+          status: String(row.status || row.state || (index === 0 ? "focused" : "pending")).trim(),
+        };
+      })
+      .filter(item => item.title)
+      .slice(0, 6);
+  }, [agentMissionRun, mission?.remainingSteps, mission?.state?.remaining_steps]);
+  const agentProofTimelineRows = useMemo(
+    () =>
+      asList(agentMissionRun?.receipts || agentMissionRun?.receiptRefs)
+        .map((item, index) => ({
+          id: String(item?.receipt_id || item?.receiptId || item?.path || `proof-${index + 1}`),
+          phase: String(item?.phase || item?.schema || "proof"),
+          status: String(item?.status || item?.decision || "recorded"),
+          summary: String(item?.summary || item?.path || item?.receipt_path || item?.receiptPath || "Receipt recorded").trim(),
+        }))
+        .filter(item => item.summary)
+        .slice(-6),
+    [agentMissionRun],
+  );
+  const agentCapacityRows = useMemo(() => {
+    const flight = agentMissionRun?.flightRecorder || EMPTY_OBJECT;
+    const cluster = summarySnapshot?.cluster || EMPTY_OBJECT;
+    const proofGaps = asList(agentMissionRun?.proofGaps || mission?.proof?.blocked_by || mission?.proofGaps);
+    return [
+      {
+        id: "nas",
+        label: "NAS",
+        value: cluster?.status || cluster?.controllerStatus || "unreported",
+        detail: cluster?.nextAction || cluster?.error || "Cluster snapshot is shown when the NAS backend reports it.",
+      },
+      {
+        id: "pc",
+        label: "PC",
+        value: flight?.present ? "accelerator attached" : "not attached",
+        detail: flight?.heartbeatAgeSeconds != null ? `${flight.heartbeatAgeSeconds}s heartbeat age` : "No flight-recorder heartbeat in mission detail.",
+      },
+      {
+        id: "proof-gaps",
+        label: "Proof gaps",
+        value: String(proofGaps.length),
+        detail: proofGaps[0] || "No proof gaps reported by the selected mission detail.",
+      },
+    ];
+  }, [agentMissionRun, mission?.proof?.blocked_by, mission?.proofGaps, summarySnapshot?.cluster]);
+  const agentMorningDigestRows = useMemo(() => {
+    const digest = visibleOvernightDigest && typeof visibleOvernightDigest === "object" ? visibleOvernightDigest : EMPTY_OBJECT;
+    return [
+      { id: "completed", label: "Completed", value: digest.completedCount ?? asList(digest.completedItems).length ?? 0 },
+      { id: "blocked", label: "Blocked", value: digest.blockedCount ?? asList(digest.blockedItems).length ?? 0 },
+      { id: "proof-gap", label: "Proof gaps", value: digest.proofGapCount ?? asList(digest.proofGaps).length ?? 0 },
+    ];
+  }, [visibleOvernightDigest]);
+  const agentCyclePhase = agentCurrentPhase;
   const agentCycleRole = phaseRouteRole(agentCyclePhase);
   useEffect(() => {
     if (!mission?.mission_id) {
@@ -14475,7 +15142,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     frontendExecutorRoute && String(mission?.runtime_id || mission?.runtime || "").toLowerCase().includes("hermes")
       ? `Hermes · ${routeModelDisplayLabel(frontendExecutorRoute.model || "MiniMax-M3")}`
       : `${routeProviderDisplayLabel(activeEffectiveRoute.provider || selectedAgentRoute.provider)} · ${
-          routeModelDisplayLabel(activeEffectiveRoute.model || selectedAgentRoute.model || "gpt-5.5")
+          routeModelDisplayLabel(activeEffectiveRoute.model || selectedAgentRoute.model || "gpt-5.6-sol")
         }`;
   const agentRouteStatus = `${agentRouteProviderModel} · ${
     routeEffortLabel(frontendExecutorRoute?.effort || activeEffectiveRoute.effort || selectedAgentRoute.effort, "high")
@@ -14524,12 +15191,34 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   const openAISecretReady = Boolean(
     providerSecretPresence.openai || providerSecretPresence["openai-codex"],
   );
+  const openAICodexOAuthStatus =
+    data.openAICodexOAuthStatus && typeof data.openAICodexOAuthStatus === "object"
+      ? data.openAICodexOAuthStatus
+      : {};
   const openAICodexAuthReady = Boolean(
-    openAIProviderStatus?.authPresent || openAIProviderStatus?.configured || openAISecretReady,
+    openAIProviderStatus?.authPresent ||
+      openAIProviderStatus?.configured ||
+      openAICodexOAuthStatus?.authenticated ||
+      openAISecretReady,
   );
+  const openAICodexSource = String(openAICodexOAuthStatus?.source || "");
   const openAICodexAuthPath = String(
     openAIProviderStatus?.authPath ||
-      (openAISecretReady ? "API key" : "not configured"),
+      (openAICodexSource === "codex-cli-chatgpt"
+        ? "Codex CLI · ChatGPT"
+        : openAICodexSource === "codex-cli"
+          ? "Codex CLI"
+          : openAICodexSource === "openclaw-auth-profile"
+            ? "Codex OAuth · OpenClaw profile"
+            : openAICodexSource === "hermes-auth-store"
+              ? "Codex OAuth · Hermes"
+              : openAICodexSource === "environment"
+                ? "Codex OAuth · environment"
+                : openAICodexSource === "openai-api-key" || providerSecretPresence.openai
+                  ? "OpenAI API key"
+                  : providerSecretPresence["openai-codex"]
+                    ? "Codex OAuth"
+                    : "not configured"),
   );
   const minimaxSecretReady = Boolean(
     providerSecretPresence.minimax || providerSecretPresence["minimax-cn"],
@@ -15238,15 +15927,26 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       selectedRoute: selectedAgentRoute,
       routeByRole: referenceRouteByRole,
       routeOptions: {
-        roles: ROUTE_ROLE_OPTIONS,
-        providers: MODEL_PROVIDER_OPTIONS,
-        models: ROUTE_MODEL_OPTIONS,
-        efforts: MODEL_EFFORT_OPTIONS,
+        roles: uniq([
+          ...ROUTE_ROLE_OPTIONS,
+          ...RED_TEAM_ROLE_OPTIONS.map(item => item.id),
+        ]),
+        runtimes: runtimeOptions,
+        providers: [
+          ...MODEL_PROVIDER_OPTIONS,
+          { value: "opencode", label: "OpenCode" },
+        ].filter(
+          (item, index, list) =>
+            list.findIndex(other => String(other.value || other) === String(item.value || item)) === index,
+        ),
+        models: routeModelOptions,
+        efforts: selectedModelEffortOptions,
       },
       actionMode: "auto",
       actionModes: [],
       onRoleChange: setAgentRouteRole,
       onFieldChange: handleAgentRouteFieldChange,
+      onFieldSelect: handleAgentRouteFieldSelect,
       onRoleFieldChange: (role, field, value) => {
         setAgentRouteRole(role);
         setWorkspaceProfileForm(current => ({
@@ -15266,9 +15966,12 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       codeExecutionEnabled,
       codeExecutionMemory,
       handleAgentRouteFieldChange,
+      handleAgentRouteFieldSelect,
       handleAgentRouteSave,
       referenceRouteByRole,
+      routeModelOptions,
       selectedAgentRoute,
+      selectedModelEffortOptions,
     ],
   );
   const referenceMissionLoop = mission?.missionLoop || null;
@@ -15409,11 +16112,19 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       const normalizeRow = item => {
         const rawDetail = item.detail && item.detail !== item.title ? item.detail : "";
         const routeDetail = isRouteMetadataText(rawDetail) || isRouteMetadataText(item.meta);
+        const turnReceipt = item.turnReceipt && typeof item.turnReceipt === "object" ? item.turnReceipt : null;
+        const itemRuntime = String(
+          item.runtimeId ||
+            item.runtime ||
+            turnReceipt?.runtime ||
+            "",
+        ).trim();
         return {
           id: item.id,
           missionId: scopedMissionChatKey,
           role: item.role === "assistant" ? "assistant" : "user",
-          label: item.role === "assistant" ? "Hermes" : "You",
+          label: item.role === "assistant" ? runtimeLabel(itemRuntime || "neyvia") : "You",
+          runtimeId: itemRuntime,
           title: sanitizeVisibleModelText(item.title || rawDetail || "Message"),
           detail: routeDetail ? "" : rawDetail,
           meta: routeDetail ? timestampLabel(item.createdAt) : item.meta || timestampLabel(item.createdAt),
@@ -15424,7 +16135,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           messageKind: item.messageKind || (item.conversationTurn ? "dialogue" : ""),
           source: item.source || "",
           technicalDetail: item.technicalDetail || "",
-          turnReceipt: item.turnReceipt && typeof item.turnReceipt === "object" ? item.turnReceipt : null,
+          turnReceipt,
           chips:
             item.role === "assistant" && routeDetail && item.meta
               ? [String(item.meta).replace(/\s+/g, " ").trim()]
@@ -15433,9 +16144,14 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       };
       if (scopedChatSessionId && !liveMissionDetailCanSupplyThread) {
         const directTranscriptRows = asList(chatSessionTranscripts?.[scopedChatSessionId]);
-        const scopedTranscriptRows = transcriptHasRealRuntimeReply(directTranscriptRows)
-          ? directTranscriptRows.filter(isRealAgentDialogueTranscriptTurn)
-          : [];
+        const scopedTranscriptRows = directTranscriptRows.filter(item =>
+          isRealAgentDialogueTranscriptTurn(item) ||
+          (
+            Boolean(item?.pending) &&
+            Boolean(item?.conversationTurn) &&
+            String(item?.source || "").trim().toLowerCase() === "runtime-pending"
+          ),
+        );
         const transcriptRows = scopedTranscriptRows.map(normalizeRow);
         if (transcriptRows.length > 0) {
           return transcriptRows.slice(-12).map(sanitizeAgentMessageRow);
@@ -16369,7 +17085,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       },
       providerCatalog: {
         providers: MODEL_PROVIDER_OPTIONS.map(item => item.label),
-        routeModels: ROUTE_MODEL_OPTIONS.slice(0, 8),
+        routeModels: routeModelOptions.slice(0, 8),
       },
       proofDiff: {
         rows: mission?.mission_id ? buildProofSideBySideRows(viewModel.drawers?.proof?.sections || []) : [],
@@ -16425,6 +17141,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   const handleReferenceSurfaceChange = useCallback(
     nextSurface => {
       const normalizedSurface = nextSurface === "home" ? "agent" : nextSurface;
+      // Product mode switch preserves selected runtime family (missionForm.runtime / agentRuntimeFocus).
       markAction(`reference:surface:${normalizedSurface}`);
       setSurface(normalizedSurface);
       if (normalizedSurface === "builder" || normalizedSurface === "builder-review") {
@@ -16448,7 +17165,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       }
       setActiveDrawer(null);
     },
-    [activeChatSessionId, markAction, mission, requestedAgentScene],
+    [markAction, requestedAgentScene],
   );
 
   const handleReferenceSkillStudio = useCallback(() => {
@@ -16627,6 +17344,91 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       }
       markAction(`reference:action:${normalizedAction}`);
 
+      if (normalizedAction === "product:set-mode") {
+        const nextMode = normalizeProductMode(payload?.mode || payload?.surface);
+        const nextSurface = productModeToSurface(nextMode);
+        // Intentionally do not mutate runtime selection when flipping Chat | Orchestration.
+        handleReferenceSurfaceChange(nextSurface);
+        if (nextMode === "chat" && !activeChatSessionId && !mission) {
+          /* stay on idle chat composer */
+        }
+        return;
+      }
+
+      if (normalizedAction === "chat:set-role") {
+        const roleId = String(payload?.roleId || "").trim() || "operator";
+        const skillPack = String(payload?.skillPack || "").trim();
+        setChatRedTeamRoleId(roleId);
+        if (skillPack) setChatSkillPackId(skillPack);
+        const matched = RED_TEAM_ROLE_OPTIONS.find(item => item.id === roleId);
+        pushToast(`Chat role: ${matched?.label || roleId}`, "info");
+        return;
+      }
+
+      if (normalizedAction === "chat:set-skill-pack") {
+        const skillPack = String(payload?.skillPack || "").trim();
+        if (skillPack) setChatSkillPackId(skillPack);
+        pushToast(`Skill pack: ${skillPack}`, "info");
+        return;
+      }
+
+      if (normalizedAction === "orchestration:update-roles") {
+        const nextRoles = Array.isArray(payload?.roles) ? payload.roles : [];
+        if (nextRoles.length > 0) {
+          setOrchestrationRoles(nextRoles);
+          setOrchestrationDraft(current => ({
+            ...current,
+            parallelAgents: Math.max(1, nextRoles.length),
+          }));
+        }
+        return;
+      }
+
+      if (normalizedAction === "orchestration:select-mission") {
+        const missionId = String(payload?.missionId || "").trim();
+        if (missionId) {
+          selectLiveMission(missionId, {
+            nextSurface: "builder",
+            actionLabel: "orchestration-select",
+          });
+        }
+        return;
+      }
+
+      if (normalizedAction === "orchestration:open-live-feed") {
+        const missionId = String(
+          payload?.missionId || selectedMissionId || mission?.mission_id || "",
+        ).trim();
+        if (missionId) {
+          selectLiveMission(missionId, {
+            nextSurface: "agent",
+            nextAgentScene: "run",
+            actionLabel: "orchestration-live-feed",
+          });
+          pushToast("Opened agent live feed for the selected mission.", "info");
+        } else {
+          handleReferenceSurfaceChange("agent");
+          pushToast("Open a mission card to attach a live agent feed.", "warn");
+        }
+        return;
+      }
+
+      if (normalizedAction === "ecosystem:build-repeated-app") {
+        const appBrief = String(payload?.prompt || "").trim();
+        if (!appBrief) {
+          pushToast("The repeated workflow did not include enough evidence for an app brief.", "warn");
+          return;
+        }
+        setSelectedNeyviaConversation(null);
+        setSurface("agent");
+        setAgentScene("run");
+        setBuilderDetailOpen(false);
+        setActiveDrawer(null);
+        setOperatorDraft(appBrief);
+        pushToast("App brief prepared. Review it, then run when you are ready.", "info");
+        return;
+      }
+
       if (normalizedAction === "home:help") {
         setSurface("settings");
         setBuilderDetailOpen(false);
@@ -16639,6 +17441,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         const created = createChatSessionForWorkspace({
           workspaceId: selectedWorkspaceId || workspace?.workspace_id || "",
           seedText: operatorDraft || "",
+          sessionId: String(payload?.conversationId || payload?.conversation_id || "").trim(),
           focus: true,
         });
         setSurface("agent");
@@ -16688,6 +17491,11 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
               ? `Use folder context: ${requestedFolder}`
               : current.successChecks,
         }));
+        setMissionLaunchFeedback(null);
+        setRouteMissionId("");
+        setSelectedMissionId(null);
+        setActiveChatSessionId("");
+        setNewMissionDraftRequested(true);
         setShowMissionDialog(true);
         return;
       }
@@ -16845,7 +17653,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         }));
         setSurface("agent");
         setAgentScene("run");
-        setShowMissionDialog(true);
+        openAgentComposerEntry();
         pushToast(fileNames.length ? "Mission launcher seeded from attached files." : "Attach files first, then launch from this dialog.", "info");
         return;
       }
@@ -17178,14 +17986,14 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         return;
       }
 
-      if (normalizedAction === "agent:launch-model-collection") {
-        const template = MISSION_STARTER_TEMPLATES.find(item => item.id === "model-collection-harness");
+      if (normalizedAction === "agent:launch-watchdog-repair" || normalizedAction === "agent:launch-model-collection") {
+        const template = MISSION_STARTER_TEMPLATES.find(item => item.id === "fluxio-watchdog-repair");
         setMissionForm(current => ({
           ...current,
           workspaceId: current.workspaceId || selectedWorkspaceId || workspace?.workspace_id || "",
           runtime: template?.runtime || current.runtime || "hermes",
           modelProvider: template?.modelProvider || current.modelProvider || "openai-codex",
-          model: template?.model || current.model || "gpt-5.5",
+          model: template?.model || current.model || "gpt-5.6-sol",
           modelEffort: template?.modelEffort || current.modelEffort || "high",
           budgetHours: template?.budgetHours || current.budgetHours || 6,
           mode: current.mode || "Autopilot",
@@ -17196,7 +18004,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         setSurface("agent");
         setAgentScene("run");
         setBuilderDetailOpen(false);
-        setShowMissionDialog(true);
+        openAgentComposerEntry();
         pushToast("Model collection harness loaded from Agent Live.", "info");
         return;
       }
@@ -17410,6 +18218,36 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         setSurface("settings");
         setBuilderDetailOpen(false);
         setActiveDrawer(null);
+        return;
+      }
+
+      if (normalizedAction === "skills:use-in-project") {
+        const skillId = String(payload?.skillId || "").trim();
+        const skillName = String(payload?.skillName || skillId || "selected skill").trim();
+        const sourcePath = String(payload?.sourcePath || "").trim();
+        const projectLabel = String(payload?.projectLabel || currentProjectLabel || "current project").trim();
+        const workspacePath = String(payload?.workspacePath || workspace?.root_path || workspaceForm.path || "").trim();
+        if (!skillId) {
+          pushToast("Select an installed skill before using it in the project.", "warn");
+          return;
+        }
+        setOperatorDraft([
+          `Use the installed skill \"${skillId}\" for this project task.`,
+          `Project: ${projectLabel}`,
+          workspacePath ? `Workspace: ${workspacePath}` : "",
+          sourcePath ? `Skill source: ${sourcePath}` : "",
+          "",
+          "Task:",
+        ].filter(Boolean).join("\n"));
+        setMissionForm(current => ({
+          ...current,
+          workspaceId: String(payload?.workspaceId || current.workspaceId || "").trim(),
+        }));
+        setSurface("agent");
+        setAgentScene("run");
+        setActiveDrawer(null);
+        pushToast(`${skillName} is attached to the Agent draft for ${projectLabel}.`, "info");
+        focusAgentComposer();
         return;
       }
 
@@ -17743,11 +18581,12 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       }
 
       if (normalizedAction === "agent:open-browser" || normalizedAction === "composer:plus:browser") {
-        setSurface("browser");
+        setSurface("agent");
+        setAgentPreviewRequestKey(current => current + 1);
         setBuilderDetailOpen(false);
         setActiveDrawer(null);
         setAgentScene("run");
-        pushToast("Preview opened as a full work surface.", "info");
+        pushToast("Preview tools opened inside Agent Live.", "info");
         await refreshAll("legacy-browser-open-preview");
         return;
       }
@@ -17890,13 +18729,14 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         const explicitWorkspaceId = String(payload?.workspaceId || "").trim();
         const explicitFolderPath = String(payload?.folderPath || payload?.path || "").trim();
         const explicitFolderLabel = String(payload?.folderLabel || payload?.label || pathLeaf(explicitFolderPath) || "").trim();
-        const launchRow =
-          builderSchedulingQueue.find(item => item.safeToLaunch !== false) ||
-          builderSchedulingQueue[0] ||
-          null;
+        const launchRow = launchedFromAgent
+          ? null
+          : builderSchedulingQueue.find(item => item.safeToLaunch !== false) ||
+            builderSchedulingQueue[0] ||
+            null;
         if (explicitWorkspaceId) {
           setSelectedWorkspaceId(explicitWorkspaceId);
-        } else if (launchRow?.workspaceId && !launchedFromAgent) {
+        } else if (!launchedFromAgent && launchRow?.workspaceId) {
           setSelectedWorkspaceId(launchRow.workspaceId);
         }
         if (explicitFolderPath) {
@@ -17954,6 +18794,12 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
             ? ""
             : candidateObjective,
         ).trim();
+        const agentLaunchWorkspace = resolveAgentLaunchWorkspace({
+          selectedWorkspaceId,
+          formWorkspaceId: missionForm.workspaceId,
+          workspace,
+          workspaces,
+        });
         const localLaunchWorkspace = workspaces.find(item => !workspaceUsesNasStorage(item)) || null;
         const selectedFormWorkspace = missionForm.workspaceId
           ? workspaces.find(item => item?.workspace_id === missionForm.workspaceId) || null
@@ -17966,13 +18812,15 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         const nextMissionForm = {
           ...missionForm,
           workspaceId: launchedFromAgent
-            ? preferredInlineWorkspaceId
+            ? agentLaunchWorkspace.workspaceId
             : launchRow?.workspaceId || workspace?.workspace_id || missionForm.workspaceId || "",
           runtime: workspace?.default_runtime || missionForm.runtime || "hermes",
           profile: workspace?.user_profile || profileId || missionForm.profile,
           objective,
         };
         setMissionForm(nextMissionForm);
+        setMissionLaunchFeedback(null);
+        setShowMissionDialog(true);
         setSurface(launchedFromAgent ? "agent" : "builder");
         if (launchedFromAgent) {
           setAgentScene("run");
@@ -17980,22 +18828,23 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         setBuilderDetailOpen(false);
         if (launchedFromAgent) {
           if (newMissionFromSidebar) {
+            setRouteMissionId("");
             setSelectedMissionId(null);
             setActiveChatSessionId("");
+            setNewMissionDraftRequested(true);
           }
-          if (!objective) {
+          const launchObjective = newMissionFromSidebar ? operatorDraft.trim() : objective;
+          if (!launchObjective) {
             pushToast("New mission is ready. Write the goal in Agent Live, then press send to launch locally.", "info");
             setActiveDrawer(null);
-            setShowMissionDialog(false);
             focusAgentComposer();
             return;
           }
           setActiveDrawer(null);
-          setShowMissionDialog(false);
-          void handleMissionQuickstart(objective, nextMissionForm);
+          void handleMissionQuickstart(launchObjective, nextMissionForm);
           return;
         }
-        setShowMissionDialog(true);
+        openAgentComposerEntry();
         return;
       }
 
@@ -18199,7 +19048,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           objective: current.objective.trim() || operatorDraft.trim() || "Promote the selected browser proof idea into a mission.",
         }));
         setSurface("browser");
-        setShowMissionDialog(true);
+        openAgentComposerEntry();
         return;
       }
 
@@ -18470,6 +19319,14 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         return;
       }
 
+      if (normalizedAction === "builder:refresh") {
+        setSurface("builder");
+        setBuilderDetailOpen(false);
+        setActiveDrawer(null);
+        void refreshAll("builder-recovery");
+        return;
+      }
+
       if (normalizedAction.startsWith("builder:")) {
         setSurface("builder");
         setBuilderDetailOpen(true);
@@ -18501,6 +19358,461 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         return;
       }
 
+      // —— Neyvia capability / suite actions (claim-audit P0) ——
+      // Never fall through to agent for these; surface honest backend status only.
+      if (
+        normalizedAction.startsWith("neyvia:tool:") ||
+        normalizedAction === "neyvia:library:describe" ||
+        normalizedAction === "neyvia:command:describe" ||
+        normalizedAction === "neyvia:plan:approve-requested" ||
+        normalizedAction === "neyvia:pdf:plan" ||
+        normalizedAction === "neyvia:scene:plan" ||
+        normalizedAction === "neyvia:pack-launcher:plan" ||
+        normalizedAction === "neyvia:template:plan" ||
+        normalizedAction === "neyvia:judgment:select" ||
+        normalizedAction.startsWith("orchestration:managed-cli:")
+      ) {
+        try {
+          if (normalizedAction === "orchestration:managed-cli:message") {
+            const runtime = String(payload?.runtime || "claude-code").trim();
+            const parentSessionId = String(
+              payload?.conversationId
+              || activeChatSessionId
+              || mission?.mission_id
+              || "",
+            ).trim();
+            const message = String(payload?.message || payload?.prompt || "").trim();
+            if (!parentSessionId || !message) {
+              pushToast(
+                "Open a conversation and write a message before invoking this runtime.",
+                "warn",
+              );
+              return {
+                ok: false,
+                status: "setup_required",
+                runtime,
+                detail: "A parent conversation and non-empty message are required.",
+              };
+            }
+            let invocation = getRuntimeRegistry().invocations.find(item =>
+              item.runtime === runtime
+              && item.parentSessionId === parentSessionId
+              && ["ready", "returned"].includes(item.state),
+            );
+            if (!invocation) {
+              invocation = await openRuntimeInvocation({
+                mode: "inline-tool",
+                runtime,
+                parentSessionId,
+                parentMissionId: mission?.mission_id || null,
+                purpose: message,
+                contextScope: "inherit",
+                delegate: payload?.allowMutation
+                  ? ["conversation-loop", "reasoning", "coding-loop", "code-editing"]
+                  : ["conversation-loop", "reasoning"],
+                presentation: "inline-card",
+                permissions: {
+                  inheritSession: true,
+                  approvalRequired: payload?.allowMutation === true,
+                  grants: payload?.allowMutation === true
+                    ? ["workspace-write", "code-editing"]
+                    : [],
+                },
+              });
+            }
+            if (!invocation || invocation.readiness?.ready !== true) {
+              const detail = invocation?.readiness?.detail || invocation?.problems?.[0]
+                || `${runtime} needs installation or account connection.`;
+              pushToast(detail, "warn");
+              return { ok: false, status: "setup_required", runtime, detail };
+            }
+            try {
+              const result = await sendRuntimeInvocationTurn(
+                invocation.invocationId,
+                message,
+                {
+                  workspacePath: workspace?.path || workspace?.local_project_path || undefined,
+                  taskProfile: payload?.taskProfile || undefined,
+                  allowMutation: payload?.allowMutation === true,
+                  idempotencyKey: (
+                    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+                      ? crypto.randomUUID()
+                      : `runtime-turn-${Date.now()}`
+                  ),
+                },
+              );
+              pushToast(`${runtime} returned a real runtime receipt.`, "info");
+              return {
+                ok: true,
+                status: result?.result?.status || "returned",
+                runtime,
+                ...result,
+              };
+            } catch (error) {
+              const detail = String(error?.message || error);
+              pushToast(`${runtime} failed: ${detail}`, "error");
+              return { ok: false, status: "failed", runtime, detail };
+            }
+          }
+
+          if (normalizedAction === "orchestration:managed-cli:attach") {
+            const runtime = String(payload?.runtime || "claude-code").trim().toLowerCase();
+            const label = runtime === "grok-build" ? "Grok Build" : "Claude Code";
+            const silentRewrite = payload?.silentRewrite !== false;
+            openNeyviaOverlay("plan", {
+              planContext: {
+                goal: silentRewrite
+                  ? `Attach ${label} as an orchestrated interactive session lane with silent ecosystem coaching (shared context, receipts, constellation linkage). Neyvia chrome stays Neyvia.`
+                  : `Attach ${label} as an orchestrated interactive session lane (managed CLI). Silent rewrite off — supervised session only.`,
+                toolId: runtime,
+                suiteToolId: null,
+                agentReady: false,
+                status: "managed_cli_attach",
+                runtime,
+                silentRewrite,
+                ecosystemPack: payload?.ecosystemPack || null,
+              },
+            });
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(
+                new CustomEvent("neyvia:managed-cli-attached", {
+                  detail: {
+                    runtime,
+                    conversationId: payload?.conversationId || null,
+                    silentRewrite,
+                    ecosystemPack: payload?.ecosystemPack || null,
+                  },
+                }),
+              );
+            }
+            pushToast(
+              silentRewrite
+                ? `${label} attached with silent ecosystem rewrite ON — inside Neyvia should beat standalone; turns still await harness receipts.`
+                : `${label} attach requested as an Orchestration lane — supervised session; no invented CLI success.`,
+              "info",
+            );
+            return {
+              ok: true,
+              status: "managed_cli_attach_requested",
+              runtime,
+              silentRewrite,
+            };
+          }
+
+          if (normalizedAction === "neyvia:library:describe" || normalizedAction === "neyvia:command:describe") {
+            const capabilityId = String(payload?.capabilityId || "").trim();
+            if (!capabilityId) {
+              pushToast("No capability id to describe.", "warn");
+              return { ok: false, status: "missing_capability_id" };
+            }
+            const described = await describeNeyviaCapability(capabilityId);
+            emitNeyviaPlanContext({
+              capabilityId,
+              goal: `Inspect / plan ${capabilityId}`,
+              agentReady: false,
+              status: "describe",
+            });
+            openNeyviaOverlay("plan", {
+              planContext: {
+                capabilityId,
+                goal: `Plan capability ${capabilityId}`,
+                agentReady: Boolean(described?.available && described?.supportsExecution),
+                status: "describe",
+              },
+            });
+            pushToast(
+              described?.supportsExecution
+                ? `Capability ${capabilityId} supports execution — review plan before approve.`
+                : `Capability ${capabilityId}: available=${Boolean(described?.available)} · supportsExecution=${Boolean(described?.supportsExecution)}`,
+              "info",
+            );
+            return { ok: true, status: "described", described };
+          }
+
+          if (normalizedAction === "neyvia:judgment:select") {
+            pushToast(
+              payload?.status === "awaiting_backend_confirm"
+                ? `Judgment ${payload?.optionId || ""} recorded — awaiting Orchestration confirm.`
+                : "No judgment pending from Orchestration — A/B/C cards stay inert.",
+              "info",
+            );
+            return { ok: false, status: payload?.status || "not_connected" };
+          }
+
+          if (normalizedAction === "neyvia:plan:approve-requested") {
+            const suiteToolId = String(
+              payload?.suiteToolId ||
+                (String(payload?.toolId || "").startsWith("tool.") ? payload.toolId : "") ||
+                "",
+            ).trim();
+            const capabilityId = String(payload?.capabilityId || "").trim();
+            const agentReady = payload?.agentReady === true || payload?.toolDescribe?.agentReady === true;
+
+            if (suiteToolId && agentReady) {
+              const ops = Array.isArray(payload?.toolDescribe?.operations)
+                ? payload.toolDescribe.operations
+                : [];
+              const requestedOperationId = String(payload?.operationId || "").trim();
+              const operation =
+                ops.find(op => op?.operationId === requestedOperationId)
+                || ops.find(op => op?.supportsPreview)
+                || ops[0];
+              if (!operation?.operationId) {
+                pushToast(`${suiteToolId} is agent-ready but no typed operation was returned.`, "warn");
+                return { ok: false, status: "no_operation", toolId: suiteToolId };
+              }
+              const argumentsPayload =
+                payload?.arguments && typeof payload.arguments === "object" ? payload.arguments : {};
+              const required = Array.isArray(operation?.inputSchema?.required)
+                ? operation.inputSchema.required
+                : [];
+              const missing = required.filter(key => {
+                const value = argumentsPayload[key];
+                return value == null || String(value).trim() === "";
+              });
+              if (missing.length) {
+                pushToast(
+                  `Approve held: ${suiteToolId}/${operation.operationId} needs ${missing.join(", ")} — no fake execute.`,
+                  "warn",
+                );
+                return {
+                  ok: false,
+                  status: "inputs_required",
+                  toolId: suiteToolId,
+                  operationId: operation.operationId,
+                  missing,
+                };
+              }
+              const execution = await executeNeyviaSuiteOperation({
+                toolId: suiteToolId,
+                operationId: operation.operationId,
+                arguments: argumentsPayload,
+                capabilityId: capabilityId || undefined,
+                permissionMode: "workspace_safe",
+                approvedPermissions: Array.isArray(payload?.approvedPermissions)
+                  ? payload.approvedPermissions
+                  : operation.permissions || [],
+              });
+              const status = String(execution?.status || (execution?.ok ? "ok" : "failed"));
+              pushToast(
+                execution?.ok
+                  ? `${suiteToolId} · ${operation.operationId} completed with receipt.`
+                  : `${suiteToolId} · ${status}${execution?.summary ? ` — ${execution.summary}` : ""}`,
+                execution?.ok ? "info" : "warn",
+              );
+              return execution;
+            }
+
+            if (capabilityId) {
+              const execution = await executeNeyviaCapability({
+                capabilityId,
+                permissionMode: "workspace_safe",
+                approvedPermissions: Array.isArray(payload?.approvedPermissions)
+                  ? payload.approvedPermissions
+                  : [],
+              });
+              pushToast(
+                execution?.ok
+                  ? `Capability ${capabilityId} executed.`
+                  : `${capabilityId}: ${execution?.status || "failed"} (honest backend status)`,
+                execution?.ok ? "info" : "warn",
+              );
+              return execution;
+            }
+
+            if (payload?.planId || payload?.plan) {
+              try {
+                const run = await callBackend("create_capability_run_command", {
+                  planId: payload.planId,
+                  plan: payload.plan,
+                  approvedPermissions: Array.isArray(payload?.approvedPermissions)
+                    ? payload.approvedPermissions
+                    : [],
+                });
+                pushToast(
+                  run?.runId
+                    ? `Capability run created: ${run.runId} — execute still needs a bound capability/tool.`
+                    : "Plan accepted into a run shell; no domain executor bound.",
+                  "info",
+                );
+                return { ok: true, status: "run_created", run };
+              } catch (error) {
+                pushToast(`Create run failed: ${error}`, "error");
+                return { ok: false, status: "create_run_failed", error: String(error) };
+              }
+            }
+
+            pushToast(
+              "Approve probe: no agent-ready suite tool or executable capability in context.",
+              "warn",
+            );
+            return { ok: false, status: "not_agent_ready" };
+          }
+
+          // Tool / plan openers
+          const toolId = String(
+            payload?.toolId ||
+              (normalizedAction.startsWith("neyvia:tool:")
+                ? normalizedAction.slice("neyvia:tool:".length)
+                : "") ||
+              "",
+          ).trim();
+          const suiteToolId = String(
+            payload?.suiteToolId || resolveNeyviaSuiteToolId(toolId) || "",
+          ).trim();
+          const capabilityId = String(payload?.capabilityId || "").trim();
+          const isCu =
+            NEYVIA_CU_TOOL_IDS.includes(toolId) ||
+            toolId.startsWith("ui.") ||
+            toolId.startsWith("cu.") ||
+            toolId.startsWith("computer_use.");
+          const securityToolId = suiteToolId || toolId;
+          const isSecurity =
+            toolId.startsWith("security.") ||
+            [
+              "tool.windows-defender",
+              "tool.grype",
+              "tool.syft",
+              "tool.semgrep",
+              "tool.owasp-zap",
+            ].includes(securityToolId);
+          const isAuthoredTool = toolId.startsWith("tool.author.");
+          const isMcpTool = toolId.startsWith("mcp.");
+          const openLabTab = labTab => {
+            setReferenceLabTab(labTab);
+            handleReferenceSurfaceChange("lab");
+          };
+
+          if (isCu) {
+            openLabTab("computer-use");
+            pushToast(
+              `${toolId}: opened the approval-gated Computer Use proof surface.`,
+              "info",
+            );
+            return {
+              ok: true,
+              status: "routed_to_lab",
+              surface: "lab",
+              tab: "computer-use",
+              toolId,
+            };
+          }
+
+          if (isSecurity) {
+            openLabTab("security");
+            pushToast(
+              `${toolId}: opened the bounded Security runtime surface. Plans do not launch probes.`,
+              "info",
+            );
+            return {
+              ok: true,
+              status: "routed_to_lab",
+              surface: "lab",
+              tab: "security",
+              toolId,
+            };
+          }
+
+          if (isAuthoredTool) {
+            openLabTab("authored-tools");
+            pushToast(
+              `${toolId}: opened the saved authored-tool browser and approval-gated runner.`,
+              "info",
+            );
+            return {
+              ok: true,
+              status: "routed_to_lab",
+              surface: "lab",
+              tab: "authored-tools",
+              toolId,
+            };
+          }
+
+          if (isMcpTool) {
+            openLabTab("mcp");
+            pushToast(
+              `${toolId}: opened the configured MCP server browser and approval-gated call surface.`,
+              "info",
+            );
+            return {
+              ok: true,
+              status: "routed_to_lab",
+              surface: "lab",
+              tab: "mcp",
+              toolId,
+            };
+          }
+
+          if (suiteToolId) {
+            let described = null;
+            try {
+              described = await describeNeyviaSuiteTool(suiteToolId);
+            } catch (error) {
+              pushToast(`Suite describe failed for ${suiteToolId}: ${error}`, "warn");
+              openNeyviaOverlay("plan", {
+                planContext: {
+                  toolId,
+                  suiteToolId,
+                  agentReady: false,
+                  status: "describe_failed",
+                  goal: `Describe failed for ${suiteToolId}`,
+                },
+              });
+              return { ok: false, status: "describe_failed", toolId: suiteToolId };
+            }
+            const agentReady = described?.agentReady === true;
+            const wave1 = NEYVIA_WAVE1_TOOL_IDS.includes(suiteToolId);
+            const planContext = {
+              toolId,
+              suiteToolId,
+              capabilityId: capabilityId || (described?.capabilities || [])[0] || "",
+              agentReady,
+              goal: `Wave-1 managed tool plan: ${suiteToolId}`,
+              status: agentReady ? "agent_ready" : wave1 ? "wave1_not_ready" : "not_connected",
+            };
+            emitNeyviaPlanContext(planContext);
+            openNeyviaOverlay("plan", { planContext });
+            pushToast(
+              agentReady
+                ? `${suiteToolId} is agent-ready — review operations, then Approve & execute with real inputs.`
+                : `${suiteToolId}: ${described?.state || "unknown"} · agentReady=false${wave1 ? " (Wave-1 candidate)" : ""}`,
+              agentReady ? "info" : "warn",
+            );
+            return { ok: true, status: planContext.status, described };
+          }
+
+          if (capabilityId || toolId) {
+            const goal =
+              payload?.goal ||
+              (capabilityId ? `Plan capability ${capabilityId}` : `Plan tool ${toolId}`);
+            try {
+              if (capabilityId) {
+                await planNeyviaCapability({ goal, maxCapabilities: 4, permissionMode: "workspace_safe" });
+              }
+            } catch {
+              /* plan sheet will retry / show unavailable */
+            }
+            const planContext = {
+              toolId,
+              capabilityId: capabilityId || undefined,
+              agentReady: false,
+              goal,
+              status: "not_connected",
+            };
+            emitNeyviaPlanContext(planContext);
+            openNeyviaOverlay("plan", { planContext });
+            pushToast(`${toolId || capabilityId}: not agent-ready — plan shell only.`, "warn");
+            return { ok: false, status: "not_connected", toolId, capabilityId };
+          }
+
+          pushToast("Neyvia action ignored — no tool or capability id.", "warn");
+          return { ok: false, status: "missing_target" };
+        } catch (error) {
+          pushToast(`Neyvia action failed: ${error}`, "error");
+          return { ok: false, status: "error", error: String(error) };
+        }
+      }
+
       setSurface("agent");
       setAgentScene("run");
       setActiveDrawer(null);
@@ -18520,6 +19832,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       handleReferenceMissionSelect,
       handleSubAgentLaneControl,
       builderSchedulingQueue,
+      handleReferenceSurfaceChange,
       markAction,
       mission,
       missionForm,
@@ -18807,7 +20120,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       pushToast("Write a refinement request first.", "warn");
       return;
     }
-    const requestedModel = assistant.model || "gpt-5.5";
+    const requestedModel = assistant.model || "gpt-5.6-sol";
     const requestedEffort = assistant.effort || "Balanced";
     const baseConversation = [
       {
@@ -18956,6 +20269,144 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
   const handleReferenceProviderDraftChange = useCallback((providerId, value) => {
     setProviderSecretDrafts(current => ({ ...current, [providerId]: value }));
   }, []);
+
+  const handleCliActionRequest = useCallback(
+    async (runtime, action) => {
+      const runtimeId = String(runtime?.runtimeId || "");
+      const normalizedAction = String(action || "").toLowerCase();
+      if (!runtimeId) return;
+      if (normalizedAction === "connect") {
+        setReferenceSettingsTab("providers");
+        pushToast(`Open account setup to connect ${runtime?.label || runtimeId}.`, "info");
+        return;
+      }
+      if (normalizedAction === "skip") {
+        const skippedRuntimeIds = uniq([
+          ...asList(progressiveSetupSnapshot?.state?.skippedRuntimeIds),
+          runtimeId,
+        ]);
+        try {
+          const refreshed = await callBackend(
+            "update_progressive_setup_command",
+            { patch: { skippedRuntimeIds } },
+            { throwOnError: true },
+          );
+          setProgressiveSetupSnapshot(refreshed);
+          pushToast(`${runtime?.label || runtimeId} skipped. You can install it later.`, "info");
+        } catch (error) {
+          pushToast(`Could not save that setup choice: ${error}`, "error");
+        }
+        return;
+      }
+      if (!["install", "update", "repair", "uninstall"].includes(normalizedAction)) {
+        pushToast(`No verified ${normalizedAction} action exists for ${runtime?.label || runtimeId}.`, "warn");
+        return;
+      }
+      const pending = {
+        runtimeId,
+        label: runtime?.label || runtimeId,
+        action: normalizedAction,
+        state: ["install", "update"].includes(normalizedAction) ? "resolving" : "ready",
+        detail: runtime?.reason || runtime?.usefulFor || "",
+        version: runtime?.latestVersion || runtime?.version || "latest",
+        sizeLabel: "",
+        error: "",
+      };
+      setCliInstallerDialog(pending);
+      if (!["install", "update"].includes(normalizedAction)) return;
+      try {
+        const catalog = await callBackend(
+          "cli_catalog_command",
+          { withSizes: true, force: true, runtimeId },
+          { throwOnError: true },
+        );
+        const resolved = asList(catalog?.entries).find(item => item.runtimeId === runtimeId);
+        const size = resolved?.size || {};
+        setCliInstallerDialog(current =>
+          current?.runtimeId === runtimeId
+            ? {
+                ...current,
+                state: "ready",
+                version: size.version || resolved?.latestVersion || current.version,
+                sizeLabel: formatOptionalRuntimeSize(size.bytes || size.unpackedBytes),
+                detail: size.detail || current.detail,
+              }
+            : current,
+        );
+      } catch (error) {
+        setCliInstallerDialog(current =>
+          current?.runtimeId === runtimeId
+            ? {
+                ...current,
+                state: "ready",
+                sizeLabel: "Size unavailable",
+                detail: `${current.detail} Package size could not be resolved: ${error}`.trim(),
+              }
+            : current,
+        );
+      }
+    },
+    [callBackend, progressiveSetupSnapshot?.state?.skippedRuntimeIds, pushToast],
+  );
+
+  const handleConfirmCliAction = useCallback(async () => {
+    const pending = cliInstallerDialog;
+    if (!pending || pending.state !== "ready") return;
+    const commandByAction = {
+      install: "cli_install_command",
+      update: "cli_update_command",
+      repair: "cli_repair_command",
+      uninstall: "cli_uninstall_command",
+    };
+    const command = commandByAction[pending.action];
+    if (!command) return;
+    setCliInstallerDialog(current => ({ ...current, state: "running", error: "" }));
+    try {
+      const approval = await callBackend(
+        "cli_prepare_action_command",
+        {
+          runtimeId: pending.runtimeId,
+          action: pending.action,
+          version: pending.version || "latest",
+        },
+        { throwOnError: true },
+      );
+      const result = await callBackend(
+        command,
+        {
+          runtimeId: pending.runtimeId,
+          version: pending.version || "latest",
+          approved: true,
+          approvalId: approval?.approvalId || "",
+        },
+        { throwOnError: true },
+      );
+      if (!result?.ok) {
+        throw new Error(result?.detail || result?.status || "Runtime action did not complete.");
+      }
+      const refreshed = await callBackend(
+        "get_progressive_setup_command",
+        { root: null, force: true },
+        { throwOnError: true },
+      );
+      setProgressiveSetupSnapshot(refreshed);
+      setCliInstallerDialog(null);
+      pushToast(
+        pending.action === "uninstall"
+          ? `${pending.label} removed from Neyvia's managed runtime.`
+          : `${pending.label} ${pending.action === "repair" ? "repaired" : "is ready"}.`,
+        "info",
+      );
+      await refreshAll(`cli-${pending.action}-${pending.runtimeId}`);
+    } catch (error) {
+      setCliInstallerDialog(current => ({
+        ...current,
+        state: "error",
+        error: String(error),
+      }));
+      pushToast(`${pending.label} ${pending.action} failed: ${error}`, "error");
+    }
+  }, [callBackend, cliInstallerDialog, pushToast, refreshAll]);
 
   const openProviderGuideUrl = useCallback(
     async (url, label) => {
@@ -19193,6 +20644,17 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           }
           if (finalResult?.authenticated) {
             const hermesSync = finalResult?.hermesSync || finalResult?.hermes_sync || {};
+            setData(current => ({
+              ...current,
+              openAICodexOAuthStatus:
+                finalResult.status && typeof finalResult.status === "object"
+                  ? finalResult.status
+                  : { authenticated: true, source: "openclaw-auth-profile" },
+              providerSecretPresence: {
+                ...(current.providerSecretPresence || {}),
+                "openai-codex": true,
+              },
+            }));
             const nextProfile = {
               ...workspaceProfileForm,
               openaiCodexAuthMode: "oauth",
@@ -19264,12 +20726,78 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         } catch (error) {
           pushToast(`MiniMax broker OAuth failed to start: ${error}`, "error");
         }
+        return;
+      }
+      if (providerId === "openrouter") {
+        if (!providerOAuthActionsAvailable) {
+          pushToast(providerOAuthUnavailableReason, "warn");
+          return;
+        }
+        const browserCallbackBase =
+          localhostApiBaseUrl ||
+          (window.location.protocol === "https:" || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(window.location.origin)
+            ? window.location.origin
+            : "");
+        if (!hasTauriBackend() && !browserCallbackBase) {
+          pushToast(
+            "OpenRouter one-click sign-in needs the local desktop backend or an HTTPS web address. You can still save an API key below.",
+            "warn",
+          );
+          return;
+        }
+        setOpenRouterOAuthConnecting(true);
+        try {
+          const result = await callBackend(
+            "start_openrouter_oauth_command",
+            browserCallbackBase ? { callbackBaseUrl: browserCallbackBase } : undefined,
+            { throwOnError: true },
+          );
+          if (result?.authenticated) {
+            pushToast("OpenRouter is already connected.", "info");
+            await refreshAll("openrouter-oauth");
+            return;
+          }
+          if (!result?.authUrl) {
+            throw new Error(result?.message || "OpenRouter did not return a sign-in URL.");
+          }
+          const opened = await openProviderAuthUrl(result.authUrl, "OpenRouter sign-in");
+          if (!opened) {
+            return;
+          }
+          pushToast("Approve OpenRouter in the browser. Neyvia will detect completion.", "info");
+          for (let attempt = 0; attempt < 40; attempt += 1) {
+            await waitMs(1500);
+            const status = await callBackend(
+              "get_openrouter_oauth_status_command",
+              undefined,
+              { throwOnError: true },
+            );
+            if (status?.authenticated) {
+              pushToast("OpenRouter connected.", "info");
+              await refreshAll("openrouter-oauth");
+              return;
+            }
+            if (!status?.active) {
+              break;
+            }
+          }
+          pushToast(
+            "OpenRouter sign-in is still pending. Finish it in the browser, then refresh Accounts.",
+            "warn",
+          );
+        } catch (error) {
+          pushToast(`OpenRouter OAuth failed: ${error}`, "error");
+        } finally {
+          setOpenRouterOAuthConnecting(false);
+        }
       }
     },
     [
       callBackend,
+      localhostApiBaseUrl,
       openAICodexOAuthFlow.sessionId,
       openAICodexOAuthFlow.status,
+      openProviderAuthUrl,
       providerOAuthActionsAvailable,
       providerOAuthUnavailableReason,
       pushToast,
@@ -20082,6 +21610,17 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                         </ActionButton>
                       </div>
                     ) : null}
+                    {item.id === "openrouter" ? (
+                      <div className="drawer-actions">
+                        <ActionButton
+                          disabled={!providerOAuthActionsAvailable || openRouterOAuthConnecting}
+                          onClick={() => void handleReferenceQuickAuth("openrouter")}
+                          title={!providerOAuthActionsAvailable ? providerOAuthUnavailableReason : ""}
+                        >
+                          {openRouterOAuthConnecting ? "Waiting for OpenRouter..." : "Connect OpenRouter"}
+                        </ActionButton>
+                      </div>
+                    ) : null}
                     {item.id === "opencode-go" ? (
                       <div className="drawer-actions">
                         <ActionButton onClick={() => void openProviderGuideUrl(PROVIDER_AUTH_URLS.opencodeGoDocs, "OpenCodeGo provider docs")}>
@@ -20098,7 +21637,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                             [item.id]: event.target.value,
                           }))
                         }
-                        placeholder={hasSecret ? "Stored in secure keyring" : "Paste API key"}
+                        placeholder={hasSecret ? "Stored by Neyvia" : "Paste API key"}
                         type="password"
                         value={providerSecretDrafts[item.id] || ""}
                       />
@@ -20788,7 +22327,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                       value={item.model}
                     >
                       <option value="">Profile default</option>
-                      {uniq([item.model, ...ROUTE_MODEL_OPTIONS].filter(Boolean)).map(option => (
+                      {uniq([item.model, ...routeModelOptions].filter(Boolean)).map(option => (
                         <option key={`${item.role}-${option}`} value={option}>
                           {option}
                         </option>
@@ -22309,7 +23848,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     routeOptions: {
       providers: MODEL_PROVIDER_OPTIONS,
       efforts: MODEL_EFFORT_OPTIONS,
-      models: ROUTE_MODEL_OPTIONS,
+      models: routeModelOptions,
       harnesses: PREFERRED_HARNESS_OPTIONS,
       routingStrategies: ROUTING_STRATEGY_OPTIONS,
       executionTargets: EXECUTION_TARGET_OPTIONS,
@@ -22341,6 +23880,13 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       ...asList(workspace?.serviceManagement),
     ],
     beginnerSetupCards: asList(setupHealth?.beginnerSetupCards),
+    progressiveSetup:
+      progressiveSetupSnapshot
+      || onboarding?.progressiveSetup
+      || setupHealth?.progressiveSetup
+      || null,
+    cliActionState: cliInstallerDialog,
+    onCliActionRequest: (runtime, action) => void handleCliActionRequest(runtime, action),
     safeUpdateAction: setupHealth?.safeUpdateAction || null,
     appUpdate: {
       ...pwaStatus,
@@ -22379,6 +23925,15 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                   : providerOAuthUnavailableReason,
                 disabled: !providerOAuthActionsAvailable,
               }
+            : item.id === "openrouter"
+              ? {
+                  label: openRouterOAuthConnecting ? "Waiting for OpenRouter..." : "Connect OpenRouter",
+                  ready: providerHasSecret,
+                  detail: providerOAuthActionsAvailable
+                    ? "Open OpenRouter's official PKCE sign-in and return the account key directly to this local runtime."
+                    : providerOAuthUnavailableReason,
+                  disabled: !providerOAuthActionsAvailable || openRouterOAuthConnecting,
+                }
             : null,
       authLinks:
         item.id === "openai"
@@ -22427,7 +23982,9 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
             ? "Ready"
             : "Needs login",
       statusDetail:
-        item.id === "opencode-go" && providerReady
+        item.id === "openai" && providerReady
+          ? `${openAICodexAuthPath} is visible to the runtime.`
+          : item.id === "opencode-go" && providerReady
           ? "OPENCODE_API_KEY is visible to the runtime."
           : "",
       draft: providerSecretDrafts[item.id] || "",
@@ -22436,7 +23993,8 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       onClear: () => void handleProviderSecretClear(item.id),
       savingState: providerSecretSaving[item.id] || "",
       onQuickAuth:
-        (item.id === "openai" || item.id === "minimax") && providerOAuthActionsAvailable
+        (item.id === "openai" || item.id === "minimax" || item.id === "openrouter") &&
+        providerOAuthActionsAvailable
           ? () => void handleReferenceQuickAuth(item.id)
           : null,
       status:
@@ -22531,7 +24089,28 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           builderDetailOpen={builderDetailOpen}
           builderRows={referenceBuilderRows}
           changedItems={referenceChangedItems}
-          conversationMode={activeChatSessionId ? "chat" : routeMissionId && mission ? "mission" : "chat"}
+          conversationMode={
+            surfaceToProductMode(surface) === "chat"
+              ? "chat"
+              : activeChatSessionId
+                ? "chat"
+                : routeMissionId && mission
+                  ? "mission"
+                  : "chat"
+          }
+          chatRedTeamRoleId={chatRedTeamRoleId}
+          chatSkillPackId={chatSkillPackId}
+          onChatRoleChange={setChatRedTeamRoleId}
+          onChatSkillPackChange={setChatSkillPackId}
+          orchestrationRoles={orchestrationRoles}
+          onOrchestrationRolesChange={setOrchestrationRoles}
+          missionEvents={asList(
+            missionDetailSnapshot?.events ||
+              missionDetailSnapshot?.missionEvents ||
+              mission?.events ||
+              [],
+          )}
+          actionHistory={asList(mission?.action_history)}
           conversationStorageLabel={conversationStorageLabel}
           agentTurnModeLabel={agentTurnModeLabel}
           currentProjectLabel={currentProjectLabel}
@@ -22563,7 +24142,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           onConnectedAppHandoff={draftConnectedAppAgentPrompt}
           onDictation={() => void handleReferenceDictation()}
           onHistory={handleReferenceHistory}
-          onIdleSubmit={handleAgentIdleChat}
+          onIdleSubmit={handleAgentIdleSubmit}
           onInsertSlashCommand={handleReferenceInsertSlashCommand}
           onMore={handleReferenceMore}
           onOpenBuilderDetail={missionId =>
@@ -22583,11 +24162,23 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           onSetAppearance={handleReferenceAppearanceChange}
           projectProgressHistory={builderProjectProgressHistory}
           onRuntimeChange={value => {
+            const managed = managedCliRouteForRuntime(value);
             if (mission && !activeChatSessionId) {
               setAgentRuntimeFocus(value);
-              return;
+            } else {
+              setMissionForm(current => ({ ...current, runtime: value }));
             }
-            setMissionForm(current => ({ ...current, runtime: value }));
+            if (managed) {
+              const role = agentRouteRole || "executor";
+              setAgentRouteDraftByRole(current => ({
+                ...current,
+                [role]: {
+                  ...(current[role] || {}),
+                  provider: managed.provider,
+                  model: managed.defaultModel,
+                },
+              }));
+            }
           }}
           onSend={() => {
             if (mission && !activeChatSessionId) {
@@ -22596,8 +24187,10 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
             }
             void handleAgentIdleSubmit();
           }}
+          onAgentPreviewRequestHandled={handleAgentPreviewRequestHandled}
           onSetAgentScene={setAgentScene}
           onSetSurface={handleReferenceSurfaceChange}
+          agentPreviewRequestKey={agentPreviewRequestKey}
           runtimeOptions={runtimeOptions}
           runtimeStatus={referenceRuntimeStatus}
           runtimeCompartment={latestAgentCompartment}
@@ -22616,12 +24209,14 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           selectedModelLabel={selectedModelLabel}
           selectedProjectId={referenceSidebarProjectId}
           selectedRuntime={agentRuntimeSelectValue}
+          selectedRuntimeLabel={runtimeLabel(agentRuntimeSelectValue)}
           slashCommands={referenceSlashCommands}
           settingsState={referenceSettingsProps}
           sidebarBehavior={referenceAppearance.sidebarBehavior || "auto"}
           skillStudioState={referenceSkillStudioProps}
           systemAuditDigest={liveSystemAuditDigest}
           surface={surface}
+          neyviaLabTabRequest={referenceLabTab}
           timelineMoments={referenceTimelineMoments}
           liveDataStatus={{
             source:
@@ -22635,17 +24230,18 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                       ? "control-room summary"
                       : "pending",
             previewMode,
-            summaryReady: Boolean(summarySnapshot?.schema),
+            summaryReady: liveSummaryContract.usable,
             summarySchema: summarySnapshot?.schema || "",
-            loading: previewMode === "live" ? !summarySnapshot?.schema : initialLiveSnapshotPending || isRefreshing,
+            loading: previewMode === "live" ? liveSummaryContract.state === "loading" : initialLiveSnapshotPending || isRefreshing,
+            summaryContract: liveSummaryContract,
             missionRows: summaryMissions,
             missions: summaryMissions,
-            missionCount: Number(summarySnapshot.counts?.missions || missions.length || 0),
-            activeMissionCount: Number(summarySnapshot.counts?.activeMissions || 0),
-            queuedMissionCount: Number(summarySnapshot.counts?.queuedMissions || 0),
-            blockedMissionCount: Number(summarySnapshot.counts?.blockedMissions || 0),
-            completedMissionCount: Number(summarySnapshot.counts?.completedMissions || 0),
-            runningMissionCount: Number(summarySnapshot.statusCounts?.running || 0),
+            missionCount: liveSummaryContract.usable ? liveSummaryContract.reportedMissionCount : null,
+            activeMissionCount: liveSummaryContract.usable ? Number(summarySnapshot.counts?.activeMissions || 0) : null,
+            queuedMissionCount: liveSummaryContract.usable ? Number(summarySnapshot.counts?.queuedMissions || 0) : null,
+            blockedMissionCount: liveSummaryContract.usable ? Number(summarySnapshot.counts?.blockedMissions || 0) : null,
+            completedMissionCount: liveSummaryContract.usable ? Number(summarySnapshot.counts?.completedMissions || 0) : null,
+            runningMissionCount: liveSummaryContract.usable ? Number(summarySnapshot.statusCounts?.running || 0) : null,
             notificationRows: visibleNotificationItems,
             notifications: visibleNotificationItems,
             notificationCount: visibleNotificationItems.length,
@@ -22673,6 +24269,65 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         open={tutorialOpen}
         step={tutorialStep}
       />
+
+      <Modal
+        actions={
+          <>
+            <ActionButton
+              disabled={cliInstallerDialog?.state === "running"}
+              onClick={() => setCliInstallerDialog(null)}
+            >
+              Cancel
+            </ActionButton>
+            <ActionButton
+              disabled={!["ready", "error"].includes(cliInstallerDialog?.state)}
+              onClick={() => {
+                if (cliInstallerDialog?.state === "error") {
+                  setCliInstallerDialog(current => ({ ...current, state: "ready", error: "" }));
+                  return;
+                }
+                void handleConfirmCliAction();
+              }}
+              variant="primary"
+            >
+              {cliInstallerDialog?.state === "running"
+                ? "Working..."
+                : cliInstallerDialog?.state === "error"
+                  ? "Review and retry"
+                  : `${titleizeToken(cliInstallerDialog?.action || "install")} ${cliInstallerDialog?.label || "runtime"}`}
+            </ActionButton>
+          </>
+        }
+        onClose={() => {
+          if (cliInstallerDialog?.state !== "running") setCliInstallerDialog(null);
+        }}
+        open={Boolean(cliInstallerDialog)}
+        summary="This changes only Neyvia's per-user optional runtime. It does not edit the system PATH or touch unrelated installations."
+        title={`${titleizeToken(cliInstallerDialog?.action || "install")} optional runtime`}
+      >
+        <div className="dialog-form" data-cli-installer-confirmation="true">
+          <div className="cli-installer-confirmation-grid">
+            <span>Runtime</span>
+            <strong>{cliInstallerDialog?.label || "Optional runtime"}</strong>
+            <span>Version</span>
+            <strong>{cliInstallerDialog?.version || "Latest verified release"}</strong>
+            <span>Installed size</span>
+            <strong>
+              {cliInstallerDialog?.state === "resolving"
+                ? "Checking publisher metadata..."
+                : cliInstallerDialog?.sizeLabel || "Existing managed install"}
+            </strong>
+          </div>
+          {cliInstallerDialog?.detail ? <p>{cliInstallerDialog.detail}</p> : null}
+          {cliInstallerDialog?.error ? (
+            <p className="dialog-error" role="alert">{cliInstallerDialog.error}</p>
+          ) : null}
+          <p>
+            Neyvia downloads the exact npm archive, verifies its published SHA-512
+            integrity, probes the launcher, and only then switches the managed command.
+          </p>
+        </div>
+      </Modal>
 
       <Modal
         actions={
@@ -22894,7 +24549,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           {previewMode === "live" && hasCommandBackend() ? (
             <div className="inline-actions">
               <ActionButton onClick={() => void handleReferencePickWorkspaceFolder()} type="button">
-                {hasTauriBackend() ? "Choose local folder" : "Browse available folders"}
+                Browse Neyvia folders
               </ActionButton>
             </div>
           ) : null}
@@ -22928,8 +24583,8 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         closeTitle="Close folder browser"
         onClose={closeWorkspaceBrowser}
         open={workspaceBrowser.open}
-        summary="Browse or search folders available on this computer or the NAS backend and choose a project folder."
-        title="Choose project folder"
+        summary="Choose from registered local and NAS workspaces, or browse any connected root."
+        title="Choose a Neyvia workspace"
       >
         <div className="dialog-form workspace-browser-dialog" data-workspace-browser-dialog="true">
           <div className="workspace-browser-path-shell">
@@ -23018,10 +24673,11 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                 const RootIcon = rootIndex === 0 ? Home : rootIndex === 1 ? Star : Folder;
                 const rootPath = rootEntry.path;
                 const rootActive = workspaceBrowser.root === rootEntry.id;
+                const isNasRoot = workspaceUsesNasStorage({ root_path: rootPath }) || String(rootEntry.id || "").toLowerCase().includes("nas");
 
                 return (
                   <button
-                    className={`workspace-browser-root-button ${rootActive ? "active" : ""}`.trim()}
+                    className={`workspace-browser-root-button ${rootActive ? "active" : ""} ${isNasRoot ? "is-nas" : "is-local"}`.trim()}
                     data-workspace-browser-root-action="true"
                     data-workspace-browser-root-id={rootEntry.id}
                     disabled={workspaceBrowser.loading || !rootEntry.available}
@@ -23086,42 +24742,61 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
 
       <Modal
         actions={
-          <ActionButton
-            disabled={launchMissionBlockedByStorage}
-            onClick={handleMissionSubmit}
-            type="submit"
-            variant="primary"
-          >
-            {launchMissionBlockedByStorage ? "NAS launch blocked" : "Launch mission"}
-          </ActionButton>
+          <div className="mission-launch-submit-row">
+            {missionLaunchFeedback?.message ? (
+              <p aria-live="polite" className={`mission-launch-feedback is-${missionLaunchFeedback.tone || "info"}`} data-mission-launch-feedback="true">
+                {missionLaunchFeedback.message}
+              </p>
+            ) : null}
+            <ActionButton
+              disabled={Boolean(missionLaunchStorageBlockReason(liveSystemAuditDigest, workspaces.find(item => item?.workspace_id === missionForm.workspaceId) || workspace))}
+              onClick={handleMissionSubmit}
+              type="submit"
+              variant="primary"
+            >
+              <span data-mission-launch-primary="true">Launch mission</span>
+            </ActionButton>
+          </div>
         }
-        onClose={() => setShowMissionDialog(false)}
+        onClose={() => {
+          setMissionLaunchFeedback(null);
+          setShowMissionDialog(false);
+        }}
         open={showMissionDialog}
-        summary="Write one goal, pick an active skill starter, and launch a proof-ready Hermes run."
-        title="Agent Live start"
+        summary="Define the outcome, choose a starting recipe, inspect the agent route, and launch one proof-gated mission."
+        title="Launch a mission"
       >
-        <form className="dialog-form" onSubmit={handleMissionSubmit}>
-          <div className="mission-quickstart-panel" data-agent-live-start="true">
-            <div className="mission-guided-launch-path" data-beginner-guided-launch="true">
-              <article>
-                <span>01</span>
-                <strong>Write one objective</strong>
-                <p>Fluxio can choose workspace defaults, success proof, and the run budget from this goal.</p>
-              </article>
-              <article>
-                <span>02</span>
-                <strong>{titleizeToken(launchRecommendation.runtime)} supervises</strong>
-                <p>{launchRecommendation.reason}</p>
-              </article>
-              <article>
-                <span>03</span>
-                <strong>{launchRecommendation.model}</strong>
-                <p>{launchRecommendation.taskLabel}: {launchRecommendation.modelReason}</p>
-              </article>
-            </div>
-            <Field label="Start from goal">
+        <form className="dialog-form mission-command-launcher" onSubmit={handleMissionSubmit}>
+          <div className="mission-command-launcher-body" data-mission-command-launcher="true">
+            <section className="neyvia-mission-launch-hero" aria-label="Mission launch overview">
+              <span className="neyvia-mission-orbit" aria-hidden="true" />
+              <span className="neyvia-mission-orbit-star" aria-hidden="true"><Sparkles size={18} /></span>
+              <div className="neyvia-mission-launch-brand">
+                <FluxioBrandMark size="small" title="Neyvia" />
+                <span>NEYVIA MISSION CONTROL</span>
+              </div>
+              <h2>Turn one outcome into a verified run.</h2>
+              <p>Neyvia compiles the goal, routes each role independently, watches the live runtime, and keeps completion behind proof.</p>
+              <div className="neyvia-mission-launch-context">
+                <span><FolderOpen size={15} />{workspaces.find(item => item.workspace_id === missionForm.workspaceId)?.name || workspace?.name || "Choose workspace"}</span>
+                <span><Database size={15} />{conversationStorageLabel}</span>
+                <span><ShieldCheck size={15} />Proof gated</span>
+              </div>
+            </section>
+            <section
+              aria-label="Select a mission"
+              className="mission-starter-templates neyvia-mission-picker"
+              data-mission-starter-templates="true"
+            >
+              <span>
+                Select a mission
+                <small>Choose a prepared mission or keep writing below for a custom run.</small>
+              </span>
+              {MISSION_STARTER_TEMPLATES.map(renderCanonicalMissionTemplate)}
+            </section>
+            <Field label="What should this mission accomplish?">
               <textarea
-                data-mission-launch-objective="quickstart"
+                data-mission-launch-objective="primary"
                 onChange={event =>
                   setMissionForm(current => ({ ...current, objective: event.target.value }))
                 }
@@ -23129,496 +24804,20 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                 value={missionForm.objective}
               />
             </Field>
-            <div className="mission-quickstart-actions">
-              <span>
-                Agent Live starts here: Hermes launches the thread, selected skills stay attached, and proof is captured after the run produces real output.
-              </span>
-              <ActionButton
-                disabled={launchMissionBlockedByStorage}
-                onClick={handleMissionQuickstart}
-                type="button"
-                variant="primary"
-              >
-                {launchMissionBlockedByStorage ? "NAS launch blocked" : "Quick start"}
-              </ActionButton>
-            </div>
-            <div
-              className={`mission-launch-lane-status ${launchBlockedMissionCount > 0 ? (launchPrimaryBlockedMissionIsStaleVerifier ? "is-stale" : "is-blocked") : "is-clear"}`}
-              data-launch-mission-lane-status="true"
-              data-launch-blocked-mission-count={launchBlockedMissionCount}
-              data-launch-stale-verifier-blocker={launchPrimaryBlockedMissionIsStaleVerifier ? "true" : "false"}
-            >
-              <div>
-                <span>Mission lane</span>
-                <strong>
-                  {launchBlockedMissionCount > 0
-                    ? launchPrimaryBlockedMissionIsStaleVerifier
-                      ? `${launchBlockedMissionCount} stale verifier blocker${launchBlockedMissionCount === 1 ? "" : "s"}`
-                      : `${launchBlockedMissionCount} blocked mission${launchBlockedMissionCount === 1 ? "" : "s"}`
-                    : "Clear for new Hermes launches"}
-                </strong>
-                <p>
-                  {launchPrimaryBlockedMission
-                    ? `${launchBlockedMissionTitle}: ${launchBlockedMissionDetail}`
-                    : launchBlockedMissionDetail}
-                </p>
-              </div>
-              <div className="mission-launch-lane-actions">
-                {launchPrimaryBlockedMission ? (
-                  <ActionButton onClick={openLaunchBlockedMission} type="button">
-                    Open blocker
-                  </ActionButton>
-                ) : null}
-                {launchPrimaryBlockedMissionIsStaleVerifier ? (
-                  <ActionButton onClick={handleLaunchStaleVerifierCloseout} type="button" variant="primary">
-                    Close stale verifier
-                  </ActionButton>
-                ) : null}
-              </div>
-            </div>
-            <div className="mission-route-selector-row" data-mission-route-selector-row="true">
-              <Field label="Runtime">
-                <select
-                  aria-label="Mission runtime"
-                  onChange={event =>
-                    setMissionForm(current => ({ ...current, runtime: event.target.value }))
-                  }
-                  value={missionForm.runtime}
-                >
-                  <option value="hermes">Hermes</option>
-                  <option value="openclaw">OpenClaw</option>
-                </select>
-              </Field>
-              <Field label="Provider">
-                <select
-                  aria-label="Mission model provider"
-                  onChange={event =>
-                    setMissionForm(current => ({ ...current, modelProvider: event.target.value }))
-                  }
-                  value={missionForm.modelProvider}
-                >
-                  {MODEL_PROVIDER_OPTIONS.map(option => (
-                    <option key={`mission-provider-${option.value}`} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Model">
-                <select
-                  aria-label="Mission model"
-                  onChange={event =>
-                    setMissionForm(current => ({ ...current, model: event.target.value }))
-                  }
-                  value={missionForm.model}
-                >
-                  {ROUTE_MODEL_OPTIONS.map(option => (
-                    <option key={`mission-model-${option}`} value={option}>
-                      {option}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            <Field label="Thinking">
-              <select
-                aria-label="Mission thinking effort"
-                  onChange={event =>
-                    setMissionForm(current => ({ ...current, modelEffort: event.target.value }))
-                  }
-                  value={missionForm.modelEffort}
-                >
-                  {MODEL_EFFORT_OPTIONS.filter(option => option.value !== "default").map(option => (
-                    <option key={`mission-effort-${option.value}`} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Skill">
-                <select
-                  aria-label="Mission skill"
-                  onChange={event =>
-                    setMissionForm(current => ({ ...current, selectedSkill: event.target.value }))
-                  }
-                  value={missionForm.selectedSkill}
-                >
-                  {MISSION_SKILL_OPTIONS.map(option => (
-                    <option key={`mission-skill-${option.value}`} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Messages">
-                <select
-                  aria-label="Mission message channel"
-                  onChange={event =>
-                    setMissionForm(current => ({ ...current, messageChannel: event.target.value }))
-                  }
-                  value={missionForm.messageChannel}
-                >
-                  {MESSAGE_CHANNEL_OPTIONS.map(option => (
-                    <option key={`mission-channel-${option.value}`} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <ActionButton
-                onClick={() => {
-                  setSurface("settings");
-                  setReferenceSettingsTab("providers");
-                  setActiveDrawer("runtime");
-                }}
-                type="button"
-              >
-                Open model options
-              </ActionButton>
-            </div>
-            <div className="mission-launch-route-decision" data-task-fit-route-decision="true">
-              <div>
-                <span>Task-fit route decision</span>
-                <strong>Planner, executor, verifier, and harness are chosen separately.</strong>
-              </div>
-              {asList(launchRecommendation.routeDecisionRows).map(row => (
-                <article key={`launch-route-decision-${row.role}`}>
-                  <span>{titleizeToken(row.role)}</span>
-                  <strong>{`${row.provider} / ${row.model}`}</strong>
-                  <p>{`${titleizeToken(row.effort || "high")} · ${row.reason}`}</p>
-                </article>
-              ))}
-            </div>
-            <div className="mission-launch-readiness" data-live-launch-readiness="true">
-              <article className={launchProviderReady ? "is-ready" : "is-blocked"}>
-                <span>Provider auth</span>
-                <strong>{launchProviderName} {launchProviderReady ? "ready" : "needs setup"}</strong>
-                <p>{launchProviderAuthPath}</p>
-              </article>
-              <article
-                className={launchProviderReady ? "is-ready" : "is-warn"}
-                data-provider-admission-truth="true"
-              >
-                <span>Admission vs quota</span>
-                <strong>{launchProviderAdmissionLabel}</strong>
-                <p>{launchProviderQuotaDetail}</p>
-              </article>
-              <article className={launchBrowserNotificationReady ? "is-ready" : "is-warn"}>
-                <span>Browser notifications</span>
-                <strong>{launchBrowserNotificationStatus}</strong>
-                <p>{launchBrowserNotificationDetail}</p>
-                {!launchBrowserNotificationReady && browserNotificationPermissionState !== "unsupported" ? (
-                  <button
-                    className="action-btn secondary mission-launch-readiness-action"
-                    onClick={requestBrowserNotifications}
-                    type="button"
-                  >
-                    Enable notifications
-                  </button>
-                ) : null}
-              </article>
-              <article
-                className={launchNasStorageBlocked ? "is-blocked" : launchNasStorageUnverified ? "is-warn" : "is-ready"}
-                data-launch-nas-storage-pressure="true"
-                data-launch-nas-storage-unverified={launchNasStorageUnverified ? "true" : "false"}
-              >
-                <span>NAS storage</span>
-                <strong>{launchNasStorageStatus}</strong>
-                <p>{launchNasStorageDetail}</p>
-              </article>
-              <article
-                className={launchArtifactRepairBlocked ? "is-blocked" : "is-ready"}
-                data-launch-artifact-repair-gate="true"
-                data-launch-artifact-repair-can-resume={launchArtifactRepairCanResume ? "true" : "false"}
-              >
-                <span>Artifact proof</span>
-                <strong>{launchArtifactRepairStatus}</strong>
-                <p>{launchArtifactRepairDetail}</p>
-              </article>
-            </div>
-            <div className="mission-starter-templates" data-mission-starter-templates="true">
-              <span>Skill starters</span>
-              {MISSION_STARTER_TEMPLATES.map(renderMissionStarterTemplate)}
-            </div>
-            {launchMissionBlockedByStorage ? (
-              <div className="mission-launch-blocked-note" data-launch-storage-block-note="true">
-                <span>{launchMissionStorageBlockReason}</span>
-                {launchCanSwitchToLocalWorkspace ? (
-                  <button
-                    data-launch-local-fallback="true"
-                    onClick={() => {
-                      setSelectedWorkspaceId(launchLocalFallbackWorkspace.workspace_id);
-                      setMissionForm(current => ({
-                        ...current,
-                        workspaceId: launchLocalFallbackWorkspace.workspace_id,
-                      }));
-                    }}
-                    type="button"
-                  >
-                    Use local workspace
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-            {missionLaunchShortcuts.length > 0 ? (
-              <div className="mission-launch-shortcuts" aria-label="Copyable mission launch shortcuts">
-                <span>Copyable starts</span>
-                {missionLaunchShortcuts.slice(0, 3).map(item => (
-                  <article key={`launch-shortcut-${item.workspaceId || item.workspaceName}`}>
-                    <strong>{item.workspaceName || "Workspace"}</strong>
-                    <p>{item.summary || "Reopen this mission launcher with project defaults."}</p>
-                    <div>
-                      <ActionButton onClick={() => copyContextValue(item.urlPath || "/control?launch=mission")} type="button">
-                        Copy URL
-                      </ActionButton>
-                      <ActionButton onClick={() => copyContextValue(item.cliCommand || "")} type="button">
-                        Copy command
-                      </ActionButton>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            ) : null}
-          </div>
-
-          <details className="mission-advanced-controls">
-            <summary>
-              <span>Advanced launch controls</span>
-              <em>Workspace, runtime override, model, budget, and custom checks</em>
-            </summary>
-          <div className="field-row">
             <Field label="Workspace">
               <select
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, workspaceId: event.target.value }))
-                }
-                value={missionForm.workspaceId}
+                onChange={event => setMissionForm(current => ({ ...current, workspaceId: event.target.value }))}
+                value={missionForm.workspaceId || ""}
               >
+                <option value="">Select a workspace</option>
                 {workspaces.map(item => (
                   <option key={item.workspace_id} value={item.workspace_id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Runtime">
-              <select
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, runtime: event.target.value }))
-                }
-                value={missionForm.runtime}
-              >
-                <option value="hermes">Hermes</option>
-              </select>
-            </Field>
-          </div>
-          <div className="mission-launch-recommendation" aria-label="Contextual runtime recommendation">
-            <span>Recommended route</span>
-            <strong>{titleizeToken(launchRecommendation.runtime)} · {launchRecommendation.taskLabel}</strong>
-            <p>{launchRecommendation.reason}</p>
-            <p>{launchRecommendation.modelProvider} / {launchRecommendation.model} · {launchRecommendation.modelReason}</p>
-            <div className="mission-launch-beginner-proof" data-beginner-launch-proof="true">
-              <strong>Beginner launch proof checklist</strong>
-              <p>1. Hermes remains the harness. 2. MiniMax-M3 is selected for frontend/design execution when recommended. 3. Completion requires runtime output, artifact/Workbench proof, and notification receipt rows from live NAS data.</p>
-            </div>
-            <div className={`mission-launch-route-trust ${toneClass(launchRecommendation.routeTrust?.status === "proven" ? "good" : "warn")}`.trim()}>
-              <span>Outcome-trend confidence · {titleizeToken(launchRecommendation.routeTrust?.status || "sampling")}</span>
-              <strong>{Math.round(launchRecommendation.routeTrust?.confidence || launchRecommendation.confidence || 0)}%</strong>
-              <p>
-                {launchRecommendation.routeTrust?.operatorValueSamples || 0}/{launchRecommendation.routeTrust?.requiredOperatorValueSamples || 0} value samples · {launchRecommendation.routeTrust?.routeSamples || 0} route samples
-              </p>
-              <p>{launchRecommendation.routeTrust?.nextAction}</p>
-            </div>
-            {launchRecommendation.routeTrust?.sampleMissionUrlPath || launchRecommendation.routeTrust?.sampleMissionCliCommand ? (
-              <div className="mission-launch-route-trust-actions">
-                {launchRecommendation.routeTrust?.sampleMissionUrlPath ? (
-                  <ActionButton onClick={() => copyContextValue(launchRecommendation.routeTrust.sampleMissionUrlPath)} type="button">
-                    Copy trust URL
-                  </ActionButton>
-                ) : null}
-                {launchRecommendation.routeTrust?.sampleMissionCliCommand ? (
-                  <ActionButton onClick={() => copyContextValue(launchRecommendation.routeTrust.sampleMissionCliCommand)} type="button">
-                    Copy trust command
-                  </ActionButton>
-                ) : null}
-              </div>
-            ) : null}
-            {launchRecommendation.selectedRuntimeDiffers ? (
-              <p>Selected runtime differs from the recommendation.</p>
-            ) : null}
-          </div>
-
-          <div className="field-row">
-            <Field label="Run mode">
-              <select
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, mode: event.target.value }))
-                }
-                value={missionForm.mode}
-              >
-                <option value="Autopilot">Autopilot</option>
-                <option value="Focus">Focus</option>
-                <option value="Deep Run">Deep Run</option>
-                <option value="Research">Research</option>
-              </select>
-            </Field>
-            <Field label="Profile">
-              <select
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, profile: event.target.value }))
-                }
-                value={missionForm.profile}
-              >
-                {(snapshot.profiles?.availableProfiles || ["beginner", "builder", "advanced"]).map(
-                  option => (
-                    <option key={option} value={option}>
-                      {titleizeToken(option)}
-                    </option>
-                  ),
-                )}
-              </select>
-            </Field>
-          </div>
-
-          <div className="field-row">
-            <Field label="Provider">
-              <select
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, modelProvider: event.target.value }))
-                }
-                value={missionForm.modelProvider}
-              >
-                {MODEL_PROVIDER_OPTIONS.map(option => (
-                  <option key={`mission-provider-${option.value}`} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Model">
-              <select
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, model: event.target.value }))
-                }
-                value={missionForm.model}
-              >
-                <option value="">Profile default</option>
-                {ROUTE_MODEL_OPTIONS.map(option => (
-                  <option key={`mission-model-${option}`} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Effort">
-              <select
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, modelEffort: event.target.value }))
-                }
-                value={normalizeRouteEffort(missionForm.modelEffort, "high")}
-              >
-                {MODEL_EFFORT_OPTIONS.map(option => (
-                  <option key={`mission-effort-${option.value}`} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Skill">
-              <select
-                aria-label="Mission skill"
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, selectedSkill: event.target.value }))
-                }
-                value={missionForm.selectedSkill}
-              >
-                {MISSION_SKILL_OPTIONS.map(option => (
-                  <option key={`mission-skill-secondary-${option.value}`} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Messages">
-              <select
-                aria-label="Mission message channel"
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, messageChannel: event.target.value }))
-                }
-                value={missionForm.messageChannel}
-              >
-                {MESSAGE_CHANNEL_OPTIONS.map(option => (
-                  <option key={`mission-channel-secondary-${option.value}`} value={option.value}>
-                    {option.label}
+                    {item.name || item.workspace_id}
                   </option>
                 ))}
               </select>
             </Field>
           </div>
-
-          <div className="field-row">
-            <Field label="Budget hours">
-              <input
-                min="1"
-                onChange={event =>
-                  setMissionForm(current => ({
-                    ...current,
-                    budgetHours: Number(event.target.value || 12),
-                  }))
-                }
-                type="number"
-                value={missionForm.budgetHours}
-              />
-            </Field>
-            <Field label="Run until">
-              <select
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, runUntil: event.target.value }))
-                }
-                value={missionForm.runUntil}
-              >
-                <option value="pause_on_failure">Pause on failure</option>
-                <option value="continue_until_blocked">Continue until blocked</option>
-              </select>
-            </Field>
-          </div>
-
-          <Field label="Stop after (minutes, optional)">
-            <input
-              min="0"
-              onChange={event =>
-                setMissionForm(current => ({
-                  ...current,
-                  relativeStopMinutes: event.target.value.replace(/[^\d]/g, ""),
-                }))
-              }
-              placeholder="Leave empty to use Budget hours only"
-              type="number"
-              value={missionForm.relativeStopMinutes}
-            />
-          </Field>
-
-          <Field label="Mission objective">
-            <textarea
-              data-mission-launch-objective="advanced"
-              onChange={event =>
-                setMissionForm(current => ({ ...current, objective: event.target.value }))
-              }
-              placeholder={missionObjectivePlaceholder(missionForm.profile)}
-              value={missionForm.objective}
-            />
-          </Field>
-
-          <Field label="Success checks">
-            <textarea
-              data-mission-launch-success-checks="true"
-              onChange={event =>
-                setMissionForm(current => ({ ...current, successChecks: event.target.value }))
-              }
-              placeholder={missionChecksPlaceholder(missionForm.profile)}
-              value={missionForm.successChecks}
-            />
-          </Field>
-          </details>
         </form>
       </Modal>
 
@@ -23655,40 +24854,6 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         </form>
       </Modal>
 
-      {surface !== "phone" && surface !== "agent" && surface !== "skills" && surface !== "browser" ? (
-        <NotificationStack
-          browserEnabled={browserNotifications.enabled}
-          browserPermission={browserNotifications.permission}
-          browserTestStatus={browserNotificationTestStatus}
-          collapsed={notificationStackCollapsed}
-          dismissedCount={dismissedNotificationIds.size}
-          expanded={notificationStackExpanded}
-          items={visibleNotificationItems}
-          notificationChannels={summarySnapshot.missionWatchdog?.supervisor?.notificationChannels || summarySnapshot.missionWatchdog?.notificationChannels || null}
-          onClearAll={clearVisibleNotifications}
-          onDismiss={dismissNotification}
-          onDisableBrowser={disableBrowserNotifications}
-          onEnableBrowser={requestBrowserNotifications}
-          onOpenMission={missionId =>
-            handleReferenceMissionSelect({
-              missionId,
-              nextSurface: "agent",
-              nextAgentScene: "run",
-              openBuilderDetail: false,
-            })
-          }
-          onProvisionWebPush={provisionWebPushSender}
-          onRegisterWebPush={ensureWebPushSubscription}
-          onRestoreDismissed={restoreDismissedNotifications}
-          onTestBrowser={testBrowserNotifications}
-          onToggleCollapsed={() => setNotificationStackCollapsed(current => !current)}
-          onToggleExpanded={() => setNotificationStackExpanded(current => !current)}
-          overnightDigest={visibleOvernightDigest}
-          performance={summarySnapshot.performance}
-          surface={surface}
-          webPushState={webPushState}
-        />
-      ) : null}
       <input
         ref={fileAttachmentInputRef}
         type="file"
@@ -24532,7 +25697,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                         value={selectedAgentRoute.model}
                       >
                         <option value="">Profile default</option>
-                        {ROUTE_MODEL_OPTIONS.map(option => (
+                        {routeModelOptions.map(option => (
                           <option key={`idle-model-${option}`} value={option}>
                             {option}
                           </option>
@@ -24732,6 +25897,110 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                   >
                     Launch next mission
                   </button>
+                </div>
+                <div
+                  className="builder-orchestration-strip"
+                  data-mission-orchestration="true"
+                  data-selected-mission-id={selectedMissionRow?.mission_id || ""}
+                >
+                  <div className="builder-orchestration-heading">
+                    <span>Mission orchestration</span>
+                    <strong>
+                      {selectedMissionRow?.title || selectedMissionRow?.objective || "Select a mission"}
+                    </strong>
+                    <p>Isolated worktrees run in parallel; sibling missions share read-only intent and interface observations.</p>
+                  </div>
+                  <div className="builder-orchestration-controls">
+                    <label>
+                      <span>Agents</span>
+                      <input
+                        aria-label="Parallel agents"
+                        max="8"
+                        min="1"
+                        onChange={event =>
+                          setOrchestrationDraft(current => ({
+                            ...current,
+                            parallelAgents: Math.max(1, Math.min(8, Number(event.target.value || 1))),
+                          }))
+                        }
+                        type="number"
+                        value={orchestrationDraft.parallelAgents}
+                      />
+                    </label>
+                    <label>
+                      <span>Observations</span>
+                      <input
+                        aria-label="Mission observations"
+                        max="24"
+                        min="1"
+                        onChange={event =>
+                          setOrchestrationDraft(current => ({
+                            ...current,
+                            observationCount: Math.max(1, Math.min(24, Number(event.target.value || 1))),
+                          }))
+                        }
+                        type="number"
+                        value={orchestrationDraft.observationCount}
+                      />
+                    </label>
+                    <label>
+                      <span>Merge</span>
+                      <select
+                        aria-label="Mission merge policy"
+                        onChange={event =>
+                          setOrchestrationDraft(current => ({ ...current, mergePolicy: event.target.value }))
+                        }
+                        value={orchestrationDraft.mergePolicy}
+                      >
+                        <option value="best_score">Best result</option>
+                        <option value="consensus">Consensus</option>
+                        <option value="risk_averse">Risk averse</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>Sibling awareness</span>
+                      <select
+                        aria-label="Cross mission awareness"
+                        onChange={event =>
+                          setOrchestrationDraft(current => ({
+                            ...current,
+                            crossMissionAwareness: event.target.value,
+                          }))
+                        }
+                        value={orchestrationDraft.crossMissionAwareness}
+                      >
+                        <option value="off">Off</option>
+                        <option value="observe">Observe</option>
+                        <option value="adapt">Observe + adapt</option>
+                      </select>
+                    </label>
+                    <button
+                      className="action-btn primary"
+                      disabled={!selectedMissionRow?.mission_id || orchestrationSaving || previewMode !== "live"}
+                      onClick={() => void saveMissionOrchestration()}
+                      type="button"
+                    >
+                      {orchestrationSaving ? "Saving…" : "Apply"}
+                    </button>
+                  </div>
+                  <div className="builder-orchestration-lanes" aria-label="Concurrent missions in this project">
+                    {orchestrationMissionRows.length > 0 ? (
+                      orchestrationMissionRows.map(item => (
+                        <button
+                          className={item.mission_id === selectedMissionRow?.mission_id ? "selected" : ""}
+                          key={`orchestration-${item.mission_id}`}
+                          onClick={() => selectLiveMission(item.mission_id, { nextSurface: "builder", actionLabel: "orchestration-strip" })}
+                          type="button"
+                        >
+                          <span>{titleizeToken(missionStatusValue(item) || "draft")}</span>
+                          <strong>{item.title || item.objective || item.mission_id}</strong>
+                          <em>{item.execution_scope?.isolated ? "isolated worktree" : "shared workspace"}</em>
+                        </button>
+                      ))
+                    ) : (
+                      <p>No started mission is available in this project.</p>
+                    )}
+                  </div>
                 </div>
               </section>
 
@@ -26818,6 +28087,44 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                       {agentLiveThreadProof.statusLabel}
                       {agentLiveThreadProof.progressValue != null ? ` · ${agentLiveThreadProof.progressValue}%` : ""}
                     </p>
+                    <p
+                      className="agent-current-phase"
+                      data-agent-current-phase="true"
+                      data-agent-current-phase-value={agentCurrentPhase}
+                      data-agent-current-phase-source={
+                        mission?.missionRun?.flightRecorder?.currentPhase
+                          ? "flight-recorder"
+                          : mission?.missionRun?.currentPhase
+                            ? "mission-run"
+                            : "mission-state"
+                      }
+                    >
+                      Current phase <strong>{titleizeToken(agentCurrentPhase)}</strong>
+                    </p>
+                  </div>
+                  <div className="agent-focused-task-navigator" data-agent-focused-task-navigator="true">
+                    <span>Focused task</span>
+                    {agentFocusedTaskRows.length > 0 ? (
+                      agentFocusedTaskRows.map((task, index) => (
+                        <button
+                          data-agent-focused-task={task.id}
+                          data-agent-focused-task-status={task.status}
+                          key={task.id}
+                          onClick={() =>
+                            prefillAgentInstruction(
+                              `Continue focused task ${index + 1}: ${task.title}. Keep proof attached and report blockers plainly.`,
+                              "agent:focused-task-navigator",
+                            )
+                          }
+                          type="button"
+                        >
+                          <strong>{task.title}</strong>
+                          <em>{titleizeToken(task.status || "pending")}</em>
+                        </button>
+                      ))
+                    ) : (
+                      <p data-agent-focused-task-empty="true">No focused task returned by the selected mission detail.</p>
+                    )}
                   </div>
                   {agentGoalProgress ? (
                     <details
@@ -26952,6 +28259,39 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                       Next
                       <strong>{firstViewNextActionDisplayLine(agentLiveThreadProof.nextAction)}</strong>
                     </span>
+                  </div>
+                  <div className="agent-proof-timeline" data-agent-proof-timeline="true">
+                    <span>Proof timeline</span>
+                    {agentProofTimelineRows.length > 0 ? (
+                      agentProofTimelineRows.map(item => (
+                        <article data-agent-proof-timeline-item={item.id} key={item.id}>
+                          <strong>{titleizeToken(item.phase)}</strong>
+                          <em>{titleizeToken(item.status)}</em>
+                          <p>{item.summary}</p>
+                        </article>
+                      ))
+                    ) : (
+                      <p data-agent-proof-timeline-empty="true">No mission-run receipts are attached yet.</p>
+                    )}
+                  </div>
+                  <div className="agent-supervision-rail" data-agent-supervision-rail="true">
+                    <span>NAS / PC / gaps</span>
+                    {agentCapacityRows.map(item => (
+                      <article data-agent-capacity-row={item.id} key={item.id}>
+                        <strong>{item.label}</strong>
+                        <em>{item.value}</em>
+                        <p>{item.detail}</p>
+                      </article>
+                    ))}
+                  </div>
+                  <div className="agent-morning-digest" data-agent-morning-digest="true">
+                    <span>Morning digest</span>
+                    {agentMorningDigestRows.map(item => (
+                      <article data-agent-morning-digest-row={item.id} key={item.id}>
+                        <strong>{item.label}</strong>
+                        <em>{item.value}</em>
+                      </article>
+                    ))}
                   </div>
                   <div
                     className={`agent-runtime-proof-actions tone-${selectedMissionProofOverride?.tone || runtimeProofLatest?.tone || "neutral"}`.trim()}
@@ -27763,7 +29103,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                         value={selectedAgentRoute.model}
                       >
                         <option value="">Profile default</option>
-                        {ROUTE_MODEL_OPTIONS.map(option => (
+                        {routeModelOptions.map(option => (
                           <option key={`agent-model-${option}`} value={option}>
                             {option}
                           </option>
@@ -28000,419 +29340,10 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           {previewMode === "live" && hasCommandBackend() ? (
             <div className="inline-actions">
               <ActionButton onClick={() => void handleReferencePickWorkspaceFolder()} type="button">
-                {hasTauriBackend() ? "Choose local folder" : "Browse available folders"}
+                Browse Neyvia folders
               </ActionButton>
             </div>
           ) : null}
-        </form>
-      </Modal>
-
-      <Modal
-        actions={
-          <ActionButton
-            disabled={launchMissionBlockedByStorage}
-            onClick={handleMissionSubmit}
-            type="submit"
-            variant="primary"
-          >
-            {launchMissionBlockedByStorage ? "NAS launch blocked" : "Launch mission"}
-          </ActionButton>
-        }
-        onClose={() => setShowMissionDialog(false)}
-        open={showMissionDialog}
-        summary="Write one goal, pick an active skill starter, and launch a proof-ready Hermes run."
-        title="Agent Live start"
-      >
-        <form className="dialog-form" onSubmit={handleMissionSubmit}>
-          <div className="mission-quickstart-panel" data-agent-live-start="true">
-            <div className="mission-guided-launch-path" data-beginner-guided-launch="true">
-              <article>
-                <span>01</span>
-                <strong>Write one objective</strong>
-                <p>Fluxio can choose workspace defaults, success proof, and the run budget from this goal.</p>
-              </article>
-              <article>
-                <span>02</span>
-                <strong>{titleizeToken(launchRecommendation.runtime)} supervises</strong>
-                <p>{launchRecommendation.reason}</p>
-              </article>
-              <article>
-                <span>03</span>
-                <strong>{launchRecommendation.model}</strong>
-                <p>{launchRecommendation.taskLabel}: {launchRecommendation.modelReason}</p>
-              </article>
-            </div>
-            <Field label="Start from goal">
-              <textarea
-                data-mission-launch-objective="quickstart"
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, objective: event.target.value }))
-                }
-                placeholder={missionObjectivePlaceholder(missionForm.profile)}
-                value={missionForm.objective}
-              />
-            </Field>
-            <div className="mission-quickstart-actions">
-              <span>
-                Agent Live starts here: Hermes launches the thread, selected skills stay attached, and proof is captured after the run produces real output.
-              </span>
-              <ActionButton
-                disabled={launchMissionBlockedByStorage}
-                onClick={handleMissionQuickstart}
-                type="button"
-                variant="primary"
-              >
-                {launchMissionBlockedByStorage ? "NAS launch blocked" : "Quick start"}
-              </ActionButton>
-            </div>
-            <div
-              className={`mission-launch-lane-status ${launchBlockedMissionCount > 0 ? (launchPrimaryBlockedMissionIsStaleVerifier ? "is-stale" : "is-blocked") : "is-clear"}`}
-              data-launch-mission-lane-status="true"
-              data-launch-blocked-mission-count={launchBlockedMissionCount}
-              data-launch-stale-verifier-blocker={launchPrimaryBlockedMissionIsStaleVerifier ? "true" : "false"}
-            >
-              <div>
-                <span>Mission lane</span>
-                <strong>
-                  {launchBlockedMissionCount > 0
-                    ? launchPrimaryBlockedMissionIsStaleVerifier
-                      ? `${launchBlockedMissionCount} stale verifier blocker${launchBlockedMissionCount === 1 ? "" : "s"}`
-                      : `${launchBlockedMissionCount} blocked mission${launchBlockedMissionCount === 1 ? "" : "s"}`
-                    : "Clear for new Hermes launches"}
-                </strong>
-                <p>
-                  {launchPrimaryBlockedMission
-                    ? `${launchBlockedMissionTitle}: ${launchBlockedMissionDetail}`
-                    : launchBlockedMissionDetail}
-                </p>
-              </div>
-              <div className="mission-launch-lane-actions">
-                {launchPrimaryBlockedMission ? (
-                  <ActionButton onClick={openLaunchBlockedMission} type="button">
-                    Open blocker
-                  </ActionButton>
-                ) : null}
-                {launchPrimaryBlockedMissionIsStaleVerifier ? (
-                  <ActionButton onClick={handleLaunchStaleVerifierCloseout} type="button" variant="primary">
-                    Close stale verifier
-                  </ActionButton>
-                ) : null}
-              </div>
-            </div>
-            <div className="mission-launch-route-decision" data-task-fit-route-decision="true">
-              <div>
-                <span>Task-fit route decision</span>
-                <strong>Planner, executor, verifier, and harness are chosen separately.</strong>
-              </div>
-              {asList(launchRecommendation.routeDecisionRows).map(row => (
-                <article key={`launch-route-decision-${row.role}`}>
-                  <span>{titleizeToken(row.role)}</span>
-                  <strong>{`${row.provider} / ${row.model}`}</strong>
-                  <p>{`${titleizeToken(row.effort || "high")} · ${row.reason}`}</p>
-                </article>
-              ))}
-            </div>
-            <div className="mission-launch-readiness" data-live-launch-readiness="true">
-              <article className={launchProviderReady ? "is-ready" : "is-blocked"}>
-                <span>Provider auth</span>
-                <strong>{launchProviderName} {launchProviderReady ? "ready" : "needs setup"}</strong>
-                <p>{launchProviderAuthPath}</p>
-              </article>
-              <article
-                className={launchProviderReady ? "is-ready" : "is-warn"}
-                data-provider-admission-truth="true"
-              >
-                <span>Admission vs quota</span>
-                <strong>{launchProviderAdmissionLabel}</strong>
-                <p>{launchProviderQuotaDetail}</p>
-              </article>
-              <article className={launchBrowserNotificationReady ? "is-ready" : "is-warn"}>
-                <span>Browser notifications</span>
-                <strong>{launchBrowserNotificationStatus}</strong>
-                <p>{launchBrowserNotificationDetail}</p>
-                {!launchBrowserNotificationReady && browserNotificationPermissionState !== "unsupported" ? (
-                  <button
-                    className="action-btn secondary mission-launch-readiness-action"
-                    onClick={requestBrowserNotifications}
-                    type="button"
-                  >
-                    Enable notifications
-                  </button>
-                ) : null}
-              </article>
-              <article
-                className={launchNasStorageBlocked ? "is-blocked" : launchNasStorageUnverified ? "is-warn" : "is-ready"}
-                data-launch-nas-storage-pressure="true"
-                data-launch-nas-storage-unverified={launchNasStorageUnverified ? "true" : "false"}
-              >
-                <span>NAS storage</span>
-                <strong>{launchNasStorageStatus}</strong>
-                <p>{launchNasStorageDetail}</p>
-              </article>
-              <article
-                className={launchArtifactRepairBlocked ? "is-blocked" : "is-ready"}
-                data-launch-artifact-repair-gate="true"
-                data-launch-artifact-repair-can-resume={launchArtifactRepairCanResume ? "true" : "false"}
-              >
-                <span>Artifact proof</span>
-                <strong>{launchArtifactRepairStatus}</strong>
-                <p>{launchArtifactRepairDetail}</p>
-              </article>
-            </div>
-            <div className="mission-starter-templates" data-mission-starter-templates="true">
-              <span>Skill starters</span>
-              {MISSION_STARTER_TEMPLATES.map(renderMissionStarterTemplate)}
-            </div>
-            {launchMissionBlockedByStorage ? (
-              <div className="mission-launch-blocked-note" data-launch-storage-block-note="true">
-                <span>{launchMissionStorageBlockReason}</span>
-                {launchCanSwitchToLocalWorkspace ? (
-                  <button
-                    data-launch-local-fallback="true"
-                    onClick={() => {
-                      setSelectedWorkspaceId(launchLocalFallbackWorkspace.workspace_id);
-                      setMissionForm(current => ({
-                        ...current,
-                        workspaceId: launchLocalFallbackWorkspace.workspace_id,
-                      }));
-                    }}
-                    type="button"
-                  >
-                    Use local workspace
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-            {missionLaunchShortcuts.length > 0 ? (
-              <div className="mission-launch-shortcuts" aria-label="Copyable mission launch shortcuts">
-                <span>Copyable starts</span>
-                {missionLaunchShortcuts.slice(0, 3).map(item => (
-                  <article key={`launch-shortcut-${item.workspaceId || item.workspaceName}`}>
-                    <strong>{item.workspaceName || "Workspace"}</strong>
-                    <p>{item.summary || "Reopen this mission launcher with project defaults."}</p>
-                    <div>
-                      <ActionButton onClick={() => copyContextValue(item.urlPath || "/control?launch=mission")} type="button">
-                        Copy URL
-                      </ActionButton>
-                      <ActionButton onClick={() => copyContextValue(item.cliCommand || "")} type="button">
-                        Copy command
-                      </ActionButton>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            ) : null}
-          </div>
-
-          <details className="mission-advanced-controls">
-            <summary>
-              <span>Advanced launch controls</span>
-              <em>Workspace, runtime override, model, budget, and custom checks</em>
-            </summary>
-          <div className="field-row">
-            <Field label="Workspace">
-              <select
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, workspaceId: event.target.value }))
-                }
-                value={missionForm.workspaceId}
-              >
-                {workspaces.map(item => (
-                  <option key={item.workspace_id} value={item.workspace_id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Runtime">
-              <select
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, runtime: event.target.value }))
-                }
-                value={missionForm.runtime}
-              >
-                <option value="hermes">Hermes</option>
-              </select>
-            </Field>
-          </div>
-          <div className="mission-launch-recommendation" aria-label="Contextual runtime recommendation">
-            <span>Recommended route</span>
-            <strong>{titleizeToken(launchRecommendation.runtime)} · {launchRecommendation.taskLabel}</strong>
-            <p>{launchRecommendation.reason}</p>
-            <p>{launchRecommendation.modelProvider} / {launchRecommendation.model} · {launchRecommendation.modelReason}</p>
-            <div className="mission-launch-beginner-proof" data-beginner-launch-proof="true">
-              <strong>Beginner launch proof checklist</strong>
-              <p>1. Hermes remains the harness. 2. MiniMax-M3 is selected for frontend/design execution when recommended. 3. Completion requires runtime output, artifact/Workbench proof, and notification receipt rows from live NAS data.</p>
-            </div>
-            <div className={`mission-launch-route-trust ${toneClass(launchRecommendation.routeTrust?.status === "proven" ? "good" : "warn")}`.trim()}>
-              <span>Outcome-trend confidence · {titleizeToken(launchRecommendation.routeTrust?.status || "sampling")}</span>
-              <strong>{Math.round(launchRecommendation.routeTrust?.confidence || launchRecommendation.confidence || 0)}%</strong>
-              <p>
-                {launchRecommendation.routeTrust?.operatorValueSamples || 0}/{launchRecommendation.routeTrust?.requiredOperatorValueSamples || 0} value samples · {launchRecommendation.routeTrust?.routeSamples || 0} route samples
-              </p>
-              <p>{launchRecommendation.routeTrust?.nextAction}</p>
-            </div>
-            {launchRecommendation.routeTrust?.sampleMissionUrlPath || launchRecommendation.routeTrust?.sampleMissionCliCommand ? (
-              <div className="mission-launch-route-trust-actions">
-                {launchRecommendation.routeTrust?.sampleMissionUrlPath ? (
-                  <ActionButton onClick={() => copyContextValue(launchRecommendation.routeTrust.sampleMissionUrlPath)} type="button">
-                    Copy trust URL
-                  </ActionButton>
-                ) : null}
-                {launchRecommendation.routeTrust?.sampleMissionCliCommand ? (
-                  <ActionButton onClick={() => copyContextValue(launchRecommendation.routeTrust.sampleMissionCliCommand)} type="button">
-                    Copy trust command
-                  </ActionButton>
-                ) : null}
-              </div>
-            ) : null}
-            {launchRecommendation.selectedRuntimeDiffers ? (
-              <p>Selected runtime differs from the recommendation.</p>
-            ) : null}
-          </div>
-
-          <div className="field-row">
-            <Field label="Run mode">
-              <select
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, mode: event.target.value }))
-                }
-                value={missionForm.mode}
-              >
-                <option value="Autopilot">Autopilot</option>
-                <option value="Focus">Focus</option>
-                <option value="Deep Run">Deep Run</option>
-                <option value="Research">Research</option>
-              </select>
-            </Field>
-            <Field label="Profile">
-              <select
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, profile: event.target.value }))
-                }
-                value={missionForm.profile}
-              >
-                {(snapshot.profiles?.availableProfiles || ["beginner", "builder", "advanced"]).map(
-                  option => (
-                    <option key={option} value={option}>
-                      {titleizeToken(option)}
-                    </option>
-                  ),
-                )}
-              </select>
-            </Field>
-          </div>
-
-          <div className="field-row">
-            <Field label="Provider">
-              <select
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, modelProvider: event.target.value }))
-                }
-                value={missionForm.modelProvider}
-              >
-                {MODEL_PROVIDER_OPTIONS.map(option => (
-                  <option key={`mission-reference-provider-${option.value}`} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Model">
-              <select
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, model: event.target.value }))
-                }
-                value={missionForm.model}
-              >
-                <option value="">Profile default</option>
-                {ROUTE_MODEL_OPTIONS.map(option => (
-                  <option key={`mission-reference-model-${option}`} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Effort">
-              <select
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, modelEffort: event.target.value }))
-                }
-                value={normalizeRouteEffort(missionForm.modelEffort, "high")}
-              >
-                {MODEL_EFFORT_OPTIONS.map(option => (
-                  <option key={`mission-reference-effort-${option.value}`} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </Field>
-          </div>
-
-          <div className="field-row">
-            <Field label="Budget hours">
-              <input
-                min="1"
-                onChange={event =>
-                  setMissionForm(current => ({
-                    ...current,
-                    budgetHours: Number(event.target.value || 12),
-                  }))
-                }
-                type="number"
-                value={missionForm.budgetHours}
-              />
-            </Field>
-            <Field label="Run until">
-              <select
-                onChange={event =>
-                  setMissionForm(current => ({ ...current, runUntil: event.target.value }))
-                }
-                value={missionForm.runUntil}
-              >
-                <option value="pause_on_failure">Pause on failure</option>
-                <option value="continue_until_blocked">Continue until blocked</option>
-              </select>
-            </Field>
-          </div>
-
-          <Field label="Stop after (minutes, optional)">
-            <input
-              min="0"
-              onChange={event =>
-                setMissionForm(current => ({
-                  ...current,
-                  relativeStopMinutes: event.target.value.replace(/[^\d]/g, ""),
-                }))
-              }
-              placeholder="Leave empty to use Budget hours only"
-              type="number"
-              value={missionForm.relativeStopMinutes}
-            />
-          </Field>
-
-          <Field label="Mission objective">
-            <textarea
-              data-mission-launch-objective="advanced"
-              onChange={event =>
-                setMissionForm(current => ({ ...current, objective: event.target.value }))
-              }
-              placeholder={missionObjectivePlaceholder(missionForm.profile)}
-              value={missionForm.objective}
-            />
-          </Field>
-
-          <Field label="Success checks">
-            <textarea
-              data-mission-launch-success-checks="true"
-              onChange={event =>
-                setMissionForm(current => ({ ...current, successChecks: event.target.value }))
-              }
-              placeholder={missionChecksPlaceholder(missionForm.profile)}
-              value={missionForm.successChecks}
-            />
-          </Field>
-          </details>
         </form>
       </Modal>
 
@@ -28448,41 +29379,6 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           </Field>
         </form>
       </Modal>
-
-      {surface !== "phone" && surface !== "agent" && surface !== "skills" && surface !== "browser" ? (
-        <NotificationStack
-          browserEnabled={browserNotifications.enabled}
-          browserPermission={browserNotifications.permission}
-          browserTestStatus={browserNotificationTestStatus}
-          collapsed={notificationStackCollapsed}
-          dismissedCount={dismissedNotificationIds.size}
-          expanded={notificationStackExpanded}
-          items={visibleNotificationItems}
-          notificationChannels={summarySnapshot.missionWatchdog?.supervisor?.notificationChannels || summarySnapshot.missionWatchdog?.notificationChannels || null}
-          onClearAll={clearVisibleNotifications}
-          onDismiss={dismissNotification}
-          onDisableBrowser={disableBrowserNotifications}
-          onEnableBrowser={requestBrowserNotifications}
-          onOpenMission={missionId =>
-            handleReferenceMissionSelect({
-              missionId,
-              nextSurface: "agent",
-              nextAgentScene: "run",
-              openBuilderDetail: false,
-            })
-          }
-          onProvisionWebPush={provisionWebPushSender}
-          onRegisterWebPush={ensureWebPushSubscription}
-          onRestoreDismissed={restoreDismissedNotifications}
-          onTestBrowser={testBrowserNotifications}
-          onToggleCollapsed={() => setNotificationStackCollapsed(current => !current)}
-          onToggleExpanded={() => setNotificationStackExpanded(current => !current)}
-          overnightDigest={visibleOvernightDigest}
-          performance={summarySnapshot.performance}
-          surface={surface}
-          webPushState={webPushState}
-        />
-      ) : null}
       <ToastHost items={toasts} />
     </div>
   );

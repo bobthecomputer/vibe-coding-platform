@@ -1,0 +1,4 @@
+blake3<2,>=1.0.9
+cryptography<50,>=49.0.0
+ddgs<10,>=9.14
+jsonschema<5,>=4.23

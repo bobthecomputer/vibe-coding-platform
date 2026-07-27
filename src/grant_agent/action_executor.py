@@ -295,6 +295,7 @@ class HybridExecutionAdapter(ExecutionAdapter):
             "git_status",
             "git_diff",
             "test_run",
+            "native_tool",
             "runtime_delegate",
         ]
         approval_required = ["git_commit", "shell_command"]
@@ -432,7 +433,8 @@ class HybridExecutionAdapter(ExecutionAdapter):
         execution_policy: ExecutionPolicy,
         route_configs: list[dict] | list[ModelRouteConfig] | None = None,
     ) -> ActionProposal:
-        step_text = f"{step.title} {step.description}".lower()
+        raw_step_text = f"{step.title} {step.description}"
+        step_text = raw_step_text.lower()
         lowered = f"{step_text} {objective}".lower()
         action_id = f"action_{uuid.uuid4().hex[:10]}"
         event_id = f"evt_{uuid.uuid4().hex[:10]}"
@@ -522,6 +524,75 @@ class HybridExecutionAdapter(ExecutionAdapter):
                 reason="The planner should inspect actual repo state before branching into more work.",
                 execution_scope=execution_scope,
                 execution_policy=execution_policy,
+                mutability_class="read",
+            )
+
+        video_match = re.search(
+            r"(?P<path>(?:[A-Za-z]:[\\/]|/)[^\r\n\"']+?\.(?:mp4|mov|mkv|webm|avi))(?=\s|$)",
+            raw_step_text,
+            flags=re.IGNORECASE,
+        )
+        if video_match and re.search(r"\b(?:analy[sz]e|review|digest|storyboard|scene)\b", lowered):
+            video_path = video_match.group("path").strip()
+            return self._proposal(
+                action_id=action_id,
+                event_id=event_id,
+                kind="native_tool",
+                title=f"Build video evidence for {step.title}",
+                step=step,
+                reason="The native video digest produces sampled frames, scene evidence, and a manifest.",
+                execution_scope=execution_scope,
+                execution_policy=execution_policy,
+                args={
+                    "tool": "video.digest",
+                    "arguments": {"path": video_path},
+                },
+                mutability_class="verify",
+            )
+
+        screenshot_request = re.search(
+            r"\b(?:capture|take|create|make)\b.*\b(?:screenshot|visual proof)\b"
+            r"|\b(?:screenshot|visual proof)\b",
+            lowered,
+        )
+        if screenshot_request:
+            url_match = re.search(r"\b(?:https?|file)://[^\s)\]}>\"']+", lowered)
+            if url_match:
+                return self._proposal(
+                    action_id=action_id,
+                    event_id=event_id,
+                    kind="native_tool",
+                    title=f"Capture preview proof for {step.title}",
+                    step=step,
+                    reason="A native preview capture produces real, receipted visual evidence.",
+                    execution_scope=execution_scope,
+                    execution_policy=execution_policy,
+                    args={
+                        "tool": "preview.screenshot",
+                        "arguments": {"url": url_match.group(0).rstrip(".,;")},
+                    },
+                    mutability_class="verify",
+                )
+
+        if re.search(r"\b(?:ui|interface|ux)\b.*\binspiration\b|\binspiration\b.*\b(?:ui|interface|ux)\b", lowered):
+            return self._proposal(
+                action_id=action_id,
+                event_id=event_id,
+                kind="native_tool",
+                title=f"Research visual references for {step.title}",
+                step=step,
+                reason="The native inspiration tool returns traceable visual references before implementation.",
+                execution_scope=execution_scope,
+                execution_policy=execution_policy,
+                args={
+                    "tool": "ui.inspiration.search",
+                    "arguments": {
+                        "query": objective.strip() or step.title,
+                        "surface": step.title,
+                        "platform": "desktop web app",
+                        "limit": 8,
+                    },
+                },
                 mutability_class="read",
             )
 
@@ -678,6 +749,53 @@ class HybridExecutionAdapter(ExecutionAdapter):
                 payload={"targetPath": str(target)},
                 target_path=str(target),
                 result_summary="File read completed.",
+            )
+
+        if proposal.kind == "native_tool":
+            from .native_tools import NativeToolRegistry
+
+            tool_name = str(proposal.args.get("tool") or "").strip()
+            arguments = dict(proposal.args.get("arguments") or {})
+            try:
+                registry = NativeToolRegistry(execution_root)
+                tool_schema = dict(
+                    (registry.describe(tool_name).get("inputSchema") or {}).get(
+                        "properties"
+                    )
+                    or {}
+                )
+                timeout_schema = tool_schema.get("timeoutSeconds")
+                if isinstance(timeout_schema, dict):
+                    requested_timeout = int(
+                        arguments.get("timeoutSeconds") or timeout_seconds
+                    )
+                    bounded_timeout = min(requested_timeout, int(timeout_seconds))
+                    bounded_timeout = max(
+                        int(timeout_schema.get("minimum") or 1),
+                        min(
+                            bounded_timeout,
+                            int(timeout_schema.get("maximum") or bounded_timeout),
+                        ),
+                    )
+                    arguments["timeoutSeconds"] = bounded_timeout
+                receipt = registry.call(tool_name, arguments)
+            except Exception as exc:
+                return _completed_record(
+                    record,
+                    start,
+                    ok=False,
+                    error=str(exc),
+                    result_summary=f"Native tool {tool_name or 'request'} failed.",
+                )
+            return _completed_record(
+                record,
+                start,
+                ok=bool(receipt.get("ok")),
+                stdout=json.dumps(receipt, indent=2),
+                error=str(receipt.get("error") or ""),
+                payload={"receipt": receipt},
+                changed_files=_git_changed_files(execution_root),
+                result_summary=f"Native tool {tool_name} completed.",
             )
 
         if proposal.kind in {"file_write", "file_patch"}:
@@ -1110,6 +1228,7 @@ def normalize_execution_policy(policy: ExecutionPolicy) -> ExecutionPolicy:
         "git_status",
         "git_diff",
         "test_run",
+        "native_tool",
     }
     approval_required = {"git_commit", "shell_command"}
     if policy.delegation_aggressiveness != "low":
@@ -1180,6 +1299,7 @@ def execute_action(
     execution_policy: ExecutionPolicy | None = None,
     timeout_seconds: int = 90,
     approval_override: bool = False,
+    autonomy_lease_id: str = "",
 ) -> ActionExecutionRecord:
     execution_scope = _with_execution_truth(
         execution_scope
@@ -1190,7 +1310,31 @@ def execute_action(
         )
     )
     execution_policy = execution_policy or build_execution_policy("builder")
-    return DEFAULT_EXECUTION_ADAPTER.execute(
+    autonomy_decision: dict[str, object] | None = None
+    if autonomy_lease_id and proposal.requires_approval and not approval_override:
+        from .crashproof import CrashProofStore
+
+        target = Path(proposal.target_path) if proposal.target_path else Path(execution_scope.execution_root or workspace_root)
+        if not target.is_absolute():
+            target = Path(execution_scope.execution_root or workspace_root) / target
+        autonomy_context = {
+            "path": str(target.resolve()),
+            "destructive": proposal.mutability_class == "destructive" or proposal.risk_level == "high",
+            "publicCommunication": bool(proposal.args.get("publicCommunication", False)),
+            "spend": float(proposal.args.get("spend", 0) or 0),
+            "domain": str(proposal.args.get("domain") or ""),
+        }
+        try:
+            autonomy_decision = CrashProofStore(workspace_root).autonomy_allows(
+                autonomy_lease_id,
+                action=proposal.kind,
+                context=autonomy_context,
+            )
+        except KeyError:
+            autonomy_decision = {"allowed": False, "reason": "lease_not_found"}
+        approval_override = bool(autonomy_decision.get("allowed"))
+
+    record = DEFAULT_EXECUTION_ADAPTER.execute(
         proposal=proposal,
         workspace_root=workspace_root,
         execution_scope=execution_scope,
@@ -1198,6 +1342,17 @@ def execute_action(
         timeout_seconds=timeout_seconds,
         approval_override=approval_override,
     )
+    if autonomy_decision is not None:
+        reason = str(autonomy_decision.get("reason") or "unknown")
+        if autonomy_decision.get("allowed"):
+            record.gate.approved_by = f"autonomy:{autonomy_lease_id}"
+            record.gate.resolved_at = utc_now_iso()
+            record.gate.reason = "Approved by the active scoped N-E-Y-V-I-A autonomy lease."
+            record.result.payload.setdefault("autonomyLeaseId", autonomy_lease_id)
+        else:
+            record.gate.reason = f"Autonomy lease did not authorize this action: {reason}."
+            record.result.payload.update({"autonomyLeaseId": autonomy_lease_id, "autonomyDenialReason": reason})
+    return record
 
 
 def cleanup_execution_scope(execution_scope: ExecutionScope | None) -> dict[str, object]:

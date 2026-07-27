@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    vibe_coding_platform_lib::run();
+    neyvia_desktop_lib::run();
 }

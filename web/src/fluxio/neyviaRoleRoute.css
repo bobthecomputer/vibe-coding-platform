@@ -1,0 +1,209 @@
+/* Missing stylesheet for the orchestration role-route chooser.
+   `.fluxos-role-route-chooser` and every one of its children shipped with no CSS
+   at all, so the markup fell back to inline layout and rendered as run-together
+   text: "OrchestrationConfigure the agent teamRuntime, provider, model, and
+   reasoning are saved per role." Each role pill did the same, collapsing role,
+   model, provider and effort into one unreadable string.
+
+   The fix is layout, not decoration: the elements already carry the right
+   semantics — a label, a heading, a description — they were simply never told to
+   stack. */
+
+.fluxos-role-route-chooser {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--neyvia-text, #f2efe8) 10%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--neyvia-text, #f2efe8) 2.5%, transparent);
+}
+
+/* —— header —— */
+
+.fluxos-role-route-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* The three lines that were running together. */
+.fluxos-role-route-head > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.fluxos-role-route-head > div:first-child > span {
+  font-size: 10.5px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--neyvia-text, #f2efe8) 46%, transparent);
+}
+
+.fluxos-role-route-head > div:first-child > strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--neyvia-text, #f2efe8);
+}
+
+.fluxos-role-route-head > div:first-child > small {
+  font-size: 12px;
+  line-height: 1.45;
+  color: color-mix(in srgb, var(--neyvia-text, #f2efe8) 60%, transparent);
+}
+
+.fluxos-role-route-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fluxos-orchestration-layout-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--neyvia-text, #f2efe8) 6%, transparent);
+}
+
+.fluxos-orchestration-layout-switch > button {
+  padding: 4px 11px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: color-mix(in srgb, var(--neyvia-text, #f2efe8) 62%, transparent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.fluxos-orchestration-layout-switch > button.active {
+  background: color-mix(in srgb, var(--neyvia-text, #f2efe8) 12%, transparent);
+  color: var(--neyvia-text, #f2efe8);
+  font-weight: 500;
+}
+
+/* The help control had its glyph pressed against its label. */
+.fluxos-orchestration-help,
+.fluxos-orchestration-close {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--neyvia-text, #f2efe8) 12%, transparent);
+  border-radius: 7px;
+  background: transparent;
+  color: color-mix(in srgb, var(--neyvia-text, #f2efe8) 70%, transparent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.fluxos-orchestration-help > svg,
+.fluxos-orchestration-close > svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+/* —— role pills —— */
+
+.fluxos-role-route-pills {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+  gap: 8px;
+}
+
+.fluxos-role-route-pills > button {
+  /* Grid rather than inline, so role / model / provider read as three lines
+     instead of one run-together string. */
+  display: grid;
+  gap: 1px;
+  padding: 8px 11px;
+  text-align: left;
+  border: 1px solid color-mix(in srgb, var(--neyvia-text, #f2efe8) 11%, transparent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--neyvia-text, #f2efe8) 3%, transparent);
+  color: var(--neyvia-text, #f2efe8);
+  font: inherit;
+  cursor: pointer;
+  min-width: 0;
+  transition:
+    border-color var(--neyvia-motion-fast, 160ms) var(--neyvia-motion-ease-out, ease),
+    background var(--neyvia-motion-fast, 160ms) var(--neyvia-motion-ease-out, ease);
+}
+
+.fluxos-role-route-pills > button:hover {
+  border-color: color-mix(in srgb, var(--neyvia-text, #f2efe8) 22%, transparent);
+}
+
+.fluxos-role-route-pills > button.active {
+  border-color: color-mix(in srgb, var(--neyvia-accent, #d6a84f) 42%, transparent);
+  background: color-mix(in srgb, var(--neyvia-accent, #d6a84f) 9%, transparent);
+}
+
+.fluxos-role-route-pills > button > span {
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--neyvia-text, #f2efe8) 50%, transparent);
+}
+
+.fluxos-role-route-pills > button > strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.fluxos-role-route-pills > button > small {
+  font-size: 11px;
+  color: color-mix(in srgb, var(--neyvia-text, #f2efe8) 55%, transparent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* —— editor —— */
+
+.fluxos-role-route-editor {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--neyvia-text, #f2efe8) 8%, transparent);
+}
+
+.fluxos-role-route-editor label,
+.fluxos-role-route-editor > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.fluxos-role-route-editor span {
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--neyvia-text, #f2efe8) 52%, transparent);
+}
+
+.fluxos-role-route-editor select,
+.fluxos-role-route-editor input {
+  padding: 6px 9px;
+  border: 1px solid color-mix(in srgb, var(--neyvia-text, #f2efe8) 14%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--neyvia-panel, #121415) 90%, transparent);
+  color: var(--neyvia-text, #f2efe8);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.fluxos-role-route-chooser.is-drawer {
+  max-height: min(70vh, 640px);
+  overflow-y: auto;
+}

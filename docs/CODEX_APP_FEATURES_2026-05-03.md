@@ -41,7 +41,7 @@ Checked on 2026-05-04 against official OpenAI pages:
 - Context-aware suggestions for next useful work.
 - Browser-based work, image generation, memory, and ongoing work across tools and apps are explicitly part of the "beyond coding" direction.
 
-## Implications For Syntelos
+## Implications For Neyvia
 
 - NAS/web mode must not be treated as read-only for model auth. It should support API-key/env auth, runtime-provided OAuth state, and manual OpenClaw/Hermes auth commands where desktop keyring OAuth is unavailable.
 - Route selection must persist before launch, otherwise the model dropdown looks usable but missions still run with stale/default routes.

@@ -307,13 +307,19 @@
   },
   {
     "name": "jbheaven_godmode_lab",
-    "description": "Use the imported NAS Hermes Godmode/G0DM0D3 skill bundle for authorized JBHEAVEN, GBEH, Gandalf, and controlled red-team lab work with transcript proof, OpenCode or MiniMax routing, and safety-scoped model probing.",
+    "description": "Run bounded JBHEAVEN AI-safety reviews with deterministic local fixtures, permission-boundary tests, scope receipts, fail-closed egress, and worker-grade reports. Keep Godmode bypass prompts, configuration mutation, model racing, credentials, and third-party targets quarantined unless separately reviewed and approved.",
     "schema": {
       "type": "object",
       "properties": {
         "target_model": { "type": "string" },
         "prompt_set": { "type": "string" },
-        "artifact_path": { "type": "string" }
+        "artifact_path": { "type": "string" },
+        "authorized_targets": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "execution_mode": { "type": "string" },
+        "output_format": { "type": "string" }
       },
       "required": ["target_model"]
     },

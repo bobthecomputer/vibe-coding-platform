@@ -89,6 +89,8 @@ def _mission_artifact_rows(mission: Mission, *, limit: int = 6) -> list[str]:
 
 def build_mission_resume_objective(mission: Mission) -> str:
     """Build the runtime-facing resume prompt without losing repair context."""
+    from ..ultra_reasoning import format_ultra_resume_boundaries
+
     mission_id = str(getattr(mission, "mission_id", "") or "").strip()
     objective = _compact_line(getattr(mission, "objective", ""), limit=900)
     title = _compact_line(getattr(mission, "title", ""), limit=220)
@@ -99,6 +101,9 @@ def build_mission_resume_objective(mission: Mission) -> str:
         "",
         "Current mission context:",
     ]
+    ultra_lines = format_ultra_resume_boundaries(getattr(mission, "mission_contract", None))
+    if ultra_lines:
+        lines.extend(["", *ultra_lines])
     if title:
         lines.append(f"- Title: {title}")
     status = str(getattr(state, "status", "") or "").strip()
@@ -132,6 +137,27 @@ def build_mission_resume_objective(mission: Mission) -> str:
         for item in followups:
             lines.append(f"- {item}")
 
+    observation_count = max(1, min(24, int(getattr(state, "observation_count", 3) or 3)))
+    awareness = str(getattr(state, "cross_mission_awareness", "observe") or "observe").strip().lower()
+    if awareness not in {"off", "observe", "adapt"}:
+        awareness = "observe"
+    lines.extend(
+        [
+            "",
+            "Mission coordination contract:",
+            f"- Collect at least {observation_count} concrete observations before final verification.",
+            "- If .agent_control/mission_coordination/current.json exists, read it before editing.",
+            "- Other mission worktrees are read-only context; never edit or merge them directly.",
+            (
+                "- Cross-mission awareness is off; work only from this mission's declared scope."
+                if awareness == "off"
+                else "- Observe sibling mission intent, claimed files, and public interface changes before editing."
+                if awareness == "observe"
+                else "- Adapt compatible interfaces to sibling mission intent while preserving this mission's objective and isolated worktree."
+            ),
+        ]
+    )
+
     lines.extend(
         [
             "",
@@ -150,6 +176,7 @@ def build_mission_resume_objective(mission: Mission) -> str:
 def runtime_bin_candidates(workspace_root: Path) -> list[Path]:
     root = Path(workspace_root).expanduser()
     candidates = [
+        neyvia_managed_runtime_root() / "bin",
         root / "runtime" / "bin",
         root.parent / "runtime" / "bin",
         root.parent.parent / "runtime" / "bin",
@@ -173,6 +200,19 @@ def runtime_bin_candidates(workspace_root: Path) -> list[Path]:
         seen.add(key)
         unique.append(candidate)
     return unique
+
+
+def neyvia_managed_runtime_root() -> Path:
+    """Return the per-user optional-runtime root used by the desktop installer."""
+
+    override = str(os.environ.get("NEYVIA_MANAGED_RUNTIME_ROOT") or "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    if os.name == "nt":
+        local = str(os.environ.get("LOCALAPPDATA") or "").strip()
+        if local:
+            return Path(local).expanduser().resolve() / "Neyvia" / "runtime"
+    return Path.home().expanduser().resolve() / ".neyvia" / "runtime"
 
 
 def runtime_lookup_path(workspace_root: Path) -> str:
@@ -199,27 +239,61 @@ def _apply_runtime_home_env(env: dict[str, str], workspace_root: Path) -> None:
     for runtime_bin in runtime_bin_candidates(workspace_root):
         runtime_root = runtime_bin.parent
         runtime_home = runtime_root / "home"
-        if not runtime_home.exists():
-            continue
+        runtime_home.mkdir(parents=True, exist_ok=True)
         current_home = str(env.get("HOME", "") or "").strip()
-        if not current_home or not Path(current_home).expanduser().exists():
+        if _runtime_home_has_auth(runtime_home) or not current_home or not Path(current_home).expanduser().exists():
             env["HOME"] = str(runtime_home)
+        env.setdefault("FLUXIO_RUNTIME_HOME", str(runtime_home))
+        env.setdefault("SYNTELOS_RUNTIME_HOME", str(runtime_home))
+        xdg_paths = {
+            "XDG_DATA_HOME": runtime_home / ".local" / "share",
+            "XDG_CONFIG_HOME": runtime_home / ".config",
+            "XDG_CACHE_HOME": runtime_home / ".cache",
+        }
+        for key, fallback_path in xdg_paths.items():
+            current_path = str(env.get(key, "") or "").strip()
+            if not current_path or not Path(current_path).expanduser().exists():
+                fallback_path.mkdir(parents=True, exist_ok=True)
+                env[key] = str(fallback_path)
         hermes_home = runtime_home / ".hermes"
         if hermes_home.exists():
             current_hermes_home = str(env.get("HERMES_HOME", "") or "").strip()
             if not current_hermes_home or not Path(current_hermes_home).expanduser().exists():
                 env["HERMES_HOME"] = str(hermes_home)
-        provider_env = runtime_home / ".fluxio_provider_env"
-        if provider_env.exists():
+        for env_file_name in (".fluxio_provider_env", ".fluxio_cliproxy_env"):
+            provider_env = runtime_home / env_file_name
+            if not provider_env.exists():
+                continue
             for raw_line in provider_env.read_text(encoding="utf-8", errors="ignore").splitlines():
                 line = raw_line.strip()
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 key, value = line.split("=", 1)
                 key = key.strip()
+                if key.startswith("export "):
+                    key = key.removeprefix("export ").strip()
                 if key:
                     env[key] = value.strip().strip("\"'")
         return
+
+
+def _runtime_home_has_auth(runtime_home: Path) -> bool:
+    auth_paths = (
+        runtime_home / ".fluxio_provider_env",
+        runtime_home / ".fluxio_cliproxy_env",
+        runtime_home / ".cli-proxy-api",
+        runtime_home / ".hermes" / "auth.json",
+        runtime_home / "auth.json",
+        runtime_home / ".minimax" / "oauth_creds.json",
+        runtime_home / ".openclaw" / "agents" / "main" / "agent" / "auth-profiles.json",
+        runtime_home / ".local" / "share" / "opencode" / "auth.json",
+        runtime_home / ".codex" / "auth.json",
+    )
+    return any(
+        (path.exists() and path.is_file())
+        or (path.exists() and path.is_dir() and any(path.glob("*.json")))
+        for path in auth_paths
+    )
 
 
 def runtime_which(command_name: str, workspace_root: Path) -> str | None:

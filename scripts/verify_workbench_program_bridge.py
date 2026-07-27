@@ -208,17 +208,15 @@ def run_runtime_flow(
             ]
     runtime_status = str(mission_state.get("status") or "").lower()
     queue_reason = str(mission_state.get("queue_reason") or "").strip()
-    handoff_proven = bool(detail) and (bool(runtime_events) or runtime_status in {"queued", "running", "pending"} or bool(queue_reason))
+    execution_proven = bool(detail) and bool(runtime_events)
     checks.append(
         make_check(
-            "runtime-handoff-proof-present",
-            handoff_proven,
+            "runtime-execution-proof-present",
+            execution_proven,
             (
                 "Mission detail includes runtime execution proof."
                 if runtime_events
-                else "Mission detail exposes an explicit scheduler handoff state."
-                if handoff_proven
-                else "Mission detail did not expose runtime execution or queue handoff proof yet."
+                else "Mission detail did not expose runtime execution proof yet."
             ),
             missionId=detail_mission_id,
             missionStatus=runtime_status,

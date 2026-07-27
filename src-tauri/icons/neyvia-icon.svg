@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Neyvia mountain road and north star</title>
+  <rect width="512" height="512" rx="112" fill="#031534"/>
+  <path d="M38 386 147 151l100 166-57 74H55Z" fill="#0b2c73"/>
+  <path d="m474 386-109-235-100 166 57 74h135Z" fill="#123f98"/>
+  <path d="m76 365 71-176 25 115-43 70Z" fill="#1f63dc" opacity=".82"/>
+  <path d="m436 365-71-176-25 115 43 70Z" fill="#1b58c7" opacity=".82"/>
+  <path d="M161 482c23-79 111-81 97-159-10-53-61-61-29-130-18 89 66 86 69 150 4 72-59 88-65 139Z" fill="#1f6fff"/>
+  <path d="M190 482c25-72 91-77 85-139-5-49-50-66-40-120 4 58 60 65 60 122 0 72-52 89-57 137Z" fill="#f8fbff"/>
+  <path d="m256 36 15 51 51 15-51 15-15 51-15-51-51-15 51-15Z" fill="#f5b94c"/>
+  <circle cx="256" cy="102" r="14" fill="#fff8dc"/>
+</svg>

@@ -1,6 +1,6 @@
 # OpenCodeGo Provider Setup
 
-Status: key-backed provider path wired for Fluxio/Syntelos.
+Status: key-backed provider path wired for Neyvia.
 
 ## Safe Key Storage
 

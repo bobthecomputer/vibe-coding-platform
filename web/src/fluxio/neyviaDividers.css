@@ -1,0 +1,115 @@
+/* Neyvia groups with spacing, weight and soft surfaces. Hairline rules are not
+   part of the product language: they multiplied across lists, drawers and
+   status sections until the interface looked like a spreadsheet. Card
+   outlines, input boundaries, focus rings and graph edges remain meaningful. */
+
+:where(
+  .fluxos-section-head,
+  .fluxos-top-strip,
+  .fluxos-composer-status,
+  .fluxos-message-trace,
+  .fluxos-message.dialogue-turn,
+  .fluxos-agent-first-view-path,
+  .fluxos-agent-bottom-route-summary,
+  .fluxos-agent-run-details,
+  .fluxos-agent-run-details-grid > article,
+  .fluxos-agent-runtime-proof-actions,
+  .agent-runtime-proof-actions,
+  .fluxos-agent-runtime-proof-button,
+  .agent-runtime-proof-button,
+  .fluxos-agent-runtime-proof-checklist article,
+  .agent-runtime-proof-checklist article,
+  .fluxos-agent-runtime-proof-coverage article,
+  .agent-runtime-proof-coverage article,
+  .fluxos-agent-diagnostics-shelf,
+  .fluxos-agent-proof-brief,
+  .fluxos-agent-proof-brief-metrics,
+  .agent-run-topbar,
+  .fluxos-goal-progress,
+  .agent-goal-progress,
+  .fluxos-goal-progress-panel,
+  .agent-goal-progress-panel,
+  .fluxos-goal-progress-step,
+  .agent-goal-progress-step,
+  .mission-starter-templates,
+  .mission-starter-templates > button,
+  .mission-launch-shortcuts,
+  .mission-launch-route-trust,
+  .builder-project-queue,
+  .builder-project-history,
+  .fluxos-builder-timeline-rows button,
+  .fluxos-browser-chrome,
+  .fluxos-browser-proof-strip,
+  .fluxos-tool-grid,
+  .fluxos-runtime-strip,
+  .fluxos-skill-library-row,
+  .fluxos-code-mod-skill-grid,
+  .fluxos-phone-notifications,
+  [data-phone-notification-card="true"],
+  .fluxos-phone-push-proof-grid article,
+  .fluxos-settings-nav,
+  .fluxos-settings-nav button,
+  .fluxos-settings-route-summary,
+  .fluxos-settings-fact-grid > article,
+  .fluxos-settings-route-grid > article,
+  .fluxos-settings-list > article,
+  .fluxos-settings-list > button,
+  .fluxos-settings-section-body > article,
+  .fluxos-settings-section-body > section,
+  .fluxos-live-command-rail-grid > article,
+  .fluxos-agent-notification-list > article,
+  .fluxos-beginner-guide-grid > article,
+  .fluxos-guided-step-list > article,
+  .fluxos-live-tutorial-steps > article,
+  .neyvia-critical-surface > *,
+  .neyvia-critical-updates,
+  .neyvia-critical-updates > *,
+  .neyvia-critical-disclosure,
+  .neyvia-approval-mode > *,
+  .neyvia-orchestration-canvas > .neyvia-orch-head,
+  .neyvia-orch-queue,
+  .neyvia-orch-queue > *,
+  .neyvia-orch-disclosure,
+  .neyvia-workflow-list > article,
+  .neyvia-context-atlas article,
+  .neyvia-focus-grid,
+  .neyvia-subagent-overview,
+  .neyvia-marketplace-head,
+  .neyvia-marketplace-evidence,
+  .neyvia-marketplace-evidence > *,
+  .neyvia-marketplace-actions,
+  .neyvia-marketplace-gate-heading,
+  .neyvia-marketplace-gate-list,
+  .neyvia-marketplace-gate-list > *,
+  .neyvia-marketplace-detail,
+  .neyvia-authored-check.is-final,
+  .neyvia-mcp-server-facts,
+  .neyvia-mcp-confirm,
+  .neyvia-office-suite-actions,
+  .neyvia-plan-operation-optional,
+  .neyvia-session-tool-pane-head,
+  .neyvia-session-tool-pane-benefits,
+  .neyvia-primary-runtime-services
+) {
+  border-top: 0 !important;
+  border-bottom: 0 !important;
+}
+
+/* Settings navigation and summary columns are separated by spacing and state
+   fill, never by full-height rules or one-pixel rails. */
+:where(
+  .fluxos-shell.surface-settings .fluxos-settings-nav,
+  .fluxos-shell.surface-settings .fluxos-settings-nav button,
+  .fluxos-shell.surface-settings .fluxos-settings-route-summary article,
+  .fluxos-shell.surface-settings .fluxos-settings-fact-grid article
+) {
+  border-left: 0 !important;
+  border-right: 0 !important;
+}
+
+/* Inputs that used to be single underlines become quiet, complete controls. */
+:where(.workspace-browser-path-shell input, .fluxos-browser-location input) {
+  border: 1px solid color-mix(in srgb, currentColor 10%, transparent) !important;
+  border-radius: 9px !important;
+  background: color-mix(in srgb, currentColor 4%, transparent) !important;
+}

@@ -13,7 +13,13 @@ from ..snapshot_cache import (
     save_persistent_snapshot_cache,
 )
 from .base import AgentRuntimeAdapter
+from .cursor import CursorRuntimeAdapter
 from .hermes import HermesRuntimeAdapter
+from .managed_cli import (
+    ClaudeCodeRuntimeAdapter,
+    GrokBuildRuntimeAdapter,
+    KimiCodeRuntimeAdapter,
+)
 from .openclaw import OpenClawRuntimeAdapter
 from .opencode import OpenCodeRuntimeAdapter
 
@@ -25,7 +31,15 @@ _RUNTIME_STATUS_CACHE: dict[str, tuple[float, list[RuntimeInstallStatus]]] = {}
 
 
 def runtime_adapters() -> list[AgentRuntimeAdapter]:
-    return [OpenClawRuntimeAdapter(), HermesRuntimeAdapter(), OpenCodeRuntimeAdapter()]
+    return [
+        OpenClawRuntimeAdapter(),
+        HermesRuntimeAdapter(),
+        OpenCodeRuntimeAdapter(),
+        CursorRuntimeAdapter(),
+        KimiCodeRuntimeAdapter(),
+        ClaudeCodeRuntimeAdapter(),
+        GrokBuildRuntimeAdapter(),
+    ]
 
 
 def runtime_adapter_map() -> dict[str, AgentRuntimeAdapter]:
@@ -109,3 +123,4 @@ def detect_runtime_statuses(
     )
     _RUNTIME_STATUS_CACHE[cache_key] = (now, deepcopy(payload))
     return payload
+

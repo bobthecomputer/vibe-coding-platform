@@ -8,7 +8,13 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
-from grant_agent.sdk import FluxioClient, build_app_manifest, build_solantir_manifest
+from grant_agent.sdk import (
+    FluxioClient,
+    build_app_manifest,
+    build_solantir_manifest,
+    get_install_profile_catalog,
+    plan_install_profile,
+)
 from grant_agent.app_capability_standard import SCHEMA_VERSION
 
 
@@ -126,6 +132,65 @@ class FluxioSdkTests(unittest.TestCase):
         self.assertIn("Do not store raw social credentials", payload["payload"]["instructions"])
 
     @mock.patch("grant_agent.sdk.urllib.request.urlopen")
+    def test_module_sdk_bindings_dispatch_only_typed_backend_workflows(
+        self, urlopen_mock: mock.Mock
+    ) -> None:
+        urlopen_mock.side_effect = [
+            _FakeHttpResponse(
+                {"ok": True, "data": {"schema": "neyvia.installed-module-catalog/v1"}}
+            ),
+            _FakeHttpResponse(
+                {"ok": True, "data": {"schema": "neyvia.module-manifest/v1", "valid": True}}
+            ),
+            _FakeHttpResponse(
+                {"ok": True, "data": {"schema": "neyvia.module-package-inspection/v2"}}
+            ),
+            _FakeHttpResponse(
+                {"ok": True, "data": {"schema": "neyvia.module-install-plan/v2"}}
+            ),
+        ]
+        client = FluxioClient("http://127.0.0.1:47880", timeout_seconds=5)
+        manifest = {"schema": "neyvia.module-manifest/v1"}
+
+        catalog = client.module_catalog()
+        validation = client.validate_module_manifest(manifest)  # type: ignore[arg-type]
+        inspection = client.inspect_module_package(  # type: ignore[arg-type]
+            manifest,
+            "packages/reference.nymod",
+        )
+        plan = client.plan_module_install(
+            manifest,  # type: ignore[arg-type]
+            "packages/reference.nymod",
+            current_version="1.0.0",
+        )
+
+        self.assertEqual(catalog["schema"], "neyvia.installed-module-catalog/v1")
+        self.assertTrue(validation["valid"])
+        self.assertEqual(inspection["schema"], "neyvia.module-package-inspection/v2")
+        self.assertEqual(plan["schema"], "neyvia.module-install-plan/v2")
+        payloads = [
+            json.loads(call.args[0].data.decode("utf-8"))
+            for call in urlopen_mock.call_args_list
+        ]
+        self.assertEqual(
+            [payload["command"] for payload in payloads],
+            [
+                "get_installed_module_catalog_command",
+                "validate_module_manifest_command",
+                "inspect_module_package_command",
+                "plan_module_install_command",
+            ],
+        )
+        self.assertEqual(
+            payloads[-1]["payload"],
+            {
+                "manifest": manifest,
+                "archivePath": "packages/reference.nymod",
+                "currentVersion": "1.0.0",
+            },
+        )
+
+    @mock.patch("grant_agent.sdk.urllib.request.urlopen")
     def test_record_delivery_receipt_dispatches_backend_command(self, urlopen_mock: mock.Mock) -> None:
         urlopen_mock.return_value = _FakeHttpResponse(
             {"ok": True, "data": {"status": "delivered", "receiptId": "receipt-dr"}}
@@ -159,6 +224,15 @@ class FluxioSdkTests(unittest.TestCase):
         self.assertIn("intelligence-feeds", {item["surface_id"] for item in manifest["context_surfaces"]})
         self.assertIn("verify-feeds", {item["hook_id"] for item in manifest["action_hooks"]})
         self.assertTrue(manifest["ui_hints"]["verificationLoop"])
+
+    def test_install_profile_helpers_expose_truthful_composition(self) -> None:
+        root = pathlib.Path(__file__).resolve().parents[1]
+        catalog = get_install_profile_catalog(workspace_root=root)
+        plan = plan_install_profile("recommended", workspace_root=root)
+
+        self.assertEqual(catalog["summary"]["corePackages"], 9)
+        self.assertEqual(plan["profileId"], "recommended")
+        self.assertFalse(plan["executionAllowed"])
 
 
 if __name__ == "__main__":
