@@ -44,20 +44,20 @@ RUNNER="$CUR/scripts/run_web_backend.py"
 STATIC_ROOT="$CUR/web/dist"
 RUNTIME_HOME="${FLUXIO_RUNTIME_HOME:-$BASE/runtime/home}"
 RUNTIME_BIN_DIR="${FLUXIO_RUNTIME_BIN_DIR:-$BASE/runtime/bin}"
-HOST="${FLUXIO_WEB_HOST:-0.0.0.0}"
-PORT="${FLUXIO_WEB_PORT:-47880}"
+HOST="${NEYVIA_WEB_HOST:-${FLUXIO_WEB_HOST:-0.0.0.0}}"
+PORT="${NEYVIA_WEB_PORT:-${FLUXIO_WEB_PORT:-47880}}"
 PUBLIC_URL="${FLUXIO_PUBLIC_URL:-https://sysnology.tail602108.ts.net:$PORT}"
 TLS_CERT_FILE="${FLUXIO_TLS_CERT_FILE:-$BASE/certs/sysnology.tail602108.ts.net.crt}"
 TLS_KEY_FILE="${FLUXIO_TLS_KEY_FILE:-$BASE/certs/sysnology.tail602108.ts.net.key}"
 
 case "$PORT" in
   ''|*[!0-9]*)
-    printf 'FLUXIO_WEB_PORT must be numeric: %s\n' "$PORT" >&2
+    printf 'NEYVIA_WEB_PORT must be numeric: %s\n' "$PORT" >&2
     exit 11
     ;;
 esac
 if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
-  printf 'FLUXIO_WEB_PORT must be between 1 and 65535: %s\n' "$PORT" >&2
+  printf 'NEYVIA_WEB_PORT must be between 1 and 65535: %s\n' "$PORT" >&2
   exit 11
 fi
 for timeout_pair in \
@@ -544,4 +544,3 @@ esac
 printf 'Fluxio backend ready: pid=%s code=%s state=%s static=%s health=%s\n' \
   "$backend_pid" "$CUR" "$CONTROL_ROOT" "$STATIC_ROOT" "$HEALTH_URL"
 printf '%s\n' "$health"
-

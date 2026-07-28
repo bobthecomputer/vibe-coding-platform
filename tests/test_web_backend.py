@@ -34,6 +34,16 @@ from grant_agent.real_agent_proof import build_real_agent_proof_status, proof_re
 
 
 class FluxioWebBackendTests(unittest.TestCase):
+    def test_openclaw_codex_route_uses_native_app_server_model_id(self) -> None:
+        self.assertEqual(
+            web_backend._chat_model_id("openai-codex", "gpt-5.6-sol"),
+            "codex/gpt-5.6-sol",
+        )
+        self.assertEqual(
+            web_backend._chat_model_id("codex", "openai/gpt-5.6-sol"),
+            "codex/gpt-5.6-sol",
+        )
+
     def test_openclaw_plain_text_image_receipt_proves_codex_oauth_route(
         self,
     ) -> None:
@@ -1153,6 +1163,104 @@ class FluxioWebBackendTests(unittest.TestCase):
             codex_mock.assert_not_called()
             self.assertEqual(result["runtime"], "openclaw")
 
+    def test_explicit_neyvia_agent_chat_uses_own_runtime(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            backend = FluxioWebBackend(root, root)
+            own_result = {
+                "sessionId": "neyvia-own-chat",
+                "reply": "NEYVIA_UI_QUEUE_OK",
+                "runtime": "neyvia-agent",
+                "route": {
+                    "provider": "codex-cli-supervised-subscription",
+                    "model": "gpt-5.6-sol",
+                    "effort": "high",
+                },
+                "toolTimeline": [],
+                "filesChanged": [],
+            }
+
+            with mock.patch.object(
+                backend,
+                "_run_neyvia_chat",
+                return_value=own_result,
+            ) as own_mock:
+                with mock.patch.object(
+                    backend,
+                    "_run_codex_chat",
+                ) as codex_mock:
+                    with mock.patch.object(
+                        backend,
+                        "_save_chat_compartment",
+                        return_value={"sessionId": "neyvia-own-chat"},
+                    ):
+                        result = backend._run_agent_chat(
+                            {
+                                "runtime": "neyvia-agent",
+                                "message": "Use OWN.",
+                                "route": {
+                                    "provider": "openai-codex",
+                                    "model": "gpt-5.6-sol",
+                                    "effort": "high",
+                                },
+                            }
+                        )
+
+            own_mock.assert_called_once()
+            codex_mock.assert_not_called()
+            self.assertEqual(result["runtime"], "neyvia-agent")
+
+    def test_neyvia_agent_chat_resolves_cli_from_source_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = pathlib.Path(temp_dir)
+            source = root / "source"
+            mirror = root / "read-only-mirror"
+            source.mkdir()
+            mirror.mkdir()
+            backend = FluxioWebBackend(root, root)
+            receipt = {
+                "output": "NEYVIA_UI_QUEUE_OK",
+                "provider": {
+                    "kind": "codex-cli-supervised-subscription",
+                    "transport": "codex-cli",
+                },
+                "externalRuntimeSessionId": "external-own-session",
+                "receiptPath": str(root / "receipt.json"),
+            }
+
+            with (
+                mock.patch(
+                    "grant_agent.web_backend.runtime_which",
+                    return_value="C:/source/.venv/Scripts/neyvia-agent.exe",
+                ) as runtime_which_mock,
+                mock.patch(
+                    "grant_agent.web_backend.runtime_subprocess_env",
+                    return_value={},
+                ) as runtime_env_mock,
+                mock.patch(
+                    "grant_agent.web_backend._run_process_capture",
+                    return_value=(receipt, json.dumps(receipt), "", 12),
+                ),
+                mock.patch.object(backend, "_provider_env", return_value={}),
+            ):
+                result = backend._run_neyvia_chat(
+                    {
+                        "workspacePath": str(mirror),
+                        "_profileWorkspacePath": str(source),
+                        "message": "Reply exactly.",
+                        "route": {
+                            "provider": "openai-codex",
+                            "model": "gpt-5.6-sol",
+                            "effort": "high",
+                        },
+                    }
+                )
+
+            runtime_which_mock.assert_called_once_with("neyvia-agent", source)
+            runtime_env_mock.assert_called_once_with(source)
+            self.assertEqual(result["reply"], "NEYVIA_UI_QUEUE_OK")
+            self.assertEqual(result["route"]["transport"], "codex-cli")
+
     def test_explicit_openclaw_chat_uses_openclaw_for_minimax_route(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = pathlib.Path(temp_dir)
@@ -2065,7 +2173,7 @@ class FluxioWebBackendTests(unittest.TestCase):
             self.assertEqual(run_calls[-1][1], "agent")
             self.assertIn("--agent", run_calls[-1])
             self.assertIn("--message", run_calls[-1])
-            self.assertIn("--local", run_calls[-1])
+            self.assertNotIn("--local", run_calls[-1])
             self.assertEqual(setup_calls[-1][1:3], ["agents", "add"])
             self.assertIn("openai/gpt-5.3-codex", setup_calls[-1])
 
@@ -2634,10 +2742,10 @@ class FluxioWebBackendTests(unittest.TestCase):
             backend = FluxioWebBackend(root, root)
 
             self.assertEqual(backend.username, "admin")
-            self.assertTrue((root / ".agent_control" / "grand_agent_web_admin.json").exists())
-            self.assertTrue((root / ".agent_control" / "grand_agent_admin_password.txt").exists())
+            self.assertTrue((root / ".agent_control" / "neyvia_web_admin.json").exists())
+            self.assertTrue((root / ".agent_control" / "neyvia_admin_password.txt").exists())
             self.assertIsNone(backend.login({"username": "admin", "password": "wrong"}))
-            password_text = (root / ".agent_control" / "grand_agent_admin_password.txt").read_text(
+            password_text = (root / ".agent_control" / "neyvia_admin_password.txt").read_text(
                 encoding="utf-8"
             )
             password_line = next(line for line in password_text.splitlines() if line.startswith("Password: "))
@@ -2704,7 +2812,7 @@ class FluxioWebBackendTests(unittest.TestCase):
             ):
                 backend = FluxioWebBackend(root, root)
 
-            self.assertFalse((root / ".agent_control" / "grand_agent_admin_password.txt").exists())
+            self.assertFalse((root / ".agent_control" / "neyvia_admin_password.txt").exists())
             token = backend.login({"username": "theo", "password": "local-password"})
             self.assertIsInstance(token, str)
             self.assertEqual(backend.sessions[str(token)]["displayName"], "Theo")
@@ -2714,7 +2822,7 @@ class FluxioWebBackendTests(unittest.TestCase):
             root = pathlib.Path(temp_dir)
             FluxioWebBackend(root, root, public_url="https://syntelos.example.test")
 
-            password_text = (root / ".agent_control" / "grand_agent_admin_password.txt").read_text(
+            password_text = (root / ".agent_control" / "neyvia_admin_password.txt").read_text(
                 encoding="utf-8"
             )
             self.assertIn("URL: https://syntelos.example.test", password_text)

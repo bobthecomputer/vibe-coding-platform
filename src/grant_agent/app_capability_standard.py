@@ -22,11 +22,31 @@ from .models import (
 )
 from .application_surface import validate_application_surface_manifest
 
-SCHEMA_VERSION = "fluxio.app-capability/v0-draft"
-BRIDGE_VERSION = "fluxio.bridge/v0-draft"
+SCHEMA_VERSION = "neyvia.app-capability/v1"
+BRIDGE_VERSION = "neyvia.bridge/v1"
+LEGACY_SCHEMA_VERSIONS = {"fluxio.app-capability/v0-draft"}
 FOLLOW_ON_APP_IDS: set[str] = set()
 BRIDGE_HTTP_TIMEOUT_SECONDS = 0.35
 SOLANTIR_PREVIEW_PROOF_MAX_AGE_HOURS = 36
+SOLENTIR_APP_ID = "neyvia.app.solentir"
+LEGACY_SOLENTIR_APP_IDS = {"solantir-terminal"}
+SIGNAL_BRIEFS_APP_ID = "neyvia.app.signal-briefs"
+
+
+def _is_solentir_app_id(app_id: str) -> bool:
+    return app_id == SOLENTIR_APP_ID or app_id in LEGACY_SOLENTIR_APP_IDS
+
+
+def _is_native_solentir_app_id(app_id: str) -> bool:
+    return app_id == SOLENTIR_APP_ID
+
+
+def _is_legacy_solentir_app_id(app_id: str) -> bool:
+    return app_id in LEGACY_SOLENTIR_APP_IDS
+
+
+def _is_signal_briefs_app_id(app_id: str) -> bool:
+    return app_id == SIGNAL_BRIEFS_APP_ID
 
 
 def manifest_schema() -> dict:
@@ -60,6 +80,9 @@ def validate_manifest_payload(payload: dict) -> list[str]:
     for key in schema["required"]:
         if key not in payload:
             errors.append(f"Missing manifest field: {key}")
+    schema_version = str(payload.get("schema_version") or "")
+    if schema_version not in {SCHEMA_VERSION, *LEGACY_SCHEMA_VERSIONS}:
+        errors.append(f"Unsupported manifest schema: {schema_version or 'missing'}")
 
     bridge = payload.get("bridge", {})
     for key in schema["bridgeFields"]:
@@ -184,7 +207,7 @@ def build_connected_apps_snapshot(root: Path) -> dict:
         "phases": [
             "Phase A: manifest and policy contract",
             "Phase B: live reference integrations for OratioViva plus storage and cloud bridges",
-            "Phase C: Solantir workspace bridge with RSS, camera, feed, and DR verification",
+            "Phase C: Solentir intelligence bridge with durable runs, traces, artifacts, and approval",
         ],
         "discoveredApps": [asdict(item) for item in manifests],
         "connectedSessions": [asdict(item) for item in connected_sessions],
@@ -273,14 +296,71 @@ def _build_live_session(
         f"Handshake resolved against {app_root}.",
         "Capability grants stay scoped to the app manifest and bridge contract.",
     ]
-    if manifest.app_id == "solantir-terminal":
-        status = "available"
-        bridge_health = "workspace_ready"
-        handshake_status = "workspace_registered"
+    if _is_native_solentir_app_id(manifest.app_id):
+        health, workspace = _solentir_native_state(manifest)
+        latest = _latest_solentir_native_run(workspace)
+        runtime_live = bool(health.get("ok"))
+        engine_connected = bool(health.get("evidenceEngineConnected"))
+        status = "connected" if runtime_live else "available"
+        bridge_health = "healthy" if runtime_live else "workspace_ready"
+        handshake_status = "connected" if runtime_live else "workspace_registered"
         notes = [
-            f"Solantir terminal workspace resolved at {app_root}.",
-            "Fluxio can supervise non-mutating verification commands before any watchlist or alert action runs.",
-            "RSS, camera, briefing, and delivery-receipt surfaces are exposed from the NAS fusion workspace.",
+            f"Solentir native workspace resolved at {app_root}.",
+            (
+                f"Intelligence program run {latest.get('id')} is {latest.get('status')}."
+                if latest.get("id")
+                else "The Solentir runtime is ready for a new intelligence program."
+                if runtime_live
+                else "The workspace is present; start the native Solentir runtime to expose programs."
+            ),
+            (
+                "Signal Briefs is connected as the evidence engine."
+                if engine_connected
+                else "Solentir is online, but its Signal Briefs evidence engine is offline."
+                if runtime_live
+                else "The evidence engine state will be checked after Solentir starts."
+            ),
+            "Approval remains internal to Neyvia and never posts, sends, uploads, or changes a release pointer.",
+        ]
+    elif _is_legacy_solentir_app_id(manifest.app_id):
+        runtime_state = _read_bridge_json(
+            str(manifest.bridge.get("endpoint") or "http://127.0.0.1:8015"),
+            "/api/terminal/briefing-studio",
+        )
+        runtime = runtime_state.get("runtime") if isinstance(runtime_state, dict) else None
+        runtime_live = isinstance(runtime, dict) and bool(runtime.get("id"))
+        status = "connected" if runtime_live else "available"
+        bridge_health = "healthy" if runtime_live else "workspace_ready"
+        handshake_status = "connected" if runtime_live else "workspace_registered"
+        notes = [
+            f"Solentir workspace resolved at {app_root}.",
+            (
+                f"Durable briefing run {runtime.get('id')} is {runtime.get('status')}."
+                if runtime_live
+                else "The workspace is present; start the durable briefing runtime to expose a live run."
+            ),
+            "Neyvia supervises source collection, model routes, build trace, artifacts, and approval without claiming external publication.",
+        ]
+    if _is_signal_briefs_app_id(manifest.app_id):
+        endpoint = str(manifest.bridge.get("endpoint") or "http://127.0.0.1:8025")
+        health = _read_bridge_json(endpoint, str(manifest.bridge.get("healthcheck") or "/health"))
+        runs_payload = _read_bridge_json(endpoint, "/api/runs") if health.get("ok") else {}
+        runs = runs_payload.get("runs") if isinstance(runs_payload.get("runs"), list) else []
+        latest = runs[0] if runs and isinstance(runs[0], dict) else {}
+        runtime_live = bool(health.get("ok"))
+        status = "connected" if runtime_live else "available"
+        bridge_health = "healthy" if runtime_live else "workspace_ready"
+        handshake_status = "connected" if runtime_live else "workspace_registered"
+        notes = [
+            f"Signal Briefs workspace resolved at {app_root}.",
+            (
+                f"Durable evidence run {latest.get('id')} is {latest.get('status')}."
+                if latest.get("id")
+                else "The runtime is healthy and ready for a new evidence run."
+                if runtime_live
+                else "The workspace is present; start Signal Briefs to expose live runs."
+            ),
+            "Neyvia supervises source collection, bounded model analysis, independent review, artifacts, and internal approval without claiming external publication.",
         ]
     if approval_callback.get("available"):
         notes.append(approval_callback.get("detail", "Approval callback is available."))
@@ -512,7 +592,7 @@ def _build_follow_on_session(root: Path, manifest: AppCapabilityManifest) -> Con
             "label": manifest.tasks[0].label if manifest.tasks else "Follow-on task",
             "status": "deferred",
             "sourceKind": "connected_app",
-            "resultSummary": "Solantir stays in follow-on review for the first post-1.0 bridge activation.",
+            "resultSummary": "Solentir stays in review until its durable runtime and operator approval gate are healthy.",
             "createdAt": utc_now_iso(),
             "completedAt": utc_now_iso(),
             "approvalStatus": "deferred",
@@ -554,8 +634,12 @@ def _context_preview_for_app(
                 "access": manifest.context_surfaces[0].access if manifest.context_surfaces else "read",
             }
         ]
-    if app_id == "solantir-terminal":
+    if _is_native_solentir_app_id(app_id):
+        return _solentir_native_context_preview(app_root, manifest)
+    if _is_legacy_solentir_app_id(app_id):
         return _solantir_context_preview(root, app_root, manifest)
+    if _is_signal_briefs_app_id(app_id):
+        return _signal_briefs_context_preview(app_root, manifest)
     return []
 
 
@@ -566,7 +650,11 @@ def _task_history_for_app(
     app_root: Path,
     previous_task_history: list[dict],
 ) -> list[dict]:
-    if previous_task_history and manifest.app_id != "solantir-terminal":
+    if (
+        previous_task_history
+        and not _is_solentir_app_id(manifest.app_id)
+        and not _is_signal_briefs_app_id(manifest.app_id)
+    ):
         return list(previous_task_history)
 
     if manifest.app_id == "oratio-viva":
@@ -589,15 +677,316 @@ def _task_history_for_app(
                     "selectedEngine": selected,
                     "workspaceRoot": str(app_root),
                     "surfaceRead": "voice-catalog",
-                    "previewPrompt": "Fluxio bridge preview",
+                    "previewPrompt": "Neyvia bridge preview",
                 },
             }
         ]
 
-    if manifest.app_id == "solantir-terminal":
+    if _is_native_solentir_app_id(manifest.app_id):
+        return [_solentir_native_task_result(manifest, app_root)]
+    if _is_legacy_solentir_app_id(manifest.app_id):
         return [_solantir_task_result(manifest, app_root, control_root=root)]
+    if _is_signal_briefs_app_id(manifest.app_id):
+        return [_signal_briefs_task_result(manifest, app_root)]
 
     return []
+
+
+def _signal_briefs_state(manifest: AppCapabilityManifest) -> tuple[dict, dict]:
+    endpoint = str(manifest.bridge.get("endpoint") or "http://127.0.0.1:8025")
+    health = _read_bridge_json(endpoint, str(manifest.bridge.get("healthcheck") or "/health"))
+    runs_payload = _read_bridge_json(endpoint, "/api/runs") if health.get("ok") else {}
+    runs = runs_payload.get("runs") if isinstance(runs_payload.get("runs"), list) else []
+    latest = runs[0] if runs and isinstance(runs[0], dict) else {}
+    return health, latest
+
+
+def _solentir_native_state(manifest: AppCapabilityManifest) -> tuple[dict, dict]:
+    endpoint = str(manifest.bridge.get("endpoint") or "http://127.0.0.1:8035")
+    health = _read_bridge_json(
+        endpoint,
+        str(manifest.bridge.get("healthcheck") or "/health"),
+    )
+    workspace = _read_bridge_json(endpoint, "/api/workspace") if health.get("ok") else {}
+    return health, workspace
+
+
+def _latest_solentir_native_run(workspace: dict) -> dict:
+    programs = workspace.get("programs") if isinstance(workspace.get("programs"), list) else []
+    runs = [
+        program.get("run")
+        for program in programs
+        if isinstance(program, dict) and isinstance(program.get("run"), dict)
+    ]
+    runs = [run for run in runs if run.get("id")]
+    return max(
+        runs,
+        key=lambda run: str(run.get("updatedAt") or run.get("createdAt") or ""),
+        default={},
+    )
+
+
+def _solentir_native_context_preview(
+    app_root: Path,
+    manifest: AppCapabilityManifest,
+) -> list[dict]:
+    health, workspace = _solentir_native_state(manifest)
+    engine = workspace.get("engine") if isinstance(workspace.get("engine"), dict) else {}
+    programs = workspace.get("programs") if isinstance(workspace.get("programs"), list) else []
+    latest = _latest_solentir_native_run(workspace)
+    metrics = latest.get("metrics") if isinstance(latest.get("metrics"), dict) else {}
+    routes = latest.get("routes") if isinstance(latest.get("routes"), dict) else {}
+    primary = routes.get("primary") if isinstance(routes.get("primary"), dict) else {}
+    reviewer = routes.get("reviewer") if isinstance(routes.get("reviewer"), dict) else {}
+    snapshots = latest.get("snapshots") if isinstance(latest.get("snapshots"), list) else []
+    artifacts = latest.get("artifacts") if isinstance(latest.get("artifacts"), list) else []
+    approval = latest.get("approval") if isinstance(latest.get("approval"), dict) else {}
+    return [
+        {
+            "surfaceId": "intelligence-programs",
+            "label": "Intelligence Programs",
+            "summary": (
+                f"{len(programs)} durable intelligence program(s) are registered."
+                if health.get("ok")
+                else "The native Solentir runtime is offline; no program state is claimed."
+            ),
+            "items": [
+                f"{program.get('name') or program.get('id')}: @{program.get('handle') or 'unconfigured'}"
+                for program in programs[:8]
+                if isinstance(program, dict)
+            ] or [f"Workspace: {app_root}"],
+            "access": "read",
+        },
+        {
+            "surfaceId": "evidence-supervision",
+            "label": "Evidence Supervision",
+            "summary": (
+                f"Run {latest.get('id')} is {latest.get('status')} with "
+                f"{metrics.get('followingAccounts', 0)} accounts and "
+                f"{metrics.get('postsCollected', 0)} captured posts."
+                if latest.get("id")
+                else "No program has launched a durable evidence run yet."
+            ),
+            "items": [
+                f"Evidence engine: {'connected' if engine.get('healthy') else 'offline'}",
+                f"Primary: {primary.get('model') or 'not run'} · {primary.get('state') or 'idle'}",
+                f"Reviewer: {reviewer.get('model') or 'not run'} · {reviewer.get('state') or 'idle'}",
+                f"External publication: {engine.get('approvalPublishesExternally', False)}",
+            ],
+            "access": "read",
+        },
+        {
+            "surfaceId": "progressive-proof",
+            "label": "Progressive Proof",
+            "summary": (
+                f"{len(snapshots)} snapshots and {len(artifacts)} artifacts are attached; "
+                f"approval is {approval.get('state') or 'not requested'}."
+                if latest.get("id")
+                else "Snapshots, traces, and artifacts appear after a real program run starts."
+            ),
+            "items": [
+                str(item.get("label") or item.get("stage") or "Snapshot")
+                for item in snapshots[-8:]
+                if isinstance(item, dict)
+            ],
+            "access": "read",
+        },
+    ]
+
+
+def _solentir_native_task_result(
+    manifest: AppCapabilityManifest,
+    app_root: Path,
+) -> dict:
+    health, workspace = _solentir_native_state(manifest)
+    latest = _latest_solentir_native_run(workspace)
+    run_status = str(latest.get("status") or "")
+    status = (
+        "completed"
+        if run_status in {"approved_internal", "awaiting_approval"}
+        else "running"
+        if run_status == "running"
+        else "needs_attention"
+        if run_status == "failed"
+        else "ready"
+        if health.get("ok")
+        else "available"
+    )
+    programs = workspace.get("programs") if isinstance(workspace.get("programs"), list) else []
+    artifacts = latest.get("artifacts") if isinstance(latest.get("artifacts"), list) else []
+    approval = latest.get("approval") if isinstance(latest.get("approval"), dict) else {}
+    return {
+        "taskId": (
+            manifest.tasks[0].task_id
+            if manifest.tasks
+            else "supervise-intelligence-program"
+        ),
+        "label": (
+            manifest.tasks[0].label
+            if manifest.tasks
+            else "Supervise intelligence program"
+        ),
+        "status": status,
+        "sourceKind": "connected_app",
+        "resultSummary": (
+            f"Solentir program run {latest.get('id')} is {run_status} with {len(artifacts)} durable artifacts."
+            if latest.get("id")
+            else f"Solentir is ready with {len(programs)} durable intelligence program(s)."
+            if health.get("ok")
+            else "Solentir is registered, but its native local runtime is offline."
+        ),
+        "createdAt": str(latest.get("createdAt") or utc_now_iso()),
+        "completedAt": str(latest.get("updatedAt") or ""),
+        "approvalStatus": str(approval.get("state") or "not_requested"),
+        "payload": {
+            "workspaceRoot": str(app_root),
+            "programCount": len(programs),
+            "evidenceEngineConnected": bool(health.get("evidenceEngineConnected")),
+            "approvalPublishesExternally": bool(
+                health.get("approvalPublishesExternally", False)
+            ),
+            "run": latest,
+        },
+    }
+
+
+def _signal_briefs_context_preview(
+    app_root: Path,
+    manifest: AppCapabilityManifest,
+) -> list[dict]:
+    health, latest = _signal_briefs_state(manifest)
+    metrics = latest.get("metrics") if isinstance(latest.get("metrics"), dict) else {}
+    routes = latest.get("routes") if isinstance(latest.get("routes"), dict) else {}
+    primary = routes.get("primary") if isinstance(routes.get("primary"), dict) else {}
+    reviewer = routes.get("reviewer") if isinstance(routes.get("reviewer"), dict) else {}
+    approval = latest.get("approval") if isinstance(latest.get("approval"), dict) else {}
+    snapshots = latest.get("snapshots") if isinstance(latest.get("snapshots"), list) else []
+    artifacts = latest.get("artifacts") if isinstance(latest.get("artifacts"), list) else []
+    run_id = str(latest.get("id") or "")
+    return [
+        {
+            "surfaceId": "source-graph",
+            "label": "Source Graph",
+            "summary": (
+                f"{metrics.get('followingAccounts', 0)} followed accounts produced "
+                f"{metrics.get('postsCollected', 0)} captured posts with "
+                f"{metrics.get('timelinesFailed', 0)} timeline failures."
+                if run_id
+                else "No durable source-graph run is available yet."
+            ),
+            "items": [
+                f"Run: {run_id or 'not started'}",
+                f"Stage: {latest.get('stageLabel') or 'idle'}",
+                f"FxTwitter/Folo routes: {'live' if health.get('ok') else 'runtime offline'}",
+                f"External publication: {approval.get('externalPublication', False)}",
+            ],
+            "access": "read",
+        },
+        {
+            "surfaceId": "progressive-preview",
+            "label": "Progressive Preview",
+            "summary": (
+                f"{len(snapshots)} durable snapshots expose the run evolution."
+                if run_id
+                else "Snapshots appear only after a real run starts."
+            ),
+            "items": [
+                str(item.get("label") or item.get("stage") or "Snapshot")
+                for item in snapshots[-8:]
+                if isinstance(item, dict)
+            ],
+            "access": "read",
+        },
+        {
+            "surfaceId": "proof-and-control",
+            "label": "Proof and Control",
+            "summary": (
+                f"{len(artifacts)} artifacts; approval is {approval.get('state') or 'not requested'}."
+                if run_id
+                else "Model receipts, hashes, artifacts, and approval appear after evidence gates pass."
+            ),
+            "items": [
+                f"Primary: {primary.get('model') or 'not run'} · {primary.get('state') or 'idle'}",
+                f"Reviewer: {reviewer.get('model') or 'not run'} · {reviewer.get('state') or 'idle'}",
+                f"Status: {latest.get('status') or 'idle'}",
+                f"Workspace: {app_root}",
+            ],
+            "access": "read",
+        },
+    ]
+
+
+def _signal_briefs_task_result(
+    manifest: AppCapabilityManifest,
+    app_root: Path,
+) -> dict:
+    health, latest = _signal_briefs_state(manifest)
+    run_status = str(latest.get("status") or "")
+    status = (
+        "completed"
+        if run_status in {"approved_internal", "awaiting_approval"}
+        else "running"
+        if run_status == "running"
+        else "needs_attention"
+        if run_status == "failed"
+        else "ready"
+        if health.get("ok")
+        else "available"
+    )
+    artifacts = latest.get("artifacts") if isinstance(latest.get("artifacts"), list) else []
+    metrics = latest.get("metrics") if isinstance(latest.get("metrics"), dict) else {}
+    routes = latest.get("routes") if isinstance(latest.get("routes"), dict) else {}
+    approval = latest.get("approval") if isinstance(latest.get("approval"), dict) else {}
+    return {
+        "taskId": (
+            manifest.tasks[0].task_id
+            if manifest.tasks
+            else "build-evidence-brief"
+        ),
+        "label": (
+            manifest.tasks[0].label
+            if manifest.tasks
+            else "Build evidence brief"
+        ),
+        "status": status,
+        "sourceKind": "connected_app",
+        "resultSummary": (
+            f"Signal Briefs run {latest.get('id')} is {run_status} with {len(artifacts)} durable artifacts."
+            if latest.get("id")
+            else "Signal Briefs is ready for a real source-graph evidence run."
+            if health.get("ok")
+            else "Signal Briefs workspace is registered, but its local runtime is offline."
+        ),
+        "createdAt": str(latest.get("createdAt") or utc_now_iso()),
+        "completedAt": str(latest.get("updatedAt") or ""),
+        "approvalStatus": str(
+            (latest.get("approval") or {}).get("state")
+            if isinstance(latest.get("approval"), dict)
+            else "not_requested"
+        ),
+        "payload": {
+            "workspaceRoot": str(app_root),
+            "run": {
+                "id": str(latest.get("id") or ""),
+                "status": run_status,
+                "stage": str(latest.get("stage") or ""),
+                "progress": _safe_int(latest.get("progress")),
+                "metrics": metrics,
+                "snapshotCount": len(latest.get("snapshots") or []),
+                "artifactCount": len(artifacts),
+                "primary": dict(routes.get("primary") or {}),
+                "reviewer": dict(routes.get("reviewer") or {}),
+                "approval": approval,
+            },
+            "health": {
+                "ok": bool(health.get("ok")),
+                "sourceRoutes": list(health.get("sourceRoutes") or []),
+                "approvalPublishesExternally": bool(
+                    health.get("approvalPublishesExternally")
+                ),
+            },
+        },
+    }
 
 
 def _solantir_terminal_root(app_root: Path, manifest: AppCapabilityManifest) -> Path:
@@ -667,13 +1056,13 @@ def _latest_solantir_preview_proof(control_root: Path, app_root: Path, terminal_
     default_proof_path = proof_paths[0]
     if existing_proof_path is None:
         return {
-            "schema": "fluxio.solantir.preview_proof_status.v1",
+            "schema": "neyvia.solentir.preview-proof-status/v1",
             "status": "missing",
             "ready": False,
             "fresh": False,
             "checkedAt": "",
             "proofPath": str(default_proof_path),
-            "summary": "Run npm run verify:solantir-preview to prove RSS, camera, and browser preview.",
+            "summary": "Run typecheck, data tests, production build, and the Chrome proof flow to refresh Solentir verification.",
             "checks": [],
         }
     proof_path = existing_proof_path
@@ -681,13 +1070,13 @@ def _latest_solantir_preview_proof(control_root: Path, app_root: Path, terminal_
         report = json.loads(proof_path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as exc:
         return {
-            "schema": "fluxio.solantir.preview_proof_status.v1",
+            "schema": "neyvia.solentir.preview-proof-status/v1",
             "status": "unreadable",
             "ready": False,
             "fresh": False,
             "checkedAt": "",
             "proofPath": str(proof_path),
-            "summary": f"Solantir preview proof could not be read: {exc}",
+            "summary": f"Solentir preview proof could not be read: {exc}",
             "checks": [],
         }
 
@@ -701,15 +1090,15 @@ def _latest_solantir_preview_proof(control_root: Path, app_root: Path, terminal_
     checks = report.get("checks") if isinstance(report.get("checks"), list) else []
     ready = status == "passed" and fresh and terminal_matches
     if ready:
-        summary = str(report.get("summary") or "Solantir live preview proof passed.")
+        summary = str(report.get("summary") or "Solentir live preview proof passed.")
     elif status == "passed" and not terminal_matches:
-        summary = "Latest Solantir preview proof points at a different terminal root."
+        summary = "Latest Solentir preview proof points at a different terminal root."
     elif status == "passed" and not fresh:
-        summary = "Latest Solantir preview proof is stale; rerun npm run verify:solantir-preview."
+        summary = "Latest Solentir preview proof is stale; repeat the Chrome proof flow."
     else:
-        summary = str(report.get("summary") or "Solantir preview proof is not passing.")
+        summary = str(report.get("summary") or "Solentir preview proof is not passing.")
     return {
-        "schema": "fluxio.solantir.preview_proof_status.v1",
+        "schema": "neyvia.solentir.preview-proof-status/v1",
         "status": status,
         "ready": ready,
         "fresh": fresh,
@@ -792,9 +1181,29 @@ def _solantir_capability_payload(app_root: Path, manifest: AppCapabilityManifest
     verification_status = "verified" if all(item["ready"] for item in proof_checks) else "needs_verification"
     preview_url = str(manifest.ui_hints.get("appUrl") or "http://127.0.0.1:4173/")
     settings_url = str(manifest.ui_hints.get("settingsUrl") or preview_url.rstrip("/") + "/settings.html")
+    runtime_state = _read_bridge_json(
+        str(manifest.bridge.get("endpoint") or "http://127.0.0.1:8015"),
+        "/api/terminal/briefing-studio",
+    )
+    runtime = runtime_state.get("runtime") if isinstance(runtime_state, dict) else None
+    briefing = runtime_state.get("briefing") if isinstance(runtime_state, dict) else None
+    briefing_runtime = {
+        "connected": isinstance(runtime, dict) and bool(runtime.get("id")),
+        "runId": str(runtime.get("id") or "") if isinstance(runtime, dict) else "",
+        "status": str(runtime.get("status") or "offline") if isinstance(runtime, dict) else "offline",
+        "topic": str(runtime.get("topic") or "") if isinstance(runtime, dict) else "",
+        "primary": dict(runtime.get("routes", {}).get("primary") or {}) if isinstance(runtime, dict) else {},
+        "reviewer": dict(runtime.get("routes", {}).get("reviewer") or {}) if isinstance(runtime, dict) else {},
+        "eventCount": len(runtime.get("events") or []) if isinstance(runtime, dict) else 0,
+        "snapshotCount": len(runtime.get("snapshots") or []) if isinstance(runtime, dict) else 0,
+        "approval": dict(runtime.get("approval") or {}) if isinstance(runtime, dict) else {},
+        "artifactBaseUrl": str(runtime.get("artifactBaseUrl") or "") if isinstance(runtime, dict) else "",
+        "citationCount": len(briefing.get("citationIds") or []) if isinstance(briefing, dict) else 0,
+        "summary": str(briefing.get("generatedSummary") or "") if isinstance(briefing, dict) else "",
+    }
 
     return {
-        "schema": "fluxio.solantir.workspace_capabilities.v1",
+        "schema": "neyvia.solentir.workspace-capabilities/v1",
         "workspaceRoot": str(app_root),
         "terminalRoot": str(terminal_root),
         "rootPackage": root_package_name,
@@ -817,6 +1226,7 @@ def _solantir_capability_payload(app_root: Path, manifest: AppCapabilityManifest
             "settingsUrl": settings_url,
             "startCommand": str(manifest.ui_hints.get("previewCommand") or "npm run preview"),
         },
+        "briefingRuntime": briefing_runtime,
         "feedDeclarationCount": _count_regex_matches(feeds_path, r"\burl\s*:"),
         "sourceTierCount": _count_regex_matches(feeds_path, r"^\s*'[^']+'\s*:"),
         "serviceDomains": service_domains,
@@ -838,23 +1248,23 @@ def _solantir_capability_payload(app_root: Path, manifest: AppCapabilityManifest
         "routeDefaults": [
             {
                 "role": "planner",
-                "runtimeId": "hermes",
+                "runtimeId": "codex",
                 "provider": "openai-codex",
-                "model": "gpt-5.5",
+                "model": "provider-default",
                 "effort": "xhigh",
             },
             {
-                "role": "executor",
-                "runtimeId": "opencode",
-                "provider": "openrouter",
-                "model": "glm-5.2",
+                "role": "reviewer",
+                "runtimeId": "ollama",
+                "provider": "local-open-source",
+                "model": briefing_runtime["reviewer"].get("model") or "operator-selected",
                 "effort": "high",
             },
             {
-                "role": "verifier",
-                "runtimeId": "hermes",
+                "role": "synthesizer",
+                "runtimeId": "codex",
                 "provider": "openai-codex",
-                "model": "gpt-5.5",
+                "model": "provider-default",
                 "effort": "high",
             },
         ],
@@ -872,10 +1282,29 @@ def _solantir_context_preview(
     verification_commands = payload["verificationCommands"]
     return [
         {
+            "surfaceId": "agent-advisor",
+            "label": "Agent Advisor & Build Trace",
+            "summary": (
+                f"Run {payload['briefingRuntime']['runId']} is {payload['briefingRuntime']['status']} "
+                f"with {payload['briefingRuntime']['snapshotCount']} snapshots and "
+                f"{payload['briefingRuntime']['citationCount']} citations."
+                if payload["briefingRuntime"]["connected"]
+                else "The durable briefing runtime is offline; no run or artifact is claimed."
+            ),
+            "items": [
+                f"Primary: {payload['briefingRuntime']['primary'].get('id') or 'not connected'}",
+                f"Reviewer: {payload['briefingRuntime']['reviewer'].get('id') or 'not connected'}",
+                f"Events: {payload['briefingRuntime']['eventCount']}",
+                f"Approval: {payload['briefingRuntime']['approval'].get('status') or 'unavailable'}",
+                payload["briefingRuntime"]["summary"] or "No verified synthesis is available.",
+            ],
+            "access": "read",
+        },
+        {
             "surfaceId": "runtime-readiness",
             "label": "Runtime Readiness",
             "summary": (
-                f"{payload['package'] or 'Solantir terminal'}"
+                f"{payload['package'] or 'Solentir Intelligence Studio'}"
                 + (f" {payload['version']}" if payload["version"] else "")
                 + " is available from the NAS fusion workspace."
             ),
@@ -909,7 +1338,7 @@ def _solantir_context_preview(
         {
             "surfaceId": "verification-loop",
             "label": "Verification Loop",
-            "summary": "Fluxio can run Solantir's non-mutating checks before opening mutating watchlist actions.",
+            "summary": "Neyvia can run Solentir's non-mutating checks before opening mutating watchlist actions.",
             "items": [
                 *verification_commands[:6],
                 f"Preview: {payload['browserPreview']['url']}",
@@ -941,12 +1370,12 @@ def _solantir_task_result(manifest: AppCapabilityManifest, app_root: Path, *, co
         "sourceKind": "connected_app",
         "resultSummary": (
             (
-                "Solantir NAS fusion workspace is verified for RSS proxy, camera/live-news contracts, preview build, route, and DR readiness."
+                "Solentir workspace is verified for RSS, camera/live-news contracts, preview build, route, and disaster-recovery readiness."
                 if payload["verificationProof"]["status"] == "verified"
-                else "Solantir NAS fusion workspace is ready for RSS, camera, briefing, route, and DR verification."
+                else "Solentir workspace is ready for RSS, camera, briefing, route, and disaster-recovery verification."
             )
             if status == "ready"
-            else f"Solantir workspace is present, but these expected files are missing: {', '.join(missing)}."
+            else f"Solentir workspace is present, but these expected files are missing: {', '.join(missing)}."
         ),
         "createdAt": utc_now_iso(),
         "completedAt": "",
@@ -1349,11 +1778,12 @@ def _read_bridge_json(endpoint: str, path: str) -> dict:
         return {}
     if base.endswith("/fluxio"):
         base = base[: -len("/fluxio")]
-    url = f"{base}{path}"
+    normalized_path = f"/{str(path or '').lstrip('/')}"
+    url = f"{base}{normalized_path}"
     try:
         with urllib.request.urlopen(url, timeout=BRIDGE_HTTP_TIMEOUT_SECONDS) as response:
             payload = json.loads(response.read().decode("utf-8"))
-    except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+    except (OSError, ValueError, urllib.error.URLError, TimeoutError, json.JSONDecodeError):
         return {}
     return payload if isinstance(payload, dict) else {}
 
@@ -1391,13 +1821,31 @@ def _as_bool(value: object, *, default: bool = False) -> bool:
 
 
 def _approval_callback_for_app(app_id: str, app_root: Path) -> dict:
-    if app_id == "solantir-terminal":
+    if _is_native_solentir_app_id(app_id):
+        return {
+            "available": True,
+            "channel": "intelligence_program",
+            "detail": (
+                "Solentir can approve a selected evidence bundle inside Neyvia only; "
+                "it never invokes an external publication destination."
+            ),
+        }
+    if _is_legacy_solentir_app_id(app_id):
         return {
             "available": True,
             "channel": "terminal_workbench",
             "detail": (
-                "Solantir watchlist and alert actions remain approval-aware while feed, camera, "
+                "Solentir watchlist and alert actions remain approval-aware while feed, camera, "
                 "briefing, and DR checks are read-only."
+            ),
+        }
+    if _is_signal_briefs_app_id(app_id):
+        return {
+            "available": True,
+            "channel": "evidence_briefing",
+            "detail": (
+                "Signal Briefs approval marks a durable artifact bundle publishable "
+                "inside Neyvia and never invokes an external destination."
             ),
         }
     return {"available": False, "channel": "", "detail": ""}
@@ -1464,13 +1912,23 @@ def _resolve_app_root(root: Path, manifest: AppCapabilityManifest) -> Path | Non
 
 def _candidate_app_roots(root: Path, app_id: str) -> list[Path]:
     base = root.resolve().parent
-    lookup = {
-        "oratio-viva": [base / "OratioViva", base / "oratio-viva"],
-        "solantir-terminal": [
+    if _is_signal_briefs_app_id(app_id):
+        return [
+            base / "neyvia-app-signal-briefs",
+            Path("Y:/projects/neyvia/development/signal-briefs"),
+        ]
+    if _is_solentir_app_id(app_id):
+        return [
+            base / "neyvia-app-solentir",
+            Path("Y:/projects/neyvia/development/solentir"),
             Path("Y:/projects/solantir-mindtower-fusion/Solantir"),
+            base / "Solentir",
             base / "Solantir",
             base / "solantir",
-        ],
+        ]
+
+    lookup = {
+        "oratio-viva": [base / "OratioViva", base / "oratio-viva"],
         "synology-fast-sync": [base / "Cowork"],
     }
     return lookup.get(app_id, [base / app_id])
@@ -1544,14 +2002,14 @@ def _load_manifest_payloads(config_path: Path) -> list[dict]:
             "ui_hints": {"category": "speech", "requiresUserPresent": False},
         },
         {
-            "manifest_id": "manifest_solantir_terminal",
+            "manifest_id": "manifest_neyvia_app_solentir",
             "schema_version": SCHEMA_VERSION,
-            "app_id": "solantir-terminal",
-            "name": "Solantir Terminal",
-            "description": "Operator dashboard surfaces exposed to Fluxio through a capability-scoped bridge.",
+            "app_id": SOLENTIR_APP_ID,
+            "name": "Solentir Intelligence Studio",
+            "description": "Evidence-bound intelligence surfaces exposed to Neyvia through a capability-scoped bridge.",
             "bridge": {
                 "transport": "ipc",
-                "endpoint": "pipe://fluxio-solantir",
+                "endpoint": "http://127.0.0.1:8015",
                 "healthcheck": "ping",
                 "event_stream": "events",
             },

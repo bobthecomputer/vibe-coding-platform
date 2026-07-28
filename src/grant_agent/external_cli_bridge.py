@@ -19,7 +19,7 @@ except ImportError:  # pragma: no cover - direct script fallback
 
 
 STRUCTURED_EVENT_PREFIX = "FLUXIO_EVENT:"
-SUPPORTED_EXTERNAL_CLI_RUNTIMES = ("kimi-code", "claude-code", "grok-build")
+SUPPORTED_EXTERNAL_CLI_RUNTIMES = ("codex", "kimi-code", "claude-code", "grok-build")
 _KIMI_PERMISSION_HEADER = re.compile(
     r"^\s*\[\[\s*permission\.rules\s*\]\]\s*(?:#.*)?$",
     flags=re.IGNORECASE,
@@ -258,6 +258,19 @@ def build_cli_args(
         args.extend(["--prompt", effective_prompt, "--output-format", "stream-json"])
         return args
 
+    if runtime_id == "codex":
+        args = [
+            command,
+            "exec",
+            "--json",
+            "--sandbox",
+            "read-only" if operation_mode == "chat" else "workspace-write",
+        ]
+        if model:
+            args.extend(["--model", model])
+        args.append(effective_prompt)
+        return args
+
     if runtime_id == "grok-build":
         args = [command, "--no-auto-update"]
         if model:
@@ -340,6 +353,14 @@ def _assistant_text(payload: dict[str, Any]) -> tuple[str, bool]:
             if text:
                 return text, False
 
+    item = payload.get("item")
+    if isinstance(item, dict):
+        item_type = str(item.get("type") or "").strip().lower()
+        if item_type == "agent_message":
+            text = _content_text(item.get("text") or item.get("content"))
+            if text:
+                return text, True
+
     if role == "assistant" or kind in {
         "assistant",
         "assistant_message",
@@ -390,12 +411,16 @@ def _session_id(payload: dict[str, Any]) -> str:
             value = candidate.get(key)
             if value:
                 return str(value)
+        thread_id = candidate.get("thread_id")
+        if thread_id:
+            return str(thread_id)
     return ""
 
 
 def _tool_labels(payload: dict[str, Any]) -> list[str]:
     labels: list[str] = []
     candidates: list[object] = [
+        payload.get("item"),
         payload.get("tool_call"),
         payload.get("toolCall"),
         payload.get("tool_use"),
@@ -411,6 +436,22 @@ def _tool_labels(payload: dict[str, Any]) -> list[str]:
             if not isinstance(row, dict):
                 continue
             row_type = str(row.get("type") or "").lower()
+            if row_type in {
+                "command_execution",
+                "file_change",
+                "mcp_tool_call",
+                "web_search",
+            }:
+                label = (
+                    row.get("command")
+                    or row.get("name")
+                    or row.get("server")
+                    or row_type
+                )
+                compact_label = _compact(label, limit=160)
+                if compact_label and compact_label not in labels:
+                    labels.append(compact_label)
+                continue
             has_tool_shape = bool(
                 row.get("tool_name")
                 or row.get("toolName")
@@ -475,6 +516,10 @@ def run_external_cli(
     )
     read_only_temporaries: list[tempfile.TemporaryDirectory[str]] = []
     child_cwd: Path | None = None
+    if str(workspace_root or "").strip():
+        candidate_cwd = Path(workspace_root).expanduser().resolve()
+        if candidate_cwd.is_dir():
+            child_cwd = candidate_cwd
     read_only_enforcement = ""
     if str(mode or "").strip().lower() == "chat":
         if runtime == "kimi-code":
@@ -488,6 +533,8 @@ def run_external_cli(
             read_only_enforcement = "claude-plan-permission-mode"
         elif runtime == "grok-build":
             read_only_enforcement = "grok-write-and-shell-tools-disabled"
+        elif runtime == "codex":
+            read_only_enforcement = "codex-read-only-sandbox"
     effective_model = model or str(child_env.get("FLUXIO_HARNESS_MODEL") or "").strip()
     if effective_model and not model:
         # Re-build args when the profile supplies the model alias.
@@ -615,7 +662,7 @@ def run_external_cli(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Bridge Kimi Code, Claude Code, or Grok Build JSON output into Fluxio events."
+        description="Bridge Codex, Kimi Code, Claude Code, or Grok Build JSON output into Neyvia events."
     )
     parser.add_argument("--runtime", required=True, choices=SUPPORTED_EXTERNAL_CLI_RUNTIMES)
     parser.add_argument("--command", required=True)

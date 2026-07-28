@@ -48,6 +48,13 @@ class _Process:
 
 
 def test_external_cli_read_only_flags_match_documented_surfaces() -> None:
+    codex = build_cli_args(
+        runtime="codex",
+        command="codex",
+        prompt="Inspect",
+        model="gpt-5.6-sol",
+        mode="chat",
+    )
     kimi = build_cli_args(
         runtime="kimi-code",
         command="kimi",
@@ -70,6 +77,8 @@ def test_external_cli_read_only_flags_match_documented_surfaces() -> None:
         mode="chat",
     )
 
+    assert codex[:3] == ["codex", "exec", "--json"]
+    assert codex[codex.index("--sandbox") + 1] == "read-only"
     assert "--prompt" in kimi
     assert "--plan" not in kimi
     assert claude[claude.index("--permission-mode") + 1] == "plan"
@@ -256,6 +265,27 @@ def test_job_start_cannot_revive_a_fast_terminal_worker(tmp_path: Path) -> None:
     assert result["pid"] is None
 
 
+def test_job_start_preserves_worker_self_registered_pid(tmp_path: Path) -> None:
+    store = HarnessJobStore(tmp_path)
+    job = store.create({"runtime": "neyvia-agent", "message": "Quick run"})
+
+    def worker_registers_before_parent(*_args: object, **_kwargs: object) -> _Process:
+        store.mark_started(job["id"], pid=62002)
+        return _Process(pid=43120)
+
+    with mock.patch(
+        "grant_agent.harness_jobs.subprocess.Popen",
+        side_effect=worker_registers_before_parent,
+    ):
+        started = store.start(job["id"])
+
+    assert started["status"] == "running"
+    assert started["pid"] == 62002
+    assert started["workerCommand"][1].replace("\\", "/").endswith(
+        "/grant_agent/harness_job_worker.py"
+    )
+
+
 def test_job_launch_failure_is_persisted(tmp_path: Path) -> None:
     store = HarnessJobStore(tmp_path)
     job = store.create({"runtime": "codex", "message": "Launch"})
@@ -411,11 +441,12 @@ def test_execution_workspace_rejects_paths_outside_registered_roots(tmp_path: Pa
 
 
 def test_catalog_does_not_call_an_inaccessible_cli_ready(tmp_path: Path) -> None:
-    def fake_which(command: str) -> str | None:
+    def fake_which(command: str, _root: Path) -> str | None:
         return "C:/blocked/codex.exe" if command == "codex" else None
 
     with (
-        mock.patch("grant_agent.harness_registry.shutil.which", side_effect=fake_which),
+        mock.patch("grant_agent.harness_registry.runtime_which", side_effect=fake_which),
+        mock.patch("grant_agent.harness_registry.shutil.which", return_value=None),
         mock.patch(
             "grant_agent.harness_registry.subprocess.run",
             side_effect=PermissionError("access denied"),
@@ -436,7 +467,7 @@ def test_frontend_surface_uses_durable_backend_contract() -> None:
     shell = (root / "web/src/fluxio/FluxioReferenceShell.jsx").read_text(encoding="utf-8")
     workspace_model = (root / "web/src/fluxio/workspaceModel.js").read_text(encoding="utf-8")
 
-    assert '{ id: "harnesses", label: "Harnesses", Icon: SquareTerminal }' in shell
+    assert 'if (props.surface === "harnesses") return <HarnessesSurface' in shell
     assert '{ id: "harnesses", label: "Harnesses", section: "workspace" }' in workspace_model
     assert '"start_harness_job_command"' in component
     assert '"list_harness_jobs_command"' in component
@@ -446,3 +477,79 @@ def test_frontend_surface_uses_durable_backend_contract() -> None:
     assert 'data-harness-terminal="true"' in component
     assert "Isolated source mirror" in component
     assert "NEyvia" not in component
+
+
+def test_web_backend_exposes_durable_harness_job_commands(tmp_path: Path) -> None:
+    backend = FluxioWebBackend(tmp_path, tmp_path)
+    queued = {
+        "id": "harness-job-a1",
+        "status": "queued",
+        "workspacePath": str(tmp_path),
+    }
+    running = {**queued, "status": "running"}
+    cancelled = {**queued, "status": "cancelled"}
+
+    with (
+        mock.patch.object(HarnessJobStore, "list", return_value=[running]) as list_jobs,
+        mock.patch.object(HarnessJobStore, "create", return_value=queued) as create_job,
+        mock.patch.object(HarnessJobStore, "start", return_value=running) as start_job,
+        mock.patch.object(HarnessJobStore, "cancel", return_value=cancelled) as cancel_job,
+    ):
+        assert backend.dispatch("list_harness_jobs_command", {"limit": "7"}) == {
+            "jobs": [running]
+        }
+        assert backend.dispatch(
+            "start_harness_job_command",
+            {"workspacePath": str(tmp_path), "message": "Inspect the project"},
+        ) == running
+        assert backend.dispatch(
+            "cancel_harness_job_command",
+            {"jobId": queued["id"]},
+        ) == cancelled
+
+    list_jobs.assert_called_once_with(limit=7)
+    request = create_job.call_args.args[0]
+    assert request["workspacePath"] == str(tmp_path.resolve())
+    assert request["message"] == "Inspect the project"
+    start_job.assert_called_once_with(queued["id"])
+    cancel_job.assert_called_once_with(queued["id"])
+
+
+def test_claude_runtime_inspection_reports_missing_official_auth(tmp_path: Path) -> None:
+    backend = FluxioWebBackend(tmp_path, tmp_path)
+    catalog = {
+        "harnesses": [
+            {
+                "harnessId": "claude-code",
+                "label": "Claude Code",
+                "detected": True,
+                "command": "claude",
+                "version": "2.1.220",
+                "readinessDetail": "",
+                "modelPolicy": "Official Anthropic authentication only.",
+            }
+        ]
+    }
+    auth_status = subprocess.CompletedProcess(
+        args=["claude", "auth", "status", "--json"],
+        returncode=1,
+        stdout='{"loggedIn": false, "authMethod": "none"}',
+        stderr="",
+    )
+
+    with (
+        mock.patch("grant_agent.web_backend.build_harness_catalog", return_value=catalog),
+        mock.patch("grant_agent.web_backend.subprocess.run", return_value=auth_status),
+        mock.patch.object(backend, "_provider_env", return_value={}),
+    ):
+        inspection = backend.dispatch(
+            "get_harness_runtime_inspection_command",
+            {"workspacePath": str(tmp_path), "harnessId": "claude-code"},
+        )
+
+    assert inspection["ready"] is False
+    auth_check = next(
+        check for check in inspection["checks"] if check["key"] == "authentication"
+    )
+    assert auth_check["status"] == "blocked"
+    assert "not authenticated" in auth_check["detail"]

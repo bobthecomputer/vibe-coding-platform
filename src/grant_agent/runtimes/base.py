@@ -177,10 +177,21 @@ def runtime_bin_candidates(workspace_root: Path) -> list[Path]:
     root = Path(workspace_root).expanduser()
     candidates = [
         neyvia_managed_runtime_root() / "bin",
+        root / ".venv" / ("Scripts" if os.name == "nt" else "bin"),
         root / "runtime" / "bin",
         root.parent / "runtime" / "bin",
         root.parent.parent / "runtime" / "bin",
     ]
+    if os.name == "nt" and (root / "pyproject.toml").is_file():
+        local_app_data = Path(
+            os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
+        )
+        candidates.extend(
+            [
+                local_app_data / "hermes" / "hermes-agent" / "venv" / "Scripts",
+                Path.home() / ".grok" / "bin",
+            ]
+        )
     for parent in [root, *root.parents]:
         candidates.append(parent / "syntelos" / "runtime" / "bin")
     env_runtime_root = (
@@ -243,6 +254,7 @@ def _apply_runtime_home_env(env: dict[str, str], workspace_root: Path) -> None:
         current_home = str(env.get("HOME", "") or "").strip()
         if _runtime_home_has_auth(runtime_home) or not current_home or not Path(current_home).expanduser().exists():
             env["HOME"] = str(runtime_home)
+        env.setdefault("NEYVIA_RUNTIME_HOME", str(runtime_home))
         env.setdefault("FLUXIO_RUNTIME_HOME", str(runtime_home))
         env.setdefault("SYNTELOS_RUNTIME_HOME", str(runtime_home))
         xdg_paths = {
@@ -260,7 +272,12 @@ def _apply_runtime_home_env(env: dict[str, str], workspace_root: Path) -> None:
             current_hermes_home = str(env.get("HERMES_HOME", "") or "").strip()
             if not current_hermes_home or not Path(current_hermes_home).expanduser().exists():
                 env["HERMES_HOME"] = str(hermes_home)
-        for env_file_name in (".fluxio_provider_env", ".fluxio_cliproxy_env"):
+        for env_file_name in (
+            ".neyvia_provider_env",
+            ".neyvia_cliproxy_env",
+            ".fluxio_provider_env",
+            ".fluxio_cliproxy_env",
+        ):
             provider_env = runtime_home / env_file_name
             if not provider_env.exists():
                 continue
@@ -279,6 +296,8 @@ def _apply_runtime_home_env(env: dict[str, str], workspace_root: Path) -> None:
 
 def _runtime_home_has_auth(runtime_home: Path) -> bool:
     auth_paths = (
+        runtime_home / ".neyvia_provider_env",
+        runtime_home / ".neyvia_cliproxy_env",
         runtime_home / ".fluxio_provider_env",
         runtime_home / ".fluxio_cliproxy_env",
         runtime_home / ".cli-proxy-api",

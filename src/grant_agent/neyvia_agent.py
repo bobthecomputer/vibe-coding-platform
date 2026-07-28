@@ -7,6 +7,8 @@ import asyncio
 import json
 import os
 import re
+import shutil
+import subprocess
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -26,10 +28,13 @@ from openai import AsyncOpenAI
 
 from .capability_service import CapabilityService
 from .durability import atomic_write_json
+from .external_cli_bridge import _assistant_text, _popen_args, _session_id, _tool_labels
 from .native_tools import NativeToolRegistry
+from .subprocess_utils import hidden_windows_subprocess_kwargs
 
 
 NEYVIA_AGENT_RECEIPT_SCHEMA = "neyvia.agent-run-receipt/v1"
+NEYVIA_AGENT_VERSION = "0.1.0"
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
@@ -40,6 +45,7 @@ class NeyviaAgentConfig:
     model: str = "gpt-5.6-sol"
     base_url: str = ""
     api_key_env: str = ""
+    transport: str = "auto"
     max_turns: int = 12
     allow_mutations: bool = False
     enable_specialists: bool = True
@@ -54,12 +60,16 @@ class NeyviaAgentConfig:
             raise ValueError("A concrete model identifier is required.")
         if self.max_turns < 1 or self.max_turns > 64:
             raise ValueError("max_turns must be between 1 and 64.")
+        transport = self.transport.strip().lower() or "auto"
+        if transport not in {"auto", "responses", "codex-cli"}:
+            raise ValueError("transport must be auto, responses, or codex-cli.")
         return NeyviaAgentConfig(
             root=root,
             session_id=self.session_id,
             model=self.model.strip(),
             base_url=self.base_url.strip(),
             api_key_env=self.api_key_env.strip(),
+            transport=transport,
             max_turns=self.max_turns,
             allow_mutations=self.allow_mutations,
             enable_specialists=self.enable_specialists,
@@ -345,6 +355,117 @@ def _provider_from_config(config: NeyviaAgentConfig) -> tuple[OpenAIProvider, st
     return OpenAIProvider(openai_client=client, use_responses=True), env_name
 
 
+def _codex_cli_command() -> str | None:
+    explicit = os.environ.get("NEYVIA_CODEX_CLI", "").strip()
+    if explicit and Path(explicit).is_file():
+        return explicit
+    return shutil.which("codex")
+
+
+def _selected_transport(
+    config: NeyviaAgentConfig,
+    *,
+    provider_supplied: bool,
+) -> str:
+    if provider_supplied:
+        return "responses"
+    if config.transport != "auto":
+        return config.transport
+    env_name = config.api_key_env or (
+        "CLIPROXY_API_KEY" if config.base_url else "OPENAI_API_KEY"
+    )
+    if os.environ.get(env_name, "").strip():
+        return "responses"
+    if _codex_cli_command():
+        return "codex-cli"
+    return "responses"
+
+
+def _run_codex_supervised(
+    config: NeyviaAgentConfig,
+    prompt: str,
+    gateway: NeyviaToolGateway,
+) -> dict[str, Any]:
+    command = _codex_cli_command()
+    if not command:
+        raise RuntimeError("Codex CLI is unavailable for OWN's supervised subscription transport.")
+    mutation_policy = (
+        "workspace mutations are operator-approved for this run"
+        if config.allow_mutations
+        else "the run is read-only; do not modify files or execute state-changing commands"
+    )
+    supervisor_prompt = (
+        "You are the model executor inside Neyvia OWN, not the outer orchestrator. "
+        "Complete the operator task faithfully. Neyvia owns the durable session, "
+        "route, approvals, receipt, and verification policy. "
+        f"For this bounded run, {mutation_policy}. "
+        f"Finish within {config.max_turns} model turns. "
+        "Never claim a tool or mutation succeeded unless you observed its result.\n\n"
+        f"Operator task:\n{prompt}"
+    )
+    args = [
+        command,
+        "exec",
+        "--json",
+        "--sandbox",
+        "workspace-write" if config.allow_mutations else "read-only",
+        "--skip-git-repo-check",
+        "--model",
+        config.model,
+        "--cd",
+        str(config.root),
+        supervisor_prompt,
+    ]
+    completed = subprocess.run(
+        _popen_args(args),
+        cwd=str(config.root),
+        env=dict(os.environ),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=max(60, min(900, config.max_turns * 60)),
+        check=False,
+        **hidden_windows_subprocess_kwargs(),
+    )
+    assistant_parts: list[str] = []
+    final_text = ""
+    external_session_id = ""
+    tool_events: list[str] = []
+    for raw_line in (completed.stdout or "").splitlines():
+        try:
+            payload = json.loads(raw_line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        external_session_id = _session_id(payload) or external_session_id
+        text, terminal = _assistant_text(payload)
+        if text:
+            if terminal:
+                final_text = text
+            elif not assistant_parts or assistant_parts[-1] != text:
+                assistant_parts.append(text)
+        for label in _tool_labels(payload):
+            if label not in tool_events:
+                tool_events.append(label)
+    output = (final_text or "".join(assistant_parts)).strip()
+    if completed.returncode != 0:
+        detail = output or (completed.stderr or completed.stdout or "").strip()
+        raise RuntimeError(
+            f"OWN's Codex subscription executor failed with exit code "
+            f"{completed.returncode}: {detail[-1200:]}"
+        )
+    if not output:
+        raise RuntimeError("OWN's Codex subscription executor returned no model output.")
+    return {
+        "output": output,
+        "externalSessionId": external_session_id,
+        "toolEvents": tool_events,
+        "toolGateway": gateway.search("", 20),
+    }
+
+
 async def run_neyvia_agent(
     config: NeyviaAgentConfig,
     prompt: str,
@@ -354,23 +475,59 @@ async def run_neyvia_agent(
     selected = config.validated()
     if not prompt.strip():
         raise ValueError("Neyvia Agent prompt cannot be empty.")
+    transport = _selected_transport(selected, provider_supplied=provider is not None)
     credential_env = selected.api_key_env or "provider-object"
-    if provider is None:
-        provider, credential_env = _provider_from_config(selected)
-    agent, run_config, gateway = build_neyvia_agent(selected, provider=provider)
     state_root = selected.root / ".agent_control" / "neyvia_agent"
     state_root.mkdir(parents=True, exist_ok=True)
-    session = SQLiteSession(selected.session_id, state_root / "sessions.sqlite3")
     started = datetime.now(timezone.utc)
-    result = await Runner.run(
-        agent,
-        prompt,
-        max_turns=selected.max_turns,
-        run_config=run_config,
-        session=session,
-    )
+    if transport == "codex-cli":
+        gateway = NeyviaToolGateway(
+            selected.root,
+            allow_mutations=selected.allow_mutations,
+        )
+        supervised = await asyncio.to_thread(
+            _run_codex_supervised,
+            selected,
+            prompt,
+            gateway,
+        )
+        output = supervised["output"]
+        usage_payload = {
+            "requests": 1,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "totalTokens": 0,
+            "reportedByTransport": False,
+        }
+        run_items = [f"CodexTool:{label}" for label in supervised["toolEvents"]]
+        external_session_id = supervised["externalSessionId"]
+        tool_gateway = supervised["toolGateway"]
+        credential_env = "CODEX_HOME"
+    else:
+        if provider is None:
+            provider, credential_env = _provider_from_config(selected)
+        agent, run_config, gateway = build_neyvia_agent(selected, provider=provider)
+        session = SQLiteSession(selected.session_id, state_root / "sessions.sqlite3")
+        result = await Runner.run(
+            agent,
+            prompt,
+            max_turns=selected.max_turns,
+            run_config=run_config,
+            session=session,
+        )
+        usage = result.context_wrapper.usage
+        output = str(result.final_output)
+        usage_payload = {
+            "requests": usage.requests,
+            "inputTokens": usage.input_tokens,
+            "outputTokens": usage.output_tokens,
+            "totalTokens": usage.total_tokens,
+            "reportedByTransport": True,
+        }
+        run_items = [type(item).__name__ for item in result.new_items]
+        external_session_id = ""
+        tool_gateway = gateway.search("", 20)
     finished = datetime.now(timezone.utc)
-    usage = result.context_wrapper.usage
     receipt = {
         "schema": NEYVIA_AGENT_RECEIPT_SCHEMA,
         "runId": f"neyvia_{uuid.uuid4().hex}",
@@ -378,7 +535,12 @@ async def run_neyvia_agent(
         "status": "completed",
         "model": selected.model,
         "provider": {
-            "kind": "openai-responses-compatible",
+            "kind": (
+                "codex-cli-supervised-subscription"
+                if transport == "codex-cli"
+                else "openai-responses-compatible"
+            ),
+            "transport": transport,
             "baseUrlConfigured": bool(
                 selected.base_url or os.environ.get("OPENAI_BASE_URL")
             ),
@@ -391,16 +553,13 @@ async def run_neyvia_agent(
             "maxTurns": selected.max_turns,
             "progressiveTools": True,
             "specialistsEnabled": selected.enable_specialists,
+            "nativeToolLoopActive": transport == "responses",
         },
-        "toolGateway": gateway.search("", 20),
-        "output": str(result.final_output),
-        "usage": {
-            "requests": usage.requests,
-            "inputTokens": usage.input_tokens,
-            "outputTokens": usage.output_tokens,
-            "totalTokens": usage.total_tokens,
-        },
-        "runItems": [type(item).__name__ for item in result.new_items],
+        "toolGateway": tool_gateway,
+        "output": output,
+        "usage": usage_payload,
+        "runItems": run_items,
+        "externalRuntimeSessionId": external_session_id,
         "startedAt": started.isoformat().replace("+00:00", "Z"),
         "finishedAt": finished.isoformat().replace("+00:00", "Z"),
         "durationMs": max(1, int((finished - started).total_seconds() * 1000)),
@@ -414,12 +573,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Run Neyvia's native provider-neutral agent."
     )
+    parser.add_argument("--version", action="version", version=f"Neyvia Agent {NEYVIA_AGENT_VERSION}")
     parser.add_argument("prompt")
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--session-id", default=f"session-{uuid.uuid4().hex[:12]}")
     parser.add_argument("--model", default="gpt-5.6-sol")
     parser.add_argument("--base-url", default="")
     parser.add_argument("--api-key-env", default="")
+    parser.add_argument(
+        "--transport",
+        choices=["auto", "responses", "codex-cli"],
+        default="auto",
+    )
     parser.add_argument("--max-turns", type=int, default=12)
     parser.add_argument("--allow-mutations", action="store_true")
     parser.add_argument("--no-specialists", action="store_true")
@@ -433,6 +598,7 @@ def main(argv: list[str] | None = None) -> int:
                 model=args.model,
                 base_url=args.base_url,
                 api_key_env=args.api_key_env,
+                transport=args.transport,
                 max_turns=args.max_turns,
                 allow_mutations=args.allow_mutations,
                 enable_specialists=not args.no_specialists,

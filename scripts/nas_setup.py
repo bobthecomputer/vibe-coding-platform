@@ -60,10 +60,10 @@ def collect_add_users(add_user_values: list[str] | None, add_users_value: str) -
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Prepare Syntelos for NAS hosting.")
+    parser = argparse.ArgumentParser(description="Prepare Neyvia for NAS hosting.")
     parser.add_argument("--skip-npm", action="store_true", help="Do not install/build frontend assets.")
     parser.add_argument("--admin-user", default="admin", help="Backward-compatible alias for --account-user.")
-    parser.add_argument("--account-user", default="", help="Username for the first local Syntelos account.")
+    parser.add_argument("--account-user", default="", help="Username for the first local Neyvia account.")
     parser.add_argument("--display-name", default="", help="Display name for the created or reset local user.")
     parser.add_argument(
         "--add-user",
@@ -91,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     account_user = args.account_user or args.admin_user
 
-    print("Syntelos NAS setup")
+    print("Neyvia NAS setup")
     print(f"Python: {sys.version.split()[0]}")
     print(f"Node: {command_version('node')}")
     print(f"npm: {command_version('npm')}")

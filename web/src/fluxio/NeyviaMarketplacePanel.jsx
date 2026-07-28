@@ -580,6 +580,24 @@ export function NeyviaMarketplacePanel({
       );
       return;
     }
+    if (launch.kind === "embedded-web" && launch.target) {
+      openNeyviaEmbeddedWorkspace({
+        adapterId: "marketplace-app",
+        title: item.name,
+        subtitle: `${item.category || "Neyvia application"} · live workspace`,
+        presentation: "fullscreen",
+        permissions: { grants: [...(item.permissions || [])] },
+        context: {
+          applicationId: item.applicationId,
+          applicationState: item.state || "active",
+          presentation: "fullscreen",
+          zoneId: item.surfaces?.[0] || "orchestration",
+        },
+        contentRef: { url: launch.target },
+      });
+      onClose?.();
+      return;
+    }
     setApplicationError(`${item?.name || "Application"} has no verified launch target.`);
   };
 

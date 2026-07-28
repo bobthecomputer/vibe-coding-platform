@@ -275,6 +275,22 @@ class HarnessJobStore:
                 raise RuntimeError(f"Harness job record is invalid: {path.name}")
             if payload.get("status") in TERMINAL_JOB_STATUSES:
                 return payload
+            current_pid = int(payload.get("pid") or 0)
+            if (
+                worker_command
+                and payload.get("status") == "running"
+                and current_pid > 0
+                and current_pid != int(pid)
+                and not payload.get("workerCommand")
+            ):
+                # On Windows, a venv launcher may spawn the real interpreter
+                # and exit before the parent records the launcher PID. The
+                # worker self-registers its real PID first; keep that
+                # authoritative PID and attach only the verified command.
+                payload["workerCommand"] = worker_command
+                payload["updatedAt"] = _utc_now()
+                _atomic_write_json(path, payload)
+                return payload
             payload.update(
                 {
                     "status": "running",

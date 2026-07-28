@@ -118,6 +118,7 @@
 .neyvia-harnesses__controls { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .neyvia-harnesses__controls button { border: 1px solid var(--nh-line); border-radius: 7px; background: rgba(255,255,255,.05); padding: 5px 8px; cursor: pointer; }
 .neyvia-harnesses__policy { display: flex; gap: 7px; color: #8edfc3; }
+.neyvia-harnesses__policy--warning { color: #f2bd77; }
 
 @media (max-width: 1180px) {
   .neyvia-harnesses__switcher { grid-template-columns: repeat(7, minmax(150px, 1fr)); }

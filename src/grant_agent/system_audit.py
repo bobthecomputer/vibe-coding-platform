@@ -2408,19 +2408,18 @@ def _score_categories(
         and "Contextual runtime recommendation" in shell_text
     )
     has_one_command_launcher = (
-        (root / "scripts" / "launch_fluxio.py").exists()
-        and '"fluxio": "python scripts/launch_fluxio.py"' in package_text
-        and "npm run fluxio" in readme_text
-        and "npm run fluxio" in tutorial_text
+        (root / "scripts" / "launch_neyvia.py").exists()
+        and '"neyvia": "python scripts/launch_neyvia.py"' in package_text
+        and "npm run neyvia" in readme_text
+        and "npm run neyvia" in tutorial_text
     )
     has_npx_style_launcher_package = (
-        (root / "scripts" / "fluxio-cli.mjs").exists()
+        (root / "scripts" / "neyvia-cli.mjs").exists()
         and (root / "scripts" / "verify_launcher_package.py").exists()
         and '"bin"' in package_text
-        and '"fluxio": "scripts/fluxio-cli.mjs"' in package_text
+        and '"neyvia": "scripts/neyvia-cli.mjs"' in package_text
         and '"verify:launcher-package"' in package_text
-        and "npm exec -- fluxio" in readme_text
-        and "npm exec -- fluxio" in tutorial_text
+        and "npm exec -- neyvia" in tutorial_text
     )
     launcher_package_receipt = _load_json(root / ".agent_control" / "launcher_package" / "latest.json", {})
     public_launch_readiness = _load_public_launch_readiness_evidence(root)
@@ -2428,7 +2427,7 @@ def _score_categories(
         isinstance(launcher_package_receipt, dict)
         and launcher_package_receipt.get("schema") == "fluxio.launcher_package_verification.v1"
         and launcher_package_receipt.get("ok") is True
-        and launcher_package_receipt.get("entrypoint") == "scripts/fluxio-cli.mjs"
+        and launcher_package_receipt.get("entrypoint") == "scripts/neyvia-cli.mjs"
         and int(launcher_package_receipt.get("packedFileCount") or 0) > 0
     )
     has_public_launch_readiness_report = (
@@ -3179,7 +3178,7 @@ def _score_categories(
                     if has_launcher_package_release_receipt
                     else "Local package bin exists now; public registry publication or signed installer distribution is still missing."
                     if has_npx_style_launcher_package
-                    else "Local `npm run fluxio` exists now; public `npx`/installer-grade distribution is still missing."
+                    else "Local `npm run neyvia` exists now; public `npx`/installer-grade distribution is still missing."
                     if has_one_command_launcher
                     else "URL-style launch exists now; packaged `npx t3`-level distribution is still missing."
                     if has_launch_shortcuts

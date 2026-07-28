@@ -25,6 +25,57 @@
       "runtimeVerified": true,
       "hostRendering": "foundation-pending",
       "distribution": "github-release"
+    },
+    {
+      "appId": "neyvia.app.signal-briefs",
+      "name": "Signal Briefs",
+      "summary": "Turn a followed-source graph and live alternative API captures into a real Codex-authored, independently reviewed evidence brief with progressive snapshots and an operator approval gate.",
+      "version": "0.1.0",
+      "standard": "neyvia.app-capability/v1",
+      "sourceUrl": "https://github.com/bobthecomputer/neyvia-app-signal-briefs",
+      "sourceRef": "codex/signal-briefs-neyvia-integration",
+      "sourceCommit": "f4011b8f4829f33fa17ce39e3a3e8abf3ceceb8b",
+      "operations": [
+        "source-graph.collect",
+        "evidence-brief.start",
+        "evidence-brief.status",
+        "evidence-brief.artifacts.read",
+        "evidence-brief.approve-internal"
+      ],
+      "surfaces": [
+        "http://127.0.0.1:3025/"
+      ],
+      "runtimeVerified": true,
+      "verificationRun": "brief-1785193443988-0c5b3015",
+      "hostRendering": "integrated-web-surface",
+      "distribution": "github-source-branch"
+    },
+    {
+      "appId": "neyvia.app.solentir",
+      "name": "Solentir",
+      "summary": "Create durable intelligence programs and supervise Signal Briefs evidence runs with progressive snapshots, model receipts, artifacts, traces, and an internal-only approval gate.",
+      "version": "0.1.0",
+      "standard": "neyvia.app-capability/v1",
+      "sourceUrl": "https://github.com/bobthecomputer/neyvia-app-solentir",
+      "sourceRef": "codex/solentir-native-rebuild",
+      "sourceCommit": "a9dea968ca85446ef9b0613db8482b8821d5ea36",
+      "operations": [
+        "intelligence-program.create",
+        "intelligence-program.list",
+        "evidence-run.launch",
+        "evidence-run.supervise",
+        "evidence-run.approve-internal"
+      ],
+      "surfaces": [
+        "http://127.0.0.1:3035/"
+      ],
+      "dependsOn": [
+        "neyvia.app.signal-briefs"
+      ],
+      "runtimeVerified": true,
+      "verificationRun": "brief-1785193443988-0c5b3015",
+      "hostRendering": "integrated-web-surface",
+      "distribution": "github-source-branch"
     }
   ]
 }

@@ -45,7 +45,7 @@ esac
 
 CONTROL_DIR="$CONTROL_ROOT/.agent_control"
 PYTHON="${FLUXIO_BACKEND_PYTHON:-$BASE/.venv/bin/python}"
-PORT="${FLUXIO_WEB_PORT:-47880}"
+PORT="${NEYVIA_WEB_PORT:-${FLUXIO_WEB_PORT:-47880}}"
 PUBLIC_URL="${FLUXIO_PUBLIC_URL:-https://sysnology.tail602108.ts.net:$PORT}"
 RUNTIME_ROOT="$BASE/runtime"
 RUNTIME_BIN_DIR="${FLUXIO_RUNTIME_BIN_DIR:-$RUNTIME_ROOT/bin}"
@@ -1191,10 +1191,10 @@ main() {
     return 11
   fi
   case "$PORT" in
-    ''|*[!0-9]*) printf 'FLUXIO_WEB_PORT must be numeric: %s\n' "$PORT" >&2; return 11 ;;
+    ''|*[!0-9]*) printf 'NEYVIA_WEB_PORT must be numeric: %s\n' "$PORT" >&2; return 11 ;;
   esac
   if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
-    printf 'FLUXIO_WEB_PORT must be between 1 and 65535: %s\n' "$PORT" >&2
+    printf 'NEYVIA_WEB_PORT must be between 1 and 65535: %s\n' "$PORT" >&2
     return 11
   fi
   for timeout_pair in \

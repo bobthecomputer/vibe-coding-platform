@@ -965,13 +965,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     cluster_status_cmd = subparsers.add_parser(
         "cluster-status",
-        help="Print Fluxio cluster host and job status",
+        help="Print Neyvia cluster host and job status",
     )
     cluster_status_cmd.add_argument("--root", default=".", help="Project root path")
 
     worker_run_cmd = subparsers.add_parser(
         "worker-run",
-        help="Run a Fluxio worker loop",
+        help="Run a Neyvia worker loop",
     )
     worker_run_cmd.add_argument("--root", default=".", help="Worker root path")
     worker_run_cmd.add_argument("--controller", default="", help="NAS controller base URL")
@@ -982,7 +982,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     worker_doctor_cmd = subparsers.add_parser(
         "worker-doctor",
-        help="Inspect local Fluxio worker readiness",
+        help="Inspect local Neyvia worker readiness",
     )
     worker_doctor_cmd.add_argument("--root", default=".", help="Worker root path")
     worker_doctor_cmd.add_argument("--host-id", default="", help="Stable worker host id")
@@ -1035,13 +1035,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     readiness_cmd = subparsers.add_parser(
         "release-readiness",
-        help="Return Fluxio 1.0 readiness gates and progress score",
+        help="Return Neyvia readiness gates and progress score",
     )
     readiness_cmd.add_argument("--root", default=".", help="Project root path")
 
     system_audit_cmd = subparsers.add_parser(
         "system-audit",
-        help="Analyze Fluxio against T3-style product and mission-control criteria",
+        help="Analyze Neyvia against T3-style product and mission-control criteria",
     )
     system_audit_cmd.add_argument("--root", default=".", help="Project root path")
     system_audit_cmd.add_argument(
@@ -1253,7 +1253,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--commit-message-style",
         default="scoped",
         choices=list(SUPPORTED_COMMIT_MESSAGE_STYLES),
-        help="How Fluxio should draft one-click commit messages in this workspace",
+        help="How Neyvia should draft one-click commit messages in this workspace",
     )
     workspace_cmd.add_argument(
         "--execution-target-preference",
@@ -1423,7 +1423,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--run-until",
         default="pause_on_failure",
         choices=["pause_on_failure", "continue_until_blocked"],
-        help="How long Fluxio should keep running before it pauses or needs review",
+        help="How long Neyvia should keep running before it pauses or needs review",
     )
     mission_start_cmd.add_argument(
         "--profile",
@@ -1905,7 +1905,7 @@ def _legacy_execution_scope(
         scope.detail = "Legacy autonomous engine runs inside a dedicated git worktree."
     elif resolved_preference == "isolated_worktree" and not scope.isolated:
         scope.detail = (
-            "Legacy autonomous engine requested an isolated worktree, but Fluxio fell back "
+            "Legacy autonomous engine requested an isolated worktree, but Neyvia fell back "
             "to the workspace root."
         )
     else:
@@ -3515,7 +3515,7 @@ def _repair_missing_mission_workspace(
         MissionEvent(
             mission_id=mission.mission_id,
             kind="mission.workspace_restored",
-            message="Fluxio restored a missing workspace record before mission dispatch.",
+            message="Neyvia restored a missing workspace record before mission dispatch.",
             metadata={
                 "workspaceId": workspace_id,
                 "rootPath": str(workspace_root),
@@ -3773,7 +3773,7 @@ def _repair_mission_route_after_runtime_model_failure(
         if item not in {"delegated_runtime_failed", "runtime_budget"}
     ]
     mission.proof.summary = (
-        "Runtime route repaired to Hermes/OpenCodeGo; Fluxio can continue "
+        "Runtime route repaired to Hermes/OpenCodeGo; Neyvia can continue "
         "without retrying the rejected Codex model id."
     )
     sync_mission_state_snapshot(mission)
@@ -3885,7 +3885,7 @@ def _repair_mission_route_after_provider_rate_limit(
         if item not in {"delegated_runtime_failed", "runtime_budget", "provider_rate_limit"}
     ]
     mission.proof.summary = (
-        "Provider usage limit detected; Fluxio switched the mission to Hermes/OpenCodeGo "
+        "Provider usage limit detected; Neyvia switched the mission to Hermes/OpenCodeGo "
         "and can continue unattended."
     )
     sync_mission_state_snapshot(mission)
@@ -5303,7 +5303,7 @@ def _auto_resume_ready_delegated_missions(
             mission.state.stop_reason = None
             mission.state.planner_loop_status = "running"
             mission.planner_loop_status = mission.state.planner_loop_status
-            mission.proof.summary = "Delegated runtime lane is active. Fluxio will continue when it finishes."
+            mission.proof.summary = "Delegated runtime lane is active. Neyvia will continue when it finishes."
             mission.proof.blocked_by = []
             sync_mission_state_snapshot(mission)
             store.update_mission(mission)
@@ -5474,7 +5474,7 @@ def _auto_resume_ready_delegated_missions(
             if "delegated_runtime_failed" not in mission.proof.blocked_by:
                 mission.proof.blocked_by.append("delegated_runtime_failed")
             mission.proof.summary = (
-                "Delegated runtime lane failed. Fluxio released the workspace slot "
+                "Delegated runtime lane failed. Neyvia released the workspace slot "
                 "instead of retrying the same dead lane."
             )
             sync_mission_state_snapshot(mission)
@@ -5521,9 +5521,9 @@ def _auto_resume_ready_delegated_missions(
             "Delegated lane finished; automatic reconciliation is blocked by NAS storage pressure."
             if dispatch.get("blocked")
             else
-            "Delegated lane finished; Fluxio skipped duplicate reconciliation."
+            "Delegated lane finished; Neyvia skipped duplicate reconciliation."
             if dispatch.get("skipped")
-            else "Delegated lane finished; Fluxio dispatched automatic reconciliation."
+            else "Delegated lane finished; Neyvia dispatched automatic reconciliation."
         )
         mission.proof.blocked_by = ["nas_storage_pressure"] if dispatch.get("blocked") else mission.proof.blocked_by
         sync_mission_state_snapshot(mission)
@@ -6291,7 +6291,7 @@ def _sync_mission_from_result(store: ControlRoomStore, mission_id: str, result: 
             )
             if waiting_delegated is not None
             else (
-                "Delegated runtime lane is active. Fluxio will continue when it finishes."
+                "Delegated runtime lane is active. Neyvia will continue when it finishes."
                 if pause_reason == "delegated_runtime_running"
                 else (
                     mission.state.last_plan_summary
@@ -7509,7 +7509,7 @@ def cmd_mission_start(args: argparse.Namespace) -> int:
                         "workspaceId": workspace.workspace_id,
                         "auth": minimax_status,
                         "message": (
-                            "Keep the mission on Hermes/OpenAI Codex, or open the Syntelos "
+                            "Keep the mission on Hermes/OpenAI Codex, or open the Neyvia "
                             "MiniMax connect page and verify the NAS session before routing "
                             "Hermes work to MiniMax."
                         ),

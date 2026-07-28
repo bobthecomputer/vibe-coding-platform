@@ -30,7 +30,8 @@ from .base import (
 
 OPENCLAW_PROVIDER_MAP = {
     "openai": "openai",
-    "openai-codex": "openai",
+    "openai-codex": "codex",
+    "codex": "codex",
     "openrouter": "openrouter",
     "opencon": "openrouter",
     "opencon-pro": "openrouter",
@@ -373,7 +374,7 @@ class OpenClawRuntimeAdapter(AgentRuntimeAdapter):
         normalized = value.lower()
         if provider == "opencode-go":
             return normalize_opencode_go_model(value)
-        if provider == "openai" and normalized.startswith("openai-codex/"):
+        if provider == "codex" and normalized.startswith(("openai-codex/", "openai/", "codex/")):
             return value.split("/", 1)[1]
         if provider == "openrouter":
             if normalized in {"glm-5.2", "glm5.2", "glm_5.2"}:
@@ -388,8 +389,10 @@ class OpenClawRuntimeAdapter(AgentRuntimeAdapter):
         value = str(model or "").strip()
         if not value:
             return ""
-        if provider == "openai" and value.lower().startswith("openai-codex/"):
-            return f"openai/{value.split('/', 1)[1]}"
+        if provider == "codex":
+            if "/" in value:
+                value = value.split("/", 1)[1]
+            return f"codex/{value}"
         if provider and value.startswith(f"{provider}/"):
             return value
         if provider == "openrouter" and value.startswith(OPENROUTER_NESTED_MODEL_PREFIXES):
@@ -413,7 +416,12 @@ class OpenClawRuntimeAdapter(AgentRuntimeAdapter):
         return "high"
 
     def _use_local_agent_mode(self) -> bool:
-        return os.environ.get("SYNTELOS_OPENCLAW_AGENT_MODE", "").strip().lower() == "local"
+        mode = (
+            os.environ.get("NEYVIA_OPENCLAW_AGENT_MODE")
+            or os.environ.get("SYNTELOS_OPENCLAW_AGENT_MODE")
+            or ""
+        )
+        return mode.strip().lower() == "local"
 
     def _agent_id(self, mission_id: str, model_id: str) -> str:
         digest = hashlib.sha1(model_id.encode("utf-8")).hexdigest()[:8]

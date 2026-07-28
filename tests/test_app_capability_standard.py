@@ -11,11 +11,31 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
-from grant_agent.app_capability_standard import build_connected_apps_snapshot
+from grant_agent.app_capability_standard import build_connected_apps_snapshot, load_mock_manifests
 from grant_agent.models import utc_now_iso
 
 
 class AppCapabilityStandardTests(unittest.TestCase):
+    def test_repository_manifest_uses_canonical_signal_briefs_identity(self) -> None:
+        repository_root = pathlib.Path(__file__).resolve().parents[1]
+        manifests = load_mock_manifests(repository_root)
+        signal_briefs = next(
+            item for item in manifests if item.app_id == "neyvia.app.signal-briefs"
+        )
+
+        self.assertEqual(
+            signal_briefs.manifest_id,
+            "manifest_neyvia_app_signal_briefs",
+        )
+        self.assertEqual(
+            signal_briefs.bridge["source_repository"],
+            "https://github.com/bobthecomputer/neyvia-app-signal-briefs",
+        )
+        self.assertEqual(
+            signal_briefs.bridge["source_commit"],
+            "f4011b8f4829f33fa17ce39e3a3e8abf3ceceb8b",
+        )
+
     def test_build_connected_apps_snapshot_does_not_rewrite_state_when_nothing_changed(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             workspace_root = pathlib.Path(temp_dir) / "vibe-coding-platform"

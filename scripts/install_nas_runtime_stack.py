@@ -17,6 +17,7 @@ DEFAULT_NODE_VERSION = "22.23.1"
 DEFAULT_NEYVIA_PYTHON = "3.12"
 DEFAULT_HERMES_SOURCE_URL = "https://api.github.com/repos/NousResearch/hermes-agent/tarball/main"
 DEFAULT_GROK_INSTALL_URL = "https://x.ai/cli/install.sh"
+DEFAULT_OPENCLAW_GATEWAY_PORT = 18789
 
 
 def node_platform_arch(machine: str | None = None) -> str:
@@ -127,12 +128,83 @@ def install_codex(runtime_root: Path, bin_dir: Path) -> None:
     install_node_package(runtime_root, bin_dir, "@openai/codex@latest")
 
 
+def install_opencode(runtime_root: Path, bin_dir: Path) -> None:
+    install_node_package(runtime_root, bin_dir, "opencode-ai@latest")
+
+
 def install_kimi_code(runtime_root: Path, bin_dir: Path) -> None:
     install_node_package(runtime_root, bin_dir, "@moonshot-ai/kimi-code@latest")
 
 
 def install_claude_code(runtime_root: Path, bin_dir: Path) -> None:
     install_node_package(runtime_root, bin_dir, "@anthropic-ai/claude-code@latest")
+
+
+def configure_openclaw(
+    runtime_root: Path,
+    bin_dir: Path,
+    *,
+    gateway_port: int = DEFAULT_OPENCLAW_GATEWAY_PORT,
+) -> None:
+    """Prepare the supported Codex app-server route and local gateway.
+
+    The Codex provider deliberately uses ``homeScope=user``. That lets OpenClaw
+    reuse the single Codex CLI/Desktop login instead of importing a refresh
+    token into every agent profile.
+    """
+
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join([str(bin_dir), env.get("PATH", "")])
+    env["NPM_CONFIG_PREFIX"] = str(runtime_root)
+    runtime_home = runtime_root / "home"
+    runtime_home.mkdir(parents=True, exist_ok=True)
+    env["HOME"] = str(runtime_home)
+    env["NPM_CONFIG_CACHE"] = str(runtime_home / ".npm")
+    openclaw = str(bin_dir / "openclaw")
+
+    # Safe state migration first. A fresh install has nothing to migrate.
+    run(
+        [openclaw, "doctor", "--fix", "--non-interactive", "--yes"],
+        cwd=runtime_root,
+        env=env,
+    )
+    plugin_update = subprocess.run(
+        [openclaw, "plugins", "update", "@openclaw/codex@latest"],
+        cwd=str(runtime_root),
+        env=env,
+        check=False,
+    )
+    if plugin_update.returncode != 0:
+        run(
+            [openclaw, "plugins", "install", "--force", "@openclaw/codex@latest"],
+            cwd=runtime_root,
+            env=env,
+        )
+    run(
+        [
+            openclaw,
+            "config",
+            "set",
+            "plugins.entries.codex.config.appServer.homeScope",
+            "user",
+        ],
+        cwd=runtime_root,
+        env=env,
+    )
+    run(
+        [
+            openclaw,
+            "gateway",
+            "install",
+            "--force",
+            "--port",
+            str(gateway_port),
+            "--json",
+        ],
+        cwd=runtime_root,
+        env=env,
+    )
+    run([openclaw, "gateway", "restart", "--json"], cwd=runtime_root, env=env)
 
 
 def install_grok_build(
@@ -249,6 +321,53 @@ def install_hermes(runtime_root: Path, bin_dir: Path, source_url: str = DEFAULT_
     shim.chmod(shim.stat().st_mode | 0o111)
 
 
+def sync_codex_auth_to_hermes(
+    runtime_root: Path,
+    *,
+    required: bool = False,
+) -> bool:
+    """Import the runtime home's Codex login through Hermes' supported helper.
+
+    Hermes can recover from Codex refresh-token rotation by re-importing the
+    current CLI login. Keeping both CLIs under the same managed HOME makes one
+    provider login usable by both harnesses without printing or hand-copying
+    OAuth credentials.
+    """
+
+    runtime_home = runtime_root / "home"
+    codex_auth = runtime_home / ".codex" / "auth.json"
+    install_dir = runtime_root / "hermes-agent"
+    hermes_python = install_dir / "venv" / "bin" / "python"
+    if not codex_auth.exists() or not hermes_python.exists():
+        if required:
+            missing = codex_auth if not codex_auth.exists() else hermes_python
+            raise SystemExit(
+                f"Cannot synchronize Codex auth to Hermes; missing {missing}. "
+                "Install both CLIs and complete `codex login` first."
+            )
+        return False
+
+    hermes_home = runtime_home / ".hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env["HOME"] = str(runtime_home)
+    env["HERMES_HOME"] = str(hermes_home)
+    env["PATH"] = os.pathsep.join([str(runtime_root / "bin"), env.get("PATH", "")])
+    script = (
+        "from hermes_cli.auth import "
+        "_import_codex_cli_tokens,_save_codex_tokens,_update_config_for_provider;"
+        "tokens=_import_codex_cli_tokens();"
+        "assert tokens, 'Codex CLI authentication is unavailable';"
+        "_save_codex_tokens(tokens,label='Imported from Codex CLI');"
+        "_update_config_for_provider("
+        "'openai-codex','https://chatgpt.com/backend-api/codex','gpt-5.6-sol'"
+        ");"
+        "print('HERMES_CODEX_IMPORT_OK')"
+    )
+    run([str(hermes_python), "-c", script], cwd=install_dir, env=env)
+    return True
+
+
 def install_neyvia_agent(
     runtime_root: Path,
     bin_dir: Path,
@@ -309,20 +428,43 @@ def install_neyvia_agent(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Install the packaged Syntelos NAS runtime stack.")
+    parser = argparse.ArgumentParser(description="Install the packaged Neyvia NAS runtime stack.")
     parser.add_argument("--runtime-root", type=Path, default=DEFAULT_RUNTIME_ROOT)
     parser.add_argument("--node-version", default=DEFAULT_NODE_VERSION)
     parser.add_argument("--node-url", default="", help="Override the Node.js Linux tarball URL.")
     parser.add_argument("--install-openclaw", action="store_true")
     parser.add_argument("--install-codex", action="store_true")
+    parser.add_argument("--install-opencode", action="store_true")
     parser.add_argument("--install-kimi-code", action="store_true")
     parser.add_argument("--install-claude-code", action="store_true")
     parser.add_argument("--install-grok-build", action="store_true")
     parser.add_argument("--grok-install-url", default=DEFAULT_GROK_INSTALL_URL)
     parser.add_argument("--install-hermes", action="store_true")
     parser.add_argument("--hermes-source-url", default=DEFAULT_HERMES_SOURCE_URL)
+    parser.add_argument(
+        "--sync-codex-auth-to-hermes",
+        action="store_true",
+        help="Reuse the managed Codex CLI login in Hermes after `codex login`.",
+    )
+    parser.add_argument("--configure-openclaw", action="store_true")
+    parser.add_argument("--openclaw-gateway-port", type=int, default=DEFAULT_OPENCLAW_GATEWAY_PORT)
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="Install every supported CLI and configure the OpenClaw gateway.",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+
+    install_openclaw_requested = bool(args.install_openclaw or args.all)
+    install_codex_requested = bool(args.install_codex or install_openclaw_requested or args.all)
+    install_opencode_requested = bool(args.install_opencode or args.all)
+    install_kimi_requested = bool(args.install_kimi_code or args.all)
+    install_claude_requested = bool(args.install_claude_code or args.all)
+    install_grok_requested = bool(args.install_grok_build or args.all)
+    install_hermes_requested = bool(args.install_hermes or args.all)
+    configure_openclaw_requested = bool(args.configure_openclaw or args.all)
+    sync_codex_auth_requested = bool(args.sync_codex_auth_to_hermes or args.all)
 
     arch = node_platform_arch()
     url = args.node_url or node_dist_url(args.node_version, arch)
@@ -331,19 +473,34 @@ def main(argv: list[str] | None = None) -> int:
     node_root = unpack_node(downloaded, args.runtime_root)
     bin_dir = ensure_bin_shims(args.runtime_root, node_root)
     neyvia_python = install_neyvia_agent(args.runtime_root, bin_dir)
-    if args.install_openclaw:
+    if install_openclaw_requested:
         install_openclaw(args.runtime_root, bin_dir)
-    install_codex_requested = bool(args.install_codex or args.install_openclaw)
     if install_codex_requested:
         install_codex(args.runtime_root, bin_dir)
-    if args.install_kimi_code:
+    if install_opencode_requested:
+        install_opencode(args.runtime_root, bin_dir)
+    if install_kimi_requested:
         install_kimi_code(args.runtime_root, bin_dir)
-    if args.install_claude_code:
+    if install_claude_requested:
         install_claude_code(args.runtime_root, bin_dir)
-    if args.install_grok_build:
+    if install_grok_requested:
         install_grok_build(args.runtime_root, bin_dir, args.grok_install_url)
-    if args.install_hermes:
+    if install_hermes_requested:
         install_hermes(args.runtime_root, bin_dir, args.hermes_source_url)
+    if configure_openclaw_requested:
+        if not install_openclaw_requested and not (bin_dir / "openclaw").exists():
+            raise SystemExit("--configure-openclaw requires OpenClaw to be installed.")
+        configure_openclaw(
+            args.runtime_root,
+            bin_dir,
+            gateway_port=args.openclaw_gateway_port,
+        )
+    codex_auth_synchronized = False
+    if sync_codex_auth_requested:
+        codex_auth_synchronized = sync_codex_auth_to_hermes(
+            args.runtime_root,
+            required=bool(args.sync_codex_auth_to_hermes),
+        )
 
     payload = {
         "runtimeRoot": str(args.runtime_root),
@@ -352,32 +509,43 @@ def main(argv: list[str] | None = None) -> int:
         "nodeUrl": url,
         "neyviaAgentInstalled": True,
         "neyviaPython": str(neyvia_python),
-        "openclawInstalled": bool(args.install_openclaw),
+        "openclawInstalled": install_openclaw_requested,
         "codexInstalled": install_codex_requested,
-        "kimiCodeInstalled": bool(args.install_kimi_code),
-        "claudeCodeInstalled": bool(args.install_claude_code),
-        "grokBuildInstalled": bool(args.install_grok_build),
-        "hermesInstalled": bool(args.install_hermes),
-        "backendEnvironment": f"SYNTELOS_RUNTIME_BIN_DIR={bin_dir}",
+        "opencodeInstalled": install_opencode_requested,
+        "kimiCodeInstalled": install_kimi_requested,
+        "claudeCodeInstalled": install_claude_requested,
+        "grokBuildInstalled": install_grok_requested,
+        "hermesInstalled": install_hermes_requested,
+        "codexAuthSynchronizedToHermes": codex_auth_synchronized,
+        "openclawConfigured": configure_openclaw_requested,
+        "backendEnvironment": f"NEYVIA_RUNTIME_BIN_DIR={bin_dir}",
     }
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
-        print("Syntelos NAS runtime installed.")
+        print("Neyvia NAS runtime installed.")
         print(f"Runtime bin: {bin_dir}")
-        print(f"Backend environment: SYNTELOS_RUNTIME_BIN_DIR={bin_dir}")
-        if not args.install_openclaw:
+        print(f"Backend environment: NEYVIA_RUNTIME_BIN_DIR={bin_dir}")
+        if not install_openclaw_requested:
             print("OpenClaw was not installed. Re-run with --install-openclaw when ready.")
         if not install_codex_requested:
             print("Codex was not installed. Re-run with --install-codex for ChatGPT-account chat.")
-        if not args.install_kimi_code:
+        if not install_opencode_requested:
+            print("OpenCode was not installed. Re-run with --install-opencode for OpenCode routes.")
+        if not install_kimi_requested:
             print("Kimi Code was not installed. Re-run with --install-kimi-code for Kimi K3 routes.")
-        if not args.install_claude_code:
+        if not install_claude_requested:
             print("Claude Code was not installed. Re-run with --install-claude-code for Claude harness routes.")
-        if not args.install_grok_build:
+        if not install_grok_requested:
             print("Grok Build was not installed. Re-run with --install-grok-build for Grok harness routes.")
-        if not args.install_hermes:
+        if not install_hermes_requested:
             print("Hermes was not installed. Re-run with --install-hermes for Hermes mission lanes.")
+        if sync_codex_auth_requested and not codex_auth_synchronized:
+            print(
+                "Codex auth was not synchronized to Hermes because the managed Codex "
+                "login is not present yet. Run `codex login`, then re-run with "
+                "--sync-codex-auth-to-hermes."
+            )
     return 0
 
 

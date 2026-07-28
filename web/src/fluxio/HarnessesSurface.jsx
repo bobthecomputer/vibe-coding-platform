@@ -182,7 +182,7 @@ export function HarnessesSurface({ callBackend, workspaceRoot }) {
       setPrompt("");
       setSelectedJobId(job.id);
       setJobs(current => [job, ...current.filter(item => item.id !== job.id)]);
-      setNotice(`Run ${job.id.slice(-8)} is saved and ${job.status}.`);
+      setNotice(`Run ${job.id.slice(-8)} is saved in the durable queue.`);
     } catch (error) {
       setNotice(`Launch failed: ${errorMessage(error)}`);
     } finally {
@@ -456,6 +456,14 @@ export function HarnessesSurface({ callBackend, workspaceRoot }) {
                   </>
                 )}
               </select></label>
+              {selectedHarness?.harnessId === "claude-code" && profileDraft.compatibilityMode === "anthropic-gateway" ? (
+                <p className="neyvia-harnesses__policy neyvia-harnesses__policy--warning">
+                  <CircleAlert size={15} />
+                  Routing an Anthropic consumer subscription through a proxy or gateway can violate
+                  Anthropic terms and may put that Anthropic account at risk. Use an API key or an
+                  approved enterprise gateway. This warning does not apply to official OpenAI Codex OAuth.
+                </p>
+              ) : null}
               <p className="neyvia-harnesses__policy"><ShieldCheck size={15} />NEYVIA stores only the environment-variable name, never its secret value.</p>
               <button className="wide primary" onClick={() => void saveProfile()} type="button"><Save size={15} /> Save route profile</button>
             </div>

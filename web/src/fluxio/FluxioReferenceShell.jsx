@@ -112,6 +112,11 @@ const ImagePlaygroundSurface = lazy(() =>
     default: module.ImagePlaygroundSurface,
   })),
 );
+const IosStudioSurface = lazy(() =>
+  import("./IosStudioSurface.jsx").then(module => ({
+    default: module.IosStudioSurface,
+  })),
+);
 
 function lazyNamed(importer, exportName) {
   return lazy(() =>
@@ -17240,6 +17245,18 @@ function FluxioSurfaceContent(props) {
   if (props.surface === "harnesses") return <HarnessesSurface {...props} />;
   if (props.surface === "skills" || props.surface === "rule-sets") return <FluxioSkillsSurface {...props} />;
   if (props.surface === "images") return <FluxioImagesSurface {...props} />;
+  if (props.surface === "ios-studio") {
+    return (
+      <Suspense fallback={<div className="neyvia-surface-loading" role="status">Opening iOS Studio…</div>}>
+        <IosStudioSurface
+          callBackend={props.callBackend}
+          currentProjectLabel={props.currentProjectLabel}
+          onRequestAction={props.onRequestAction}
+          workspaceRoot={props.workspaceTargetPath || ""}
+        />
+      </Suspense>
+    );
+  }
   if (props.surface === "workbench") return <FluxioPreviewSurface {...props} />;
   if (props.surface === "settings") {
     return (

@@ -306,7 +306,7 @@ function normalizeWorkspaceBrowserRootEntry(item) {
 function friendlyWorkspaceBrowserError(error, fallback = "Could not browse folders.") {
   const rawMessage = String(error?.message || error || fallback).replace(/^Error:\s*/i, "").trim();
   if (/login is required/i.test(rawMessage)) {
-    return "Sign in to Fluxio before browsing local or NAS folders.";
+    return "Sign in to Neyvia before browsing local or NAS folders.";
   }
   return rawMessage || fallback;
 }
@@ -422,7 +422,7 @@ const MISSION_STARTER_TEMPLATES = [
     modelEffort: "high",
     budgetHours: 6,
     objective:
-      "Improve a Fluxio app surface with a polished responsive UI, clear live-data states, accessible controls, and browser proof across desktop and phone widths.",
+      "Improve a Neyvia app surface with a polished responsive UI, clear live-data states, accessible controls, and browser proof across desktop and phone widths.",
     successChecks: [
       "No placeholder or fallback live-data cards are shown as real data.",
       "Verify desktop and phone screenshots are nonblank and controls are usable.",
@@ -432,7 +432,7 @@ const MISSION_STARTER_TEMPLATES = [
 ];
 
 const PREFERRED_HARNESS_OPTIONS = [
-  { value: "fluxio_hybrid", label: "Syntelos Hybrid" },
+  { value: "fluxio_hybrid", label: "Neyvia OWN" },
   { value: "legacy_autonomous_engine", label: "Legacy Autonomous Engine" },
 ];
 
@@ -2061,7 +2061,7 @@ function buildStudioAssistantRuntimePrompt(item, prompt, selectedModel, selected
     overrides: asList(item.overrides),
   };
   return [
-    "You are refining a Syntelos studio definition for an in-app editor.",
+    "You are refining a Neyvia studio definition for an in-app editor.",
     `Target kind: ${item.kind === "rule" ? "workflow" : "skill"}.`,
     `Requested model label: ${selectedModel}. Requested effort label: ${selectedEffort}.`,
     "Return JSON only.",
@@ -2235,7 +2235,7 @@ function initialFluxioPwaStatus() {
   if (typeof window === "undefined") {
     return {
       status: "unsupported",
-      detail: "Fluxio app update status is available after the browser shell mounts.",
+      detail: "Neyvia app update status is available after the browser shell mounts.",
       checkedAt: "",
     };
   }
@@ -2247,12 +2247,12 @@ function initialFluxioPwaStatus() {
       normalized === "unsupported"
         ? "Service worker updates are disabled or unavailable in this environment."
         : normalized === "ready"
-          ? "Fluxio app shell is ready for installed use."
+          ? "Neyvia app shell is ready for installed use."
           : normalized === "updated"
-            ? "Fluxio app shell update is ready; activate it when prompted."
+            ? "Neyvia app shell update is ready; activate it when prompted."
             : normalized === "failed"
-              ? "Fluxio app update status failed before details were available."
-        : "Checking Fluxio app shell update status.",
+              ? "Neyvia app update status failed before details were available."
+        : "Checking Neyvia app shell update status.",
     checkedAt: "",
   };
 }
@@ -2310,7 +2310,7 @@ function sanitizeAgentMessageRow(row) {
 function notificationTitle(item) {
   const messageStart = notificationAgentMessage(item).slice(0, 72);
   const title = messageStart || sanitizeVisibleModelText(item?.title || item?.kind || "Mission update").trim();
-  return title ? `Fluxio: ${title}` : "Fluxio mission update";
+  return title ? `Neyvia: ${title}` : "Neyvia mission update";
 }
 
 function notificationAgentMessage(item) {
@@ -4169,7 +4169,7 @@ function agentReviewTurn(item) {
   return {
     ...item,
     role: item.role === "operator" ? "operator" : "runtime",
-    roleLabel: item.roleLabel || "Syntelos",
+    roleLabel: item.roleLabel || "Neyvia",
     label: item.label || (item.processMessage ? "Agent message" : "Mission review"),
     traceOnly: false,
     processMessage: Boolean(item.processMessage),
@@ -4311,7 +4311,7 @@ function NotificationStack({
     ? webPushState?.message
     : "";
   const webPushProofDetail = webPushReady
-    ? "Mission slice notifications can reach registered browsers even when the Fluxio tab is closed."
+    ? "Mission slice notifications can reach registered browsers even when the Neyvia tab is closed."
     : webPushFailureMessage
       || delivery.webPushNextAction
       || channelMatrix?.webPush?.nextAction
@@ -4325,7 +4325,7 @@ function NotificationStack({
       key: "inAppStack",
       label: "In-app stack",
       status: channelMatrix?.inAppStack?.status || "available",
-      detail: channelMatrix?.inAppStack?.nextAction || "Visible in this Fluxio tab.",
+      detail: channelMatrix?.inAppStack?.nextAction || "Visible in this Neyvia tab.",
     },
     {
       key: "browserNotification",
@@ -4740,14 +4740,14 @@ function TranscriptMessage({
   const roleLabel =
     item.roleLabel ||
     {
-      fluxio: "Syntelos",
+      fluxio: "Neyvia",
       operator: "Operator",
       runtime: "Runtime",
       bridge: "Bridge",
       queue: "Needs attention",
       system: "System",
     }[role] ||
-    "Syntelos";
+    "Neyvia";
   const roleIcon =
     item.roleIcon ||
     {
@@ -4819,7 +4819,7 @@ function TranscriptMessage({
 function AgentChatMessage({ item, highlighted = false, onFocusTrace = () => {} }) {
   const role = String(item.role || "").trim().toLowerCase();
   const isUser = role === "operator" || role === "user";
-  const speakerLabel = isUser ? "You" : item.roleLabel || "Syntelos";
+  const speakerLabel = isUser ? "You" : item.roleLabel || "Neyvia";
   const speakerIcon = isUser ? "◉" : item.roleIcon || "◇";
   const messageKind = String(item.messageKind || "").trim().toLowerCase();
   const conversationTurn = Boolean(item.conversationTurn) || ["dialogue", "chat"].includes(messageKind);
@@ -5741,8 +5741,8 @@ function isRouteMetadataText(value) {
     return false;
   }
   return (
-    /^(Codex|OpenClaw|Hermes|Syntelos)\s*[·•]\s*[^·•]+[·•]\s*(default|low|medium|high)(?:\s*[·•]\s*.*)?$/i.test(text) ||
-    /^(Codex|OpenClaw|Hermes|Syntelos)\s+chat$/i.test(text) ||
+    /^(Codex|OpenClaw|Hermes|Neyvia|Syntelos)\s*[·•]\s*[^·•]+[·•]\s*(default|low|medium|high)(?:\s*[·•]\s*.*)?$/i.test(text) ||
+    /^(Codex|OpenClaw|Hermes|Neyvia|Syntelos)\s+chat$/i.test(text) ||
     /^chat:(openclaw|codex|hermes):/i.test(text)
   );
 }
@@ -6206,7 +6206,7 @@ function controlRoomDeltaToLiveItem(payload, mission, delegatedSessions = []) {
           ? "Operator"
           : kind === "mission.approval"
             ? "Needs attention"
-            : "Syntelos",
+            : "Neyvia",
       roleIcon:
         isOperatorFollowUp
           ? "◉"
@@ -6948,7 +6948,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       const detail = event?.detail && typeof event.detail === "object" ? event.detail : {};
       setPwaStatus({
         status: detail.status || document.documentElement.dataset.fluxioPwa || "checking",
-        detail: detail.detail || "Fluxio app shell status changed.",
+        detail: detail.detail || "Neyvia app shell status changed.",
         checkedAt: new Date().toISOString(),
       });
     };
@@ -7000,7 +7000,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     setPwaStatus(current => ({
       ...current,
       status: current.status === "updated" ? "updated" : "checking",
-      detail: current.status === "updated" ? current.detail : "Checking Fluxio app shell update status.",
+      detail: current.status === "updated" ? current.detail : "Checking Neyvia app shell update status.",
       checkedAt: new Date().toISOString(),
     }));
     try {
@@ -7018,12 +7018,12 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       const next = waiting
         ? {
             status: "updated",
-            detail: "Fluxio app shell update is ready; activating it now.",
+            detail: "Neyvia app shell update is ready; activating it now.",
             checkedAt: new Date().toISOString(),
           }
         : {
             status: "ready",
-            detail: "Fluxio app shell is current for this browser.",
+            detail: "Neyvia app shell is current for this browser.",
             checkedAt: new Date().toISOString(),
           };
       setPwaStatus(next);
@@ -7036,7 +7036,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       const summary = browserErrorSummary(error);
       const next = {
         status: "failed",
-        detail: `Fluxio app update check failed: ${summary.label}`,
+        detail: `Neyvia app update check failed: ${summary.label}`,
         checkedAt: new Date().toISOString(),
       };
       setPwaStatus(next);
@@ -9014,7 +9014,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       kind: "notification.test",
       missionId: "control_room",
       title: "Desktop notification test",
-      detail: "Fluxio can reach this browser with mission updates. Keep this tab open for live notifications.",
+      detail: "Neyvia can reach this browser with mission updates. Keep this tab open for live notifications.",
     };
     try {
       const alert = new window.Notification(notificationTitle(testItem), {
@@ -11655,7 +11655,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         {
           payload: {
             chatId: telegramChatId.trim(),
-            text: "Syntelos supervision test ping: approvals and mission escalations are reachable.",
+            text: "Neyvia supervision test ping: approvals and mission escalations are reachable.",
           },
         },
         { throwOnError: true },
@@ -12401,7 +12401,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       item => `${item.name || "attachment"} (${item.mime || "file"}, ${Math.max(1, Math.round(Number(item.size || 0) / 1024))}KB)`,
     );
     const systemContextLines = [
-      "You are Hermes, the runtime answering a Fluxio-selected mission follow-up. Answer the operator directly; use the provided mission context and ask for missing details instead of pretending.",
+      "You are Hermes, the runtime answering a Neyvia-selected mission follow-up. Answer the operator directly; use the provided mission context and ask for missing details instead of pretending.",
       mission?.mission_id ? `Mission id: ${mission.mission_id}.` : "",
       mission?.title || mission?.objective ? `Mission: ${mission.title || mission.objective}.` : "",
       workspace?.name ? `Workspace: ${workspace.name}.` : "",
@@ -13794,7 +13794,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         id: "runtime",
         eyebrow: "Setup",
         title: "Work engines and accounts",
-        detail: "Install or update Hermes, OpenClaw, image tools, and account connections without leaving Syntelos.",
+        detail: "Install or update Hermes, OpenClaw, image tools, and account connections without leaving Neyvia.",
         meta: `${viewModel.drawers.builder.serviceStudio.summary.needsAttentionCount} need attention · ${viewModel.drawers.builder.serviceStudio.availableActionCount} actions`,
         tone:
           viewModel.drawers.builder.serviceStudio.summary.needsAttentionCount > 0 ? "warn" : "good",
@@ -14023,7 +14023,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         dedupeKey: `mission-review:${mission.mission_id}:${deriveMissionLatestTimestamp(mission)}`,
         role: "runtime",
         runtimeId: mission.runtime_id || "",
-        roleLabel: "Syntelos Agent",
+        roleLabel: "Neyvia Agent",
         roleIcon: mission.runtime_id === "hermes" ? "⬢" : "◇",
         label: "Mission review",
         title: detailSummary?.title || mission.title || mission.objective || "Mission review",
@@ -14059,7 +14059,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         id: `operator-${note.id}`,
         dedupeKey: `operator:${note.id}`,
         role: note.role === "assistant" ? "runtime" : "operator",
-        roleLabel: note.role === "assistant" ? "Syntelos" : "Operator",
+        roleLabel: note.role === "assistant" ? "Neyvia" : "Operator",
         roleIcon: note.role === "assistant" ? "◇" : "◉",
         label: note.role === "assistant" ? "Agent compartment" : note.channel === "followup" ? "Follow-up sent" : "Operator note",
         title: noteTitle,
@@ -14129,7 +14129,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         roleLabel:
           actionRuntimeLike
             ? runtimeLabel(mission?.runtime_id)
-            : "Syntelos",
+            : "Neyvia",
         roleIcon:
           actionRuntimeLike ? (mission?.runtime_id === "hermes" ? "⬢" : "◇") : "·",
         label: actionGatePending ? "Approval gate" : actionRuntimeLike ? "Process message" : titleizeToken(actionKind),
@@ -14273,7 +14273,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
               ? "Heartbeat is stale. Builder runtime view can inspect the lane in detail."
               : session.execution_target_detail ||
                 session.execution_root ||
-                "Delegated runtime lane is being supervised from Syntelos.",
+                "Delegated runtime lane is being supervised from Neyvia.",
           meta: timestampLabel(session.updated_at),
           timestampRaw: session.updated_at,
           tone:
@@ -14427,7 +14427,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
               ? "Needs attention"
               : role === "runtime"
                 ? "Runtime"
-                : "Syntelos",
+                : "Neyvia",
         roleIcon:
           isOperatorFollowUp
             ? "◉"
@@ -14587,7 +14587,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         ? "Local"
         : "Auto";
   const agentTurnModeLabel = AGENT_TURN_MODE_LABELS[agentTurnMode] || "Standard";
-  const agentCenterTitle = mission?.title || mission?.objective || workspace?.name || "Syntelos workspace";
+  const agentCenterTitle = mission?.title || mission?.objective || workspace?.name || "Neyvia workspace";
   const agentComposerLabel = !mission
     ? chatConversationActive
       ? "Chat message"
@@ -14597,8 +14597,8 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     ? chatConversationActive
       ? "Send a message in this conversation. Switch run mode to Mission for tracked execution."
       : workspaces.length > 0
-        ? "Describe the next mission you want Syntelos to run."
-        : "Add a workspace, then describe the next mission you want Syntelos to run."
+        ? "Describe the next mission you want Neyvia to run."
+        : "Add a workspace, then describe the next mission you want Neyvia to run."
     : openClawRuntimeActive
       ? "Send a direct follow-up to the runtime, or keep a local operator note."
       : viewModel.thread.composerPlaceholder;
@@ -14739,7 +14739,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       detail: conversationDelegate
         ? `Starting with delegated ${titleizeToken(conversationDelegate.runtime)} and ${route.model || titleizeToken(route.provider)}. Neyvia remains responsible for completing the turn.`
         : `Starting with ${titleizeToken(runtime)} and ${route.model || titleizeToken(route.provider)}. Neyvia will continue through a compatible runtime if this path cannot finish.`,
-      meta: "Syntelos",
+      meta: "Neyvia",
       tone: "neutral",
       pending: true,
       conversationTurn: true,
@@ -14750,7 +14750,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     const pendingReply = appendOperatorEntry({
       title: "Thinking...",
       detail: `Starting with ${titleizeToken(runtime)} and ${route.model || titleizeToken(route.provider)}. Neyvia will continue through a compatible runtime if this path cannot finish.`,
-      meta: "Syntelos",
+      meta: "Neyvia",
       tone: "neutral",
       channel: "chat",
       role: "assistant",
@@ -16410,7 +16410,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         missionId: item.missionId || mission?.mission_id || "",
         runtimeId: item.runtimeId || mission?.runtime_id || "",
         role: item.role === "operator" || item.role === "user" ? "user" : "assistant",
-        label: item.label || item.roleLabel || (item.role === "operator" ? "You" : "Syntelos Agent"),
+        label: item.label || item.roleLabel || (item.role === "operator" ? "You" : "Neyvia Agent"),
         title: sanitizeVisibleModelText(item.title || item.detail || "Update"),
         detail:
           item.role === "operator" || isRouteMetadataText(item.detail)
@@ -16557,7 +16557,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     const seededMessages = referenceAgentMessages.slice(-3).map(item => ({
       id: `feedback-${item.id}`,
       role: item.role,
-      author: item.role === "user" ? "You" : "Syntelos Agent",
+      author: item.role === "user" ? "You" : "Neyvia Agent",
       body: item.title,
       meta: item.meta || "",
       tone: item.tone,
@@ -21514,7 +21514,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                 <strong>{`${minimaxAuthPath} · ${minimaxAuthReady ? "Ready" : "Missing"}`}</strong>
                 <p>
                   {minimaxAuthPath.toLowerCase().includes("oauth")
-                    ? "Syntelos checks the MiniMax login file before marking MiniMax ready."
+                    ? "Neyvia checks the MiniMax login file before marking MiniMax ready."
                     : "Save a MiniMax API key when you want MiniMax model runs."}
                 </p>
               </article>
@@ -21802,7 +21802,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                 </ActionButton>
               </div>
               <p className="drawer-footnote">
-                Syntelos verifies the saved MiniMax login before it marks MiniMax ready.
+                Neyvia verifies the saved MiniMax login before it marks MiniMax ready.
               </p>
             </div>
 
@@ -21836,7 +21836,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
               </ActionButton>
             </div>
             <p className="drawer-footnote">
-              Syntelos can install, repair, update, and re-check Hermes and OpenClaw from here.
+              Neyvia can install, repair, update, and re-check Hermes and OpenClaw from here.
             </p>
           </section>
 
@@ -21871,7 +21871,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
               ) : (
                 <article className="drawer-card">
                   <strong>Hermes and OpenClaw are not visible yet.</strong>
-                  <p>After setup checks run, Syntelos shows them here with install and repair buttons.</p>
+                  <p>After setup checks run, Neyvia shows them here with install and repair buttons.</p>
                 </article>
               )}
             </div>
@@ -21952,7 +21952,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
               ) : (
                 <article className="drawer-card">
                   <strong>No background run is active.</strong>
-                  <p>When Hermes or OpenClaw is working, Syntelos shows progress and the latest update here.</p>
+                  <p>When Hermes or OpenClaw is working, Neyvia shows progress and the latest update here.</p>
                 </article>
               )}
             </div>
@@ -23634,7 +23634,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                   {asList((snapshot.systemAuditDigest || summarySnapshot.systemAuditDigest).deficits).length > 0 ? (
                     asList((snapshot.systemAuditDigest || summarySnapshot.systemAuditDigest).deficits).slice(0, 4).map(item => (
                       <article className={`drawer-card ${item.delta < 0 ? "bad" : "warn"}`} key={item.category}>
-                        <span>{`Fluxio ${item.fluxioScore}/20 · T3 ${item.t3Score}/20`}</span>
+                        <span>{`Neyvia ${item.fluxioScore}/20 · T3 ${item.t3Score}/20`}</span>
                         <strong>{item.category}</strong>
                         <p>{item.blockingGap}</p>
                         <p>{item.nextAction}</p>
@@ -24005,7 +24005,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
     }),
     members: [
       { name: "Orbit Pro", role: "Owner" },
-      { name: "Syntelos Agent", role: "System" },
+      { name: "Neyvia Agent", role: "System" },
       { name: titleizeToken(workspaceProfileForm.userProfile), role: "Active profile" },
     ],
     privacy: {
@@ -24027,7 +24027,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         <header className="fluxio-topbar">
           <div className="topbar-app">
             <div className="topbar-context">
-              <strong>Syntelos workspace</strong>
+              <strong>Neyvia workspace</strong>
               <span>Loading live control-room state</span>
             </div>
           </div>
@@ -24047,7 +24047,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
 
               <article className="builder-panel builder-panel-hero builder-feature-card">
                 <p>
-                  Syntelos is opening the live workspace snapshot. Workspace
+                  Neyvia is opening the live workspace snapshot. Workspace
                   discovery now continues in the background after the shell is ready.
                 </p>
                 <div className="thread-chip-row">
@@ -24439,7 +24439,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         }
         onClose={() => setMiniMaxOAuthFlow(current => ({ ...current, open: false }))}
         open={miniMaxOAuthFlow.open}
-        summary="MiniMax uses a portal user-code grant. Syntelos starts it on the NAS, then writes the completed token into the broker profile that Hermes can read."
+        summary="MiniMax uses a portal user-code grant. Neyvia starts it on the NAS, then writes the completed token into the broker profile that Hermes can read."
         title="Complete MiniMax broker OAuth"
       >
         <div className="dialog-form">
@@ -24477,7 +24477,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         closeTitle="Close project dialog"
         onClose={() => setShowWorkspaceDialog(false)}
         open={showWorkspaceDialog}
-        summary="Choose the project folder Syntelos should work on. If NAS mirroring is enabled, missions run on the NAS working copy."
+        summary="Choose the project folder Neyvia should work on. If NAS mirroring is enabled, missions run on the NAS working copy."
         title="Add project"
       >
         <form className="dialog-form project-dialog-form" data-workspace-project-dialog="true" onSubmit={handleWorkspaceSubmit}>
@@ -24486,7 +24486,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
               onChange={event =>
                 setWorkspaceForm(current => ({ ...current, name: event.target.value }))
               }
-              placeholder="Syntelos Workspace"
+              placeholder="Neyvia Workspace"
               value={workspaceForm.name}
             />
           </Field>
@@ -24882,7 +24882,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
       <header className="fluxio-topbar">
         <div className="topbar-app">
           <div className="app-menu">
-            <button aria-label="Syntelos menu" className="app-menu-glyph" type="button">
+            <button aria-label="Neyvia menu" className="app-menu-glyph" type="button">
               +
             </button>
             <MenuButton label="File" onClick={() => setShowWorkspaceDialog(true)} />
@@ -24920,7 +24920,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           </div>
 
           <div className="topbar-context">
-            <strong>{mission?.title || mission?.objective || workspace?.name || "Syntelos workspace"}</strong>
+            <strong>{mission?.title || mission?.objective || workspace?.name || "Neyvia workspace"}</strong>
             <span>{workspace?.name || "Select a workspace"}</span>
             <div className="topbar-context-actions">
               {workspace?.workspace_id ? (
@@ -24943,7 +24943,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
           </div>
         </div>
 
-        <div aria-label="Syntelos mode" className="fluxio-mode" role="tablist">
+        <div aria-label="Neyvia mode" className="fluxio-mode" role="tablist">
           {["agent", "builder"].map(mode => (
             <button
               aria-selected={uiMode === mode}
@@ -28004,7 +28004,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                     ) : null}
                     <div className="drawer-actions">
                       <ActionButton onClick={() => void applyPreferredHarness("fluxio_hybrid")} variant="primary">
-                        Use Syntelos Hybrid
+                        Use Neyvia OWN
                       </ActionButton>
                       <ActionButton onClick={() => void applyPreferredHarness("legacy_autonomous_engine")}>
                         Use Legacy Runtime
@@ -29009,7 +29009,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                     <p>
                       {mission
                         ? "The technical trace stays available below, but the primary surface is the exchange between you and the agent."
-                      : "Choose the route you want, write the objective, and Syntelos will switch into a real conversation once the mission is active."}
+                      : "Choose the route you want, write the objective, and Neyvia will switch into a real conversation once the mission is active."}
                     </p>
                   </section>
                 )}
@@ -29049,7 +29049,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
                       />
                     ) : (
                       <p className="fluxio-empty-copy">
-                        Trace is hidden. Syntelos is still recording work decisions in the background.
+                        Trace is hidden. Neyvia is still recording work decisions in the background.
                       </p>
                     )}
                   </section>
@@ -29269,7 +29269,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
         }
         onClose={() => setShowWorkspaceDialog(false)}
         open={showWorkspaceDialog}
-        summary="Choose the project folder Syntelos should work on. If NAS mirroring is enabled, missions run on the NAS working copy."
+        summary="Choose the project folder Neyvia should work on. If NAS mirroring is enabled, missions run on the NAS working copy."
         title="Add project"
       >
         <form className="dialog-form project-dialog-form" onSubmit={handleWorkspaceSubmit}>
@@ -29278,7 +29278,7 @@ export function FluxioShellApp({ reportUiAction = noopReportUiAction }) {
               onChange={event =>
                 setWorkspaceForm(current => ({ ...current, name: event.target.value }))
               }
-              placeholder="Syntelos Workspace"
+              placeholder="Neyvia Workspace"
               value={workspaceForm.name}
             />
           </Field>

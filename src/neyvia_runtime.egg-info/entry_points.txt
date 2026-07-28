@@ -1,9 +1,0 @@
-[console_scripts]
-grand-agent-web = grant_agent.web_backend:main
-grant-agent = grant_agent.cli:main
-grant-agent-web = grant_agent.web_backend:main
-neyvia = grant_agent.cli:main
-neyvia-agent = grant_agent.neyvia_agent:main
-neyvia-codex-oauth-helper = grant_agent.codex_local_oauth_helper:main
-neyvia-transfer = grant_agent.nas_transfer:main
-neyvia-web = grant_agent.web_backend:main

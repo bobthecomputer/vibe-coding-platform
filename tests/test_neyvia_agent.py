@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +14,8 @@ from grant_agent.neyvia_agent import (
     NeyviaAgentConfig,
     NeyviaToolGateway,
     build_neyvia_agent,
+    main,
+    run_neyvia_agent,
 )
 
 
@@ -19,6 +23,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class NeyviaAgentTests(unittest.TestCase):
+    def test_version_does_not_require_a_prompt(self) -> None:
+        with patch("builtins.print"):
+            with self.assertRaises(SystemExit) as exit_context:
+                main(["--version"])
+        self.assertEqual(exit_context.exception.code, 0)
+
     def test_config_requires_safe_session_and_bounded_turns(self) -> None:
         with self.assertRaisesRegex(ValueError, "session_id"):
             NeyviaAgentConfig(
@@ -30,6 +40,12 @@ class NeyviaAgentTests(unittest.TestCase):
                 root=REPO_ROOT,
                 session_id="valid-session",
                 max_turns=65,
+            ).validated()
+        with self.assertRaisesRegex(ValueError, "transport"):
+            NeyviaAgentConfig(
+                root=REPO_ROOT,
+                session_id="valid-session",
+                transport="pretend",
             ).validated()
 
     def test_gateway_searches_native_and_only_agent_ready_managed_tools(self) -> None:
@@ -101,6 +117,62 @@ class NeyviaAgentTests(unittest.TestCase):
             ],
         )
         self.assertIn("plan-first", str(agent.instructions))
+
+    def test_auto_transport_uses_codex_subscription_and_records_truthful_receipt(self) -> None:
+        events = "\n".join(
+            [
+                json.dumps({"type": "thread.started", "thread_id": "thread-own-test"}),
+                json.dumps(
+                    {
+                        "type": "item.completed",
+                        "item": {"type": "agent_message", "text": "OWN_TRANSPORT_OK"},
+                    }
+                ),
+            ]
+        )
+        completed = unittest.mock.Mock(
+            returncode=0,
+            stdout=events,
+            stderr="",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch(
+                "grant_agent.neyvia_agent._codex_cli_command",
+                return_value="codex",
+            ), patch.dict(
+                "os.environ",
+                {
+                    "OPENAI_API_KEY": "",
+                    "CLIPROXY_API_KEY": "",
+                },
+                clear=False,
+            ), patch(
+                "grant_agent.neyvia_agent.subprocess.run",
+                return_value=completed,
+            ) as run_mock:
+                receipt = asyncio.run(
+                    run_neyvia_agent(
+                        NeyviaAgentConfig(
+                            root=root,
+                            session_id="own-transport-test",
+                            max_turns=2,
+                            transport="auto",
+                            enable_specialists=False,
+                        ),
+                        "Return the marker.",
+                    )
+                )
+
+        self.assertEqual(receipt["output"], "OWN_TRANSPORT_OK")
+        self.assertIn("--skip-git-repo-check", run_mock.call_args.args[0])
+        self.assertEqual(receipt["provider"]["transport"], "codex-cli")
+        self.assertEqual(
+            receipt["provider"]["kind"],
+            "codex-cli-supervised-subscription",
+        )
+        self.assertFalse(receipt["policy"]["nativeToolLoopActive"])
+        self.assertEqual(receipt["externalRuntimeSessionId"], "thread-own-test")
 
 
 if __name__ == "__main__":

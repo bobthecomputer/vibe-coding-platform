@@ -19606,7 +19606,13 @@ def _build_control_compartment_overview(
             "id": "backend",
             "label": "Backend",
             "status": "ready" if backend_script.exists() else "blocked",
-            "ports": [int(os.environ.get("FLUXIO_WEB_PORT", "47880") or 47880)],
+            "ports": [
+                int(
+                    os.environ.get("NEYVIA_WEB_PORT")
+                    or os.environ.get("FLUXIO_WEB_PORT", "47880")
+                    or 47880
+                )
+            ],
             "paths": [str(backend_script), str(root / ".agent_control" / "web-backend.log")],
             "actions": ["python scripts/run_web_backend.py --host 127.0.0.1 --port 47880"],
             "portSafety": {
@@ -19645,7 +19651,14 @@ def _build_control_compartment_overview(
             "id": "nas",
             "label": "NAS",
             "status": "ready" if storage_bridge.get("available") else "offline-safe",
-            "ports": [22, int(os.environ.get("FLUXIO_WEB_PORT", "47880") or 47880)],
+            "ports": [
+                22,
+                int(
+                    os.environ.get("NEYVIA_WEB_PORT")
+                    or os.environ.get("FLUXIO_WEB_PORT", "47880")
+                    or 47880
+                ),
+            ],
             "paths": [
                 str(root / ".agent_control"),
                 str(config.nas_project_root),

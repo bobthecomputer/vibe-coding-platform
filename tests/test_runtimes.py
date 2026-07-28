@@ -11,10 +11,12 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
 from grant_agent.runtimes.base import runtime_subprocess_env
+from grant_agent.runtimes.codex import CodexRuntimeAdapter
 from grant_agent.runtimes.cursor import CursorRuntimeAdapter
 from grant_agent.runtimes.hermes import HermesRuntimeAdapter
 from grant_agent.runtimes.openclaw import OpenClawRuntimeAdapter
 from grant_agent.runtimes.opencode import OpenCodeRuntimeAdapter
+from grant_agent.runtimes.neyvia import NeyviaRuntimeAdapter
 
 
 class RuntimeAdapterTests(unittest.TestCase):
@@ -224,6 +226,70 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertIn("cursor", adapters)
         self.assertEqual(adapters["cursor"].label, "Cursor CLI")
 
+    def test_codex_and_own_are_registered_as_spawnable_runtimes(self) -> None:
+        from grant_agent.runtimes import runtime_adapter_map
+
+        adapters = runtime_adapter_map()
+        self.assertIsInstance(adapters["codex"], CodexRuntimeAdapter)
+        self.assertIsInstance(adapters["neyvia-agent"], NeyviaRuntimeAdapter)
+
+    @mock.patch("grant_agent.runtimes.codex.runtime_which", return_value="codex")
+    def test_codex_launch_uses_official_jsonl_exec_bridge(
+        self,
+        _which_mock: mock.Mock,
+    ) -> None:
+        adapter = CodexRuntimeAdapter()
+        mission = mock.Mock(
+            mission_id="mission_codex_spawn",
+            objective="Inspect the workspace and report readiness.",
+            route_configs=[
+                {
+                    "role": "executor",
+                    "provider": "openai-codex",
+                    "model": "gpt-5.6-sol",
+                    "effort": "high",
+                }
+            ],
+        )
+        workspace = mock.Mock(root_path=r"C:\repo")
+
+        launch = adapter.start_mission(mission, workspace)
+
+        command = str(launch["launch_command"])
+        self.assertIn("grant_agent.external_cli_bridge", command)
+        self.assertIn("--runtime codex", command)
+        self.assertIn("--model gpt-5.6-sol", command)
+        self.assertEqual(launch["route_contract"]["transport"], "codex-exec-jsonl")
+
+    @mock.patch("grant_agent.runtimes.neyvia.runtime_which", return_value="neyvia-agent")
+    def test_own_launch_uses_native_agent_receipt(
+        self,
+        _which_mock: mock.Mock,
+    ) -> None:
+        adapter = NeyviaRuntimeAdapter()
+        mission = mock.Mock(
+            mission_id="mission_own_spawn",
+            objective="Inspect the workspace with progressive tools.",
+            route_configs=[
+                {
+                    "role": "executor",
+                    "provider": "responses-compatible",
+                    "model": "gpt-5.6-sol",
+                    "effort": "high",
+                }
+            ],
+        )
+        workspace = mock.Mock(root_path=r"C:\repo")
+
+        launch = adapter.start_mission(mission, workspace)
+
+        command = str(launch["launch_command"])
+        self.assertIn("neyvia-agent", command)
+        self.assertIn("--session-id mission_own_spawn", command)
+        self.assertIn("--max-turns 12", command)
+        self.assertIn("--json", command)
+        self.assertEqual(launch["runtime_id"], "neyvia-agent")
+
     @mock.patch.object(CursorRuntimeAdapter, "_wsl_cursor_version", return_value=None)
     @mock.patch("grant_agent.runtimes.cursor.runtime_which", return_value=None)
     def test_cursor_adapter_reports_missing_cli(
@@ -296,7 +362,7 @@ class RuntimeAdapterTests(unittest.TestCase):
             "openai/gpt-5.4-mini",
         )
 
-    def test_openclaw_rewrites_codex_auth_route_to_current_openai_model_id(self) -> None:
+    def test_openclaw_routes_codex_auth_through_native_app_server_provider(self) -> None:
         adapter = OpenClawRuntimeAdapter()
         mission = mock.Mock(
             mission_id="mission_codex1234",
@@ -315,10 +381,10 @@ class RuntimeAdapterTests(unittest.TestCase):
         launch = adapter.start_mission(mission, workspace)
 
         command = str(launch["launch_command"])
-        self.assertIn("--model openai/gpt-5.5", command)
+        self.assertIn("--model codex/gpt-5.5", command)
         self.assertNotIn("openai-codex/gpt-5.5", command)
-        self.assertEqual(launch["route_contract"]["provider"], "openai")
-        self.assertEqual(launch["route_contract"]["canonical_model_id"], "openai/gpt-5.5")
+        self.assertEqual(launch["route_contract"]["provider"], "codex")
+        self.assertEqual(launch["route_contract"]["canonical_model_id"], "codex/gpt-5.5")
 
     def test_openclaw_launch_can_use_local_agent_mode_for_web_backend_env_auth(self) -> None:
         adapter = OpenClawRuntimeAdapter()

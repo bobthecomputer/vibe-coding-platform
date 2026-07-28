@@ -369,7 +369,7 @@ function PublicProductPage() {
                 <span />
                 <span />
               </div>
-              <strong>syntelos.local/control</strong>
+              <strong>neyvia.local/control</strong>
               <span>Live workspace</span>
             </div>
 
@@ -436,7 +436,7 @@ function PublicProductPage() {
                   <div className="syntelos-builder-proof-card">
                     <div>
                       <strong>Changed files</strong>
-                      <span>FluxioApp.tsx / styles.css / fixtures.js</span>
+                      <span>Neyvia app shell / styles / fixtures</span>
                     </div>
                     <div className="syntelos-diff-map" aria-label="Builder diff map">
                       <span />

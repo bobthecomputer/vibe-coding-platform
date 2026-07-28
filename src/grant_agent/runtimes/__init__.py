@@ -13,6 +13,7 @@ from ..snapshot_cache import (
     save_persistent_snapshot_cache,
 )
 from .base import AgentRuntimeAdapter
+from .codex import CodexRuntimeAdapter
 from .cursor import CursorRuntimeAdapter
 from .hermes import HermesRuntimeAdapter
 from .managed_cli import (
@@ -22,6 +23,7 @@ from .managed_cli import (
 )
 from .openclaw import OpenClawRuntimeAdapter
 from .opencode import OpenCodeRuntimeAdapter
+from .neyvia import NeyviaRuntimeAdapter
 
 _RUNTIME_STATUS_CACHE_TTL_SECONDS = max(
     float(os.environ.get("FLUXIO_RUNTIME_STATUS_CACHE_TTL_SECONDS", "300")),
@@ -32,6 +34,8 @@ _RUNTIME_STATUS_CACHE: dict[str, tuple[float, list[RuntimeInstallStatus]]] = {}
 
 def runtime_adapters() -> list[AgentRuntimeAdapter]:
     return [
+        NeyviaRuntimeAdapter(),
+        CodexRuntimeAdapter(),
         OpenClawRuntimeAdapter(),
         HermesRuntimeAdapter(),
         OpenCodeRuntimeAdapter(),

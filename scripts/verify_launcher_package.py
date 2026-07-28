@@ -8,6 +8,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = (
+    "scripts/launch_neyvia.py",
+    "scripts/neyvia-cli.mjs",
     "scripts/launch_fluxio.py",
     "scripts/fluxio-cli.mjs",
     "scripts/run_web_backend.py",
@@ -23,11 +25,12 @@ def main() -> int:
     package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
     checks = {
         "filesPresent": not missing,
-        "binRegistered": package.get("bin", {}).get("fluxio") == "scripts/fluxio-cli.mjs",
-        "startRegistered": package.get("scripts", {}).get("start") == "python scripts/launch_fluxio.py",
+        "binRegistered": package.get("bin", {}).get("neyvia") == "scripts/neyvia-cli.mjs",
+        "legacyBinAliasRegistered": package.get("bin", {}).get("fluxio") == "scripts/fluxio-cli.mjs",
+        "startRegistered": package.get("scripts", {}).get("start") == "python scripts/launch_neyvia.py",
     }
     receipt = {
-        "schema": "fluxio.launcher_package.v1",
+        "schema": "neyvia.launcher-package/v1",
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "status": "passed" if all(checks.values()) else "blocked",
         "checks": checks,

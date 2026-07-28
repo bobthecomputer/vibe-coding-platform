@@ -53,6 +53,7 @@ from .harness_registry import (
     save_harness_instruction,
     save_harness_profile,
 )
+from .harness_jobs import HarnessJobStore
 from .mission_control import (
     CONTROL_ROOM_DETAIL_DURATION_BUDGET_MS,
     CONTROL_ROOM_DETAIL_PAYLOAD_BUDGET_BYTES,
@@ -81,6 +82,7 @@ from .runtime_auto_update import (
     latest_runtime_auto_update_receipt,
 )
 from .runtime_lane_cycle import run_runtime_lane_cycle
+from .runtimes.base import runtime_subprocess_env, runtime_which
 from .runtimes.managed_cli import MANAGED_CLI_SPECS, normalize_managed_cli_model
 from .skill_library import load_codex_home_skill_rows
 from .subprocess_utils import hidden_windows_subprocess_kwargs
@@ -97,8 +99,9 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 47880
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 PRODUCT_NAME = "Neyvia"
-ADMIN_CONFIG_RELATIVE_PATH = ".agent_control/grand_agent_web_admin.json"
-ADMIN_PASSWORD_RELATIVE_PATH = ".agent_control/grand_agent_admin_password.txt"
+ADMIN_CONFIG_RELATIVE_PATH = ".agent_control/neyvia_web_admin.json"
+ADMIN_PASSWORD_RELATIVE_PATH = ".agent_control/neyvia_admin_password.txt"
+LEGACY_ADMIN_CONFIG_RELATIVE_PATH = ".agent_control/grand_agent_web_admin.json"
 BOOTSTRAP_SUMMARY_CACHE_TTL_SECONDS = 5.0
 FULL_SUMMARY_CACHE_TTL_SECONDS = 8.0
 FULL_SUMMARY_STALE_WHILE_REVALIDATE_SECONDS = 20.0
@@ -838,6 +841,7 @@ def ensure_admin_config(
 ) -> tuple[dict[str, object], str | None]:
     control_dir = root / ".agent_control"
     config_path = root / ADMIN_CONFIG_RELATIVE_PATH
+    legacy_config_path = root / LEGACY_ADMIN_CONFIG_RELATIVE_PATH
     password_path = root / ADMIN_PASSWORD_RELATIVE_PATH
     env_password = os.environ.get("SYNTELOS_ACCOUNT_PASSWORD") or os.environ.get("GRAND_AGENT_ADMIN_PASSWORD")
     env_user = _clean_username(
@@ -875,11 +879,18 @@ def ensure_admin_config(
             None,
         )
 
-    if config_path.exists() and not reset_password:
-        payload = json.loads(config_path.read_text(encoding="utf-8"))
+    readable_config_path = (
+        config_path
+        if config_path.exists()
+        else legacy_config_path
+        if legacy_config_path.exists()
+        else config_path
+    )
+    if readable_config_path.exists() and not reset_password:
+        payload = json.loads(readable_config_path.read_text(encoding="utf-8"))
         if isinstance(payload, dict) and (payload.get("password") or payload.get("users")):
             normalised = _normalise_admin_payload(payload)
-            if normalised != payload:
+            if readable_config_path != config_path or normalised != payload:
                 _write_private_json(config_path, normalised)
             return normalised, None
 
@@ -938,7 +949,7 @@ def add_or_reset_admin_user(
     payload = _normalise_admin_payload(payload)
     _write_private_json(config_path, payload)
     safe_username = "".join(char if char.isalnum() or char in {"-", "_"} else "_" for char in clean_username)
-    password_path = root / ".agent_control" / f"syntelos_{safe_username}_password.txt"
+    password_path = root / ".agent_control" / f"neyvia_{safe_username}_password.txt"
     _write_password_note(
         password_path,
         [(clean_username, password)],
@@ -1157,6 +1168,10 @@ def _chat_model_id(provider: str, model: str) -> str:
     value = str(model or "").strip()
     if not value:
         return ""
+    if provider in {"openai-codex", "codex"}:
+        if "/" in value:
+            value = value.split("/", 1)[1]
+        return f"codex/{value}"
     if not provider:
         return value
     if value.startswith(f"{provider}/"):
@@ -6462,7 +6477,7 @@ class FluxioWebBackend:
         }
 
     def _chat_compartment_path(self, session_id: str) -> Path:
-        return self.root / ".agent_control" / "runtime_compartments" / f"{_safe_identifier(session_id, 'syntelos_chat')}.json"
+        return self.root / ".agent_control" / "runtime_compartments" / f"{_safe_identifier(session_id, 'neyvia_chat')}.json"
 
     def _display_command(self, args: list[object], *, prompt_marker: str = "<prompt>") -> str:
         safe_args: list[str] = []
@@ -6677,7 +6692,7 @@ class FluxioWebBackend:
         }
 
     def _save_chat_compartment(self, payload: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
-        session_id = _safe_identifier(result.get("sessionId") or payload.get("sessionId") or "syntelos_chat")
+        session_id = _safe_identifier(result.get("sessionId") or payload.get("sessionId") or "neyvia_chat")
         route = result.get("route") if isinstance(result.get("route"), dict) else self._chat_route(payload)
         workspace_path = str(Path(str(payload.get("workspacePath") or self.root)).expanduser())
         workspace_root = Path(workspace_path).expanduser()
@@ -7156,7 +7171,7 @@ class FluxioWebBackend:
 
     def _openclaw_agent_id(self, session_id: str, model_id: str) -> str:
         digest = hashlib.sha1((model_id or session_id).encode("utf-8")).hexdigest()[:8]
-        return _safe_identifier(f"fluxio_chat_{session_id}_{digest}", "fluxio_chat_agent")[:64]
+        return _safe_identifier(f"neyvia_chat_{session_id}_{digest}", "neyvia_chat_agent")[:64]
 
     def _prepare_openclaw_agent(
         self,
@@ -7313,8 +7328,14 @@ class FluxioWebBackend:
             "--thinking",
             thinking,
             "--json",
-            "--local",
         ]
+        local_mode = str(
+            os.environ.get("NEYVIA_OPENCLAW_AGENT_MODE")
+            or os.environ.get("SYNTELOS_OPENCLAW_AGENT_MODE")
+            or ""
+        ).strip().lower()
+        if local_mode == "local":
+            args.append("--local")
         if agent_id:
             args[2:2] = ["--agent", agent_id]
         elif model_id:
@@ -7371,7 +7392,7 @@ class FluxioWebBackend:
         if not workspace_path.exists():
             workspace_path = self.root
         workspace_id = _safe_identifier(payload.get("workspaceId") or workspace_path.name, "workspace")
-        session_id = _safe_identifier(payload.get("sessionId") or f"syntelos_chat_{workspace_id}", "syntelos_chat")
+        session_id = _safe_identifier(payload.get("sessionId") or f"neyvia_chat_{workspace_id}", "neyvia_chat")
         mode = str(
             payload.get("openclawMode")
             or payload.get("openclaw_mode")
@@ -7395,6 +7416,93 @@ class FluxioWebBackend:
             session_id=session_id,
             env=env,
         )
+
+    def _run_neyvia_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
+        prompt = _chat_prompt(payload)
+        workspace_path = Path(str(payload.get("workspacePath") or self.root)).expanduser()
+        if not workspace_path.exists():
+            workspace_path = self.root
+        runtime_workspace = Path(
+            str(payload.get("_profileWorkspacePath") or workspace_path)
+        ).expanduser()
+        if not runtime_workspace.exists():
+            runtime_workspace = self.root
+        command = runtime_which("neyvia-agent", runtime_workspace)
+        if not command:
+            raise RuntimeError(
+                "Neyvia Agent (`neyvia-agent`) was not found in the managed runtime."
+            )
+        route = self._chat_route(payload)
+        model = str(route.get("model") or "").strip()
+        if model.lower() in {"", "auto", "provider-selected", "route-selected", "codex"}:
+            model = OPENAI_CODEX_DEFAULT_MODEL
+        session_id = _safe_identifier(
+            payload.get("sessionId")
+            or f"neyvia-ui-{uuid.uuid4().hex[:12]}",
+            "neyvia-ui",
+        )
+        args = [
+            command,
+            prompt,
+            "--root",
+            str(workspace_path),
+            "--session-id",
+            session_id,
+            "--model",
+            model,
+            "--max-turns",
+            "12",
+            "--json",
+        ]
+        if bool(payload.get("_allowMutation")):
+            args.append("--allow-mutations")
+        display_args = list(args)
+        display_args[1] = "<prompt>"
+        env = runtime_subprocess_env(runtime_workspace)
+        env.update(self._provider_env())
+        result, stdout, _stderr, elapsed_ms = _run_process_capture(
+            args,
+            cwd=workspace_path,
+            timeout=AGENT_CHAT_RUNTIME_TIMEOUT_SECONDS,
+            extra_env=env,
+        )
+        reply = str(result.get("output") or "").strip()
+        if not reply:
+            raise RuntimeError("Neyvia Agent finished without a readable model reply.")
+        now = _utc_now()
+        tool_timeline, files_changed = _chat_runtime_evidence_from_process(
+            result,
+            stdout=stdout,
+            now=now,
+            elapsed_ms=elapsed_ms,
+        )
+        return {
+            "reply": reply,
+            "runtime": "neyvia-agent",
+            "sessionId": session_id,
+            "externalRuntimeSessionId": str(
+                result.get("externalRuntimeSessionId") or ""
+            ),
+            "route": {
+                **route,
+                "provider": str(
+                    (result.get("provider") or {}).get("kind")
+                    or route.get("provider")
+                    or "responses-compatible"
+                ),
+                "model": model,
+                "model_id": model,
+                "transport": str(
+                    (result.get("provider") or {}).get("transport") or "auto"
+                ),
+            },
+            "raw": result,
+            "elapsedMs": elapsed_ms,
+            "command": self._display_command(display_args),
+            "toolTimeline": tool_timeline,
+            "filesChanged": files_changed,
+            "receiptPath": str(result.get("receiptPath") or ""),
+        }
 
     def _run_codex_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
         prompt = _chat_prompt(payload)
@@ -7462,7 +7570,7 @@ class FluxioWebBackend:
             return {
                 "reply": reply,
                 "runtime": "codex",
-                "sessionId": _safe_identifier(payload.get("sessionId") or "syntelos_chat"),
+                "sessionId": _safe_identifier(payload.get("sessionId") or "neyvia_chat"),
                 "route": route,
                 "raw": result,
                 "elapsedMs": elapsed_ms,
@@ -7533,7 +7641,7 @@ class FluxioWebBackend:
         result_payload = {
             "reply": reply,
             "runtime": "hermes",
-            "sessionId": _safe_identifier(payload.get("sessionId") or "syntelos_chat"),
+            "sessionId": _safe_identifier(payload.get("sessionId") or "neyvia_chat"),
             "route": {
                 **route,
                 "provider": hermes_provider or route["provider"],
@@ -7567,7 +7675,7 @@ class FluxioWebBackend:
         if not workspace_path.exists():
             workspace_path = self.root
         workspace_id = _safe_identifier(payload.get("workspaceId") or workspace_path.name, "workspace")
-        session_id = _safe_identifier(payload.get("sessionId") or f"syntelos_chat_{workspace_id}", "syntelos_chat")
+        session_id = _safe_identifier(payload.get("sessionId") or f"neyvia_chat_{workspace_id}", "neyvia_chat")
         args = [
             sys.executable,
             "-m",
@@ -7675,8 +7783,8 @@ class FluxioWebBackend:
             "workspace",
         )
         logical_session_id = _safe_identifier(
-            payload.get("sessionId") or f"syntelos_chat_{workspace_id}",
-            "syntelos_chat",
+            payload.get("sessionId") or f"neyvia_chat_{workspace_id}",
+            "neyvia_chat",
         )
         external_session_id = str(
             uuid.uuid5(uuid.NAMESPACE_URL, f"fluxio:{runtime_id}:chat:{logical_session_id}")
@@ -7774,7 +7882,7 @@ class FluxioWebBackend:
         return {
             "reply": reply,
             "runtime": "cursor",
-            "sessionId": _safe_identifier(payload.get("sessionId") or "syntelos_chat"),
+            "sessionId": _safe_identifier(payload.get("sessionId") or "neyvia_chat"),
             "route": {**route, "provider": "cursor"},
             "raw": result,
             "elapsedMs": elapsed_ms,
@@ -8132,6 +8240,8 @@ class FluxioWebBackend:
             try:
                 if runtime == "hermes":
                     result = self._run_hermes_chat(payload)
+                elif runtime in {"neyvia-agent", "neyvia", "own"}:
+                    result = self._run_neyvia_chat(payload)
                 elif runtime in {"openclaw", "openclaw-local"}:
                     result = self._run_openclaw_chat(payload)
                 elif runtime in {"opencode", "open-code", "opencode-native"}:
@@ -8184,7 +8294,7 @@ class FluxioWebBackend:
                         "reply": "",
                         "runtime": runtime or "unknown",
                         "sessionId": _safe_identifier(
-                            payload.get("sessionId") or "syntelos_chat"
+                            payload.get("sessionId") or "neyvia_chat"
                         ),
                         "route": route,
                         "status": "failed",
@@ -10546,6 +10656,137 @@ class FluxioWebBackend:
                 payload.get("workspacePath") or payload.get("workspace_path") or self.root
             )
             return build_harness_catalog(workspace_root)
+        if command == "list_harness_jobs_command":
+            raw_limit = payload.get("limit") or 50
+            try:
+                limit = int(raw_limit)
+            except (TypeError, ValueError):
+                limit = 50
+            return {"jobs": HarnessJobStore(self.root).list(limit=limit)}
+        if command == "start_harness_job_command":
+            workspace_root = self._resolve_execution_workspace(
+                payload.get("workspacePath") or payload.get("workspace_path") or self.root
+            )
+            request = dict(payload)
+            request["workspacePath"] = str(workspace_root)
+            store = HarnessJobStore(self.root)
+            job = store.create(request)
+            return store.start(job["id"])
+        if command == "cancel_harness_job_command":
+            return HarnessJobStore(self.root).cancel(
+                payload.get("jobId") or payload.get("job_id") or ""
+            )
+        if command == "get_harness_runtime_inspection_command":
+            workspace_root = self._resolve_execution_workspace(
+                payload.get("workspacePath") or payload.get("workspace_path") or self.root
+            )
+            harness_id = str(
+                payload.get("harnessId") or payload.get("harness_id") or ""
+            ).strip()
+            catalog = build_harness_catalog(workspace_root)
+            harness = next(
+                (
+                    row
+                    for row in catalog.get("harnesses", [])
+                    if isinstance(row, dict) and row.get("harnessId") == harness_id
+                ),
+                None,
+            )
+            if harness is None:
+                raise ValueError(f"Unsupported Harness runtime: {harness_id or 'missing'}")
+            checks = [
+                {
+                    "key": "command",
+                    "status": "pass" if harness.get("detected") else "blocked",
+                    "detail": str(
+                        harness.get("readinessDetail")
+                        or (
+                            f"{harness.get('label') or harness_id} "
+                            f"{harness.get('version') or 'responded to its version probe'}."
+                        )
+                    ),
+                },
+                {
+                    "key": "route-policy",
+                    "status": "pass",
+                    "detail": str(harness.get("modelPolicy") or "Native provider route."),
+                },
+            ]
+            if harness_id == "claude-code":
+                env = self._provider_env()
+                official_api_configured = bool(
+                    str(env.get("ANTHROPIC_API_KEY") or "").strip()
+                    or str(env.get("ANTHROPIC_AUTH_TOKEN") or "").strip()
+                    or str(env.get("CLAUDE_CODE_USE_BEDROCK") or "").strip()
+                    or str(env.get("CLAUDE_CODE_USE_VERTEX") or "").strip()
+                )
+                command_path = str(harness.get("command") or "")
+                logged_in = False
+                auth_method = ""
+                if command_path:
+                    try:
+                        completed = subprocess.run(
+                            [command_path, "auth", "status", "--json"],
+                            cwd=str(workspace_root),
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=12,
+                            check=False,
+                            env=env,
+                            **hidden_windows_subprocess_kwargs(),
+                        )
+                        auth_payload = json.loads(completed.stdout or "{}")
+                        logged_in = bool(auth_payload.get("loggedIn"))
+                        auth_method = str(auth_payload.get("authMethod") or "")
+                    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+                        pass
+                authenticated = logged_in or official_api_configured
+                checks.append(
+                    {
+                        "key": "authentication",
+                        "status": "pass" if authenticated else "blocked",
+                        "detail": (
+                            f"Official Claude authentication is active"
+                            f"{f' ({auth_method})' if auth_method else ''}."
+                            if authenticated
+                            else (
+                                "Claude is installed but not authenticated. Use official Claude "
+                                "login, an Anthropic API key, Bedrock, Vertex, or an approved "
+                                "Anthropic Messages API gateway."
+                            )
+                        ),
+                    }
+                )
+            elif harness_id == "grok-build":
+                env = self._provider_env()
+                api_configured = bool(
+                    str(env.get("XAI_API_KEY") or "").strip()
+                    or str(env.get("GROK_CODE_XAI_API_KEY") or "").strip()
+                )
+                checks.append(
+                    {
+                        "key": "authentication",
+                        "status": "pass" if api_configured else "attention",
+                        "detail": (
+                            "An xAI API credential is available to the runtime."
+                            if api_configured
+                            else (
+                                "No xAI API credential is visible. Grok device-login state has "
+                                "no documented non-interactive status command, so Neyvia does "
+                                "not claim it is authenticated until a real run succeeds."
+                            )
+                        ),
+                    }
+                )
+            return {
+                "harnessId": harness_id,
+                "ready": bool(harness.get("detected"))
+                and not any(check["status"] == "blocked" for check in checks),
+                "checks": checks,
+                "inspectedAt": _utc_now(),
+            }
         if command == "save_harness_profile_command":
             raw_profile = payload.get("profile") if isinstance(payload.get("profile"), dict) else payload
             return save_harness_profile(self.root, raw_profile)
@@ -11780,8 +12021,19 @@ def make_handler(backend: FluxioWebBackend) -> type[BaseHTTPRequestHandler]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=f"Run the {PRODUCT_NAME} web backend.")
-    parser.add_argument("--host", default=os.environ.get("FLUXIO_WEB_HOST", DEFAULT_HOST))
-    parser.add_argument("--port", type=int, default=int(os.environ.get("FLUXIO_WEB_PORT", DEFAULT_PORT)))
+    parser.add_argument(
+        "--host",
+        default=os.environ.get("NEYVIA_WEB_HOST")
+        or os.environ.get("FLUXIO_WEB_HOST", DEFAULT_HOST),
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(
+            os.environ.get("NEYVIA_WEB_PORT")
+            or os.environ.get("FLUXIO_WEB_PORT", DEFAULT_PORT)
+        ),
+    )
     parser.add_argument("--root", default=os.environ.get("FLUXIO_WORKSPACE_ROOT", str(DEFAULT_ROOT)))
     parser.add_argument("--static-root", default=os.environ.get("FLUXIO_STATIC_ROOT", str(DEFAULT_ROOT / "web" / "dist")))
     parser.add_argument(

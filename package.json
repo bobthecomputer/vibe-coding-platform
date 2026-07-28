@@ -4,13 +4,14 @@
   "version": "0.1.0",
   "type": "module",
   "bin": {
-    "neyvia": "scripts/fluxio-cli.mjs",
+    "neyvia": "scripts/neyvia-cli.mjs",
     "fluxio": "scripts/fluxio-cli.mjs"
   },
   "scripts": {
-    "neyvia": "python scripts/launch_fluxio.py",
+    "neyvia": "python scripts/launch_neyvia.py",
     "fluxio": "python scripts/launch_fluxio.py",
-    "start": "python scripts/launch_fluxio.py",
+    "start": "python scripts/launch_neyvia.py",
+    "setup:ecosystem": "python scripts/setup_neyvia_ecosystem.py",
     "frontend:dev": "vite --config vite.config.mjs",
     "frontend:build": "vite build --config vite.config.mjs",
     "bundle:prepare-backend": "node scripts/prepare_backend_bundle.mjs",
@@ -73,6 +74,8 @@
     "sync:nas-mission-detail-status": "python scripts/sync_nas_mission_detail_status.py"
   },
   "files": [
+    "scripts/neyvia-cli.mjs",
+    "scripts/launch_neyvia.py",
     "scripts/fluxio-cli.mjs",
     "scripts/launch_fluxio.py",
     "scripts/verify_launcher_package.py",

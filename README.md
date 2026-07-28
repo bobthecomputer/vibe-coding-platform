@@ -1,13 +1,21 @@
-# Syntelos
+# Neyvia
 
-Syntelos turns AI agents into second brains: a private, NAS-ready control layer for long-running coding sessions, local memory, live UI review, provider setup, and supervised runtime work.
+Neyvia is a private, NAS-ready agent runtime and operator workbench for long-running coding sessions, durable memory, live UI review, provider setup, integrated apps, and supervised runtime work.
 
 It is built around one core promise: the agent can keep moving when context gets full, but users stay in control through explicit plans, checks, and handoff artifacts.
 
-Current product stop point:
+Current product surfaces:
 
-- [Fluxio 1.0 Release Definition](docs/FLUXIO_1_0_RELEASE.md)
+- Neyvia OWN, the native orchestration runtime and harness.
+- Sequential provider authentication with one credential owner per provider and compatible worker bindings. One managed `codex login` can serve Codex, OpenClaw, and Hermes.
+- Marketplace apps that both operators and agents can use.
+- Signal Briefs as the primary following-graph and alternative-source reporting app, with Codex analysis, independent open-source review, citations, progressive snapshots, artifacts, and operator approval.
+- Solentir Intelligence Studio as a separate native intelligence-program app, rebuilt without World Monitor and connected to the shared Signal Briefs evidence contract.
 - [Live UI Development](docs/LIVE_UI_DEVELOPMENT.md)
+
+Files and schemas containing `fluxio`, `syntelos`, or `grant_agent` are compatibility
+aliases for existing installations and stored state. New product copy, launchers,
+environment variables, app IDs, and release paths use Neyvia names.
 
 ## What this MVP includes
 
@@ -35,7 +43,15 @@ Current product stop point:
 ## Quickstart
 
 ```bash
-python -m pip install -e .
+uv sync
+npm install
+npm run neyvia
+```
+
+The legacy `npm run fluxio` command remains as a compatibility alias. For direct
+backend development:
+
+```bash
 python -m grant_agent.cli bootstrap
 python -m grant_agent.cli vibe --objective "Build onboarding flow with polished UX" --doc "docs/PRD.md"
 python -m grant_agent.cli vibe-status
@@ -64,6 +80,24 @@ python -m grant_agent.cli export-openai-request --objective "Build auth" --outpu
 python -m grant_agent.cli evaluate
 python -m grant_agent.cli release-readiness
 ```
+
+For a complete isolated runtime and app setup on the NAS:
+
+```bash
+python scripts/install_nas_runtime_stack.py --all
+# After the first managed Codex login, or after a Codex refresh-token rotation:
+python scripts/install_nas_runtime_stack.py --sync-codex-auth-to-hermes
+python scripts/setup_neyvia_ecosystem.py
+python scripts/nas_runtime_doctor.py --json
+```
+
+Each ecosystem repository keeps its own `node_modules` dependency root. OpenClaw
+uses the `codex/<model>` provider route with Codex app-server `homeScope=user`, so
+the existing Codex CLI/Desktop login is reused instead of requesting a second
+OpenAI login. Claude Code remains isolated to official Claude login, Anthropic
+API keys, Bedrock, Vertex, or an approved Anthropic Messages API gateway.
+Hermes uses its supported Codex import/recovery helper; rerun the auth-sync
+command if Codex rotates the shared refresh token.
 
 ## Desktop (Tauri)
 
@@ -166,6 +200,7 @@ Each completed session writes:
 ## Layout
 
 - `src/grant_agent/`: engine, policies, planning, context manager.
+- `scripts/launch_neyvia.py` and `scripts/neyvia-cli.mjs`: canonical local launchers.
 - `config/personas.json`: persona presets.
 - `config/skills.json`: typed skill registry for retrieval.
 - `config/modes.json`: fast/balanced/careful/creative plus swarms/autopilot/deep_run/swarm_mega presets.

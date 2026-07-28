@@ -1,19 +1,19 @@
-# Fluxio Operator Tutorial
+# Neyvia Operator Tutorial
 
-Fluxio `1.0` is not a generic agent playground. The supported path is a Windows desktop app with WSL2-backed runtimes, installer-grade setup, and one reliable workbench for long-running missions.
+Neyvia is not a generic agent playground. The supported path is a Windows desktop app with WSL2-backed runtimes, installer-grade setup, and one reliable workbench for long-running missions.
 
-For a source checkout, run `npm run fluxio` to build and open the local operator shell.
-For an installed package, run `npm exec -- fluxio`. The launcher waits for the real backend
+For a source checkout, run `npm run neyvia` to build and open the local operator shell.
+For an installed package, run `npm exec -- neyvia`. The launcher waits for the real backend
 health route before it opens the control surface.
 
 ## Before You Trust A Long Run
 
 Use this order every time on a fresh machine:
 
-1. Open Fluxio and stay in `Agent View`.
+1. Open Neyvia and stay in `Agent View`.
 2. In `Setup`, verify `WSL2`, `Node`, `Python`, `uv`, `OpenClaw`, `Hermes`, and Tauri prerequisites.
 3. Treat `uv` and `Hermes` as hard blockers.
-4. If `Hermes` is missing, repair it from Fluxio setup first, then run `Verify setup health`.
+4. If `Hermes` is missing, repair it from Neyvia setup first, then run `Verify setup health`.
 5. Add a workspace and choose the profile that matches your comfort level.
 6. Launch one small proving mission before attempting an unattended long run.
 
@@ -38,7 +38,7 @@ Use this exact first mission loop:
 
 The first mission should prove four things:
 
-- Fluxio can plan and execute without losing the thread.
+- Neyvia can plan and execute without losing the thread.
 - Proof is visible in the workbench.
 - Approvals are understandable.
 - Restart and resume do not destroy continuity.
@@ -59,7 +59,7 @@ Use Mission 2 when the goal is to read several source types and produce a verifi
 
 The source mission is not complete merely because an agent writes a convincing answer. It requires existing artifact files, a parseable manifest of consulted sources, valid screenshot content, and an accepted typed verifier receipt linked to those files.
 
-External projects can launch the same contract through `FluxioClient.source_intelligence_mission(...)`. See `docs/FLUXIO_RUNTIME_SDK.md` for the SDK example.
+External projects can launch the same contract through the compatibility SDK client. See `docs/FLUXIO_RUNTIME_SDK.md` for the current SDK example.
 
 ## Controlled AI Safety Review
 
@@ -78,11 +78,11 @@ Use Mission 4 only for a repository or loopback service you are authorized to te
    - an accepted verifier receipt that links to the HTML report
 7. Stop after the bounded review. Do not continue automatically and do not publish the result to a community surface.
 
-A screenshot is presentation proof, not the worker output. Fluxio must reject the mission if the HTML report or findings ledger is missing, has the wrong format, or is not named in the artifact manifest. A verifier that only inspects the screenshot also cannot pass the mission.
+A screenshot is presentation proof, not the worker output. Neyvia must reject the mission if the HTML report or findings ledger is missing, has the wrong format, or is not named in the artifact manifest. A verifier that only inspects the screenshot also cannot pass the mission.
 
-PDF and audio are shown as unavailable for this bounded path until Fluxio has a real renderer and verified serving path for those formats. The interface should never imply that they were produced.
+PDF and audio are shown as unavailable for this bounded path until Neyvia has a real renderer and verified serving path for those formats. The interface should never imply that they were produced.
 
-T3MP3ST is consulted as a reference for authorization, reproducibility, and claim verification. Fluxio does not import its offensive implementation or AGPL source into this workflow.
+T3MP3ST is consulted as a reference for authorization, reproducibility, and claim verification. Neyvia does not import its offensive implementation or AGPL source into this workflow.
 
 ## Keyboard And Accessibility Basics
 
@@ -102,7 +102,7 @@ These are the reviewed workflows to use first:
 - `Installer-Grade Setup Repair`
   Use when `uv`, `Hermes`, or another required dependency is missing or needs repair.
 - `Long-Run Agent Session`
-  Use once setup is green and you want Fluxio to work through an objective over many hours.
+  Use once setup is green and you want Neyvia to work through an objective over many hours.
 - `Live UI Review Loop`
   Use when refining the desktop workbench with fixtures, HMR, and proof capture.
 - `Skill And Workflow Authoring`
@@ -112,7 +112,7 @@ These are the reviewed workflows to use first:
 
 ## Hermes Readiness
 
-For Fluxio `1.0`, Hermes is not “nice to have.” It is part of the supported runtime contract.
+For Neyvia, Hermes is a supported optional runtime route whose readiness must be shown truthfully.
 
 Hermes should read as healthy only when:
 
@@ -126,7 +126,7 @@ If any of those conditions fail, treat Hermes as not ready.
 
 ## Product Review Loop
 
-Fluxio still needs to feel competitive with modern coding-agent apps during day-to-day building. Use this review loop when working on the product itself:
+Neyvia needs to feel competitive with modern coding-agent apps during day-to-day building. Use this review loop when working on the product itself:
 
 1. Run `npm run tauri:dev`.
 2. Keep `Preview` on `Live Backend` when validating real mission truth.
@@ -141,7 +141,7 @@ Fluxio still needs to feel competitive with modern coding-agent apps during day-
 
 ## Release Safety Bar
 
-Do not call the machine ready for unattended Fluxio use unless all of these are true:
+Do not call the machine ready for unattended Neyvia use unless all of these are true:
 
 - setup health is green
 - Hermes is healthy

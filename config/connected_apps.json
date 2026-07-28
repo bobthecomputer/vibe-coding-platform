@@ -1,7 +1,7 @@
 [
   {
     "manifest_id": "manifest_oratio_viva",
-    "schema_version": "fluxio.app-capability/v0-draft",
+    "schema_version": "neyvia.app-capability/v1",
     "app_id": "oratio-viva",
     "name": "Oratio Viva",
     "description": "Speech and voice workflows exposed through a local bridge for guided agent execution.",
@@ -49,7 +49,7 @@
   },
   {
     "manifest_id": "manifest_synology_fast_sync",
-    "schema_version": "fluxio.app-capability/v0-draft",
+    "schema_version": "neyvia.app-capability/v1",
     "app_id": "synology-fast-sync",
     "name": "Synology Fast Sync",
     "description": "Computer-to-NAS project bridge for upload, download, continuous NAS runtime, and mobile review.",
@@ -120,7 +120,7 @@
   },
   {
     "manifest_id": "manifest_cloud_drive_sync",
-    "schema_version": "fluxio.app-capability/v0-draft",
+    "schema_version": "neyvia.app-capability/v1",
     "app_id": "cloud-drive-sync",
     "name": "Cloud Drive Bridge",
     "description": "Google Drive and mounted cloud-folder bridge for moving files between workstation, NAS, and user cloud storage.",
@@ -173,98 +173,187 @@
     }
   },
   {
-    "manifest_id": "manifest_solantir_terminal",
-    "schema_version": "fluxio.app-capability/v0-draft",
-    "app_id": "solantir-terminal",
-    "name": "Solantir Terminal",
-    "description": "Operator dashboard surfaces exposed to Fluxio through a capability-scoped bridge.",
+    "manifest_id": "manifest_neyvia_app_signal_briefs",
+    "schema_version": "neyvia.app-capability/v1",
+    "app_id": "neyvia.app.signal-briefs",
+    "name": "Signal Briefs",
+    "description": "Following-graph intelligence workflows with live alternative source routes, real model receipts, durable artifacts, progressive snapshots, and operator approval.",
     "bridge": {
-      "transport": "workspace_bridge",
-      "endpoint": "local://solantir-terminal",
-      "healthcheck": "npm run typecheck",
-      "event_stream": "local-events",
-      "workspace_root": "Y:/projects/solantir-mindtower-fusion/Solantir",
-      "source_root": "Y:/projects/solantir-mindtower-fusion",
-      "app_subdir": "apps/terminal",
-      "nas_project_root": "Y:/projects/solantir-mindtower-fusion",
+      "transport": "http",
+      "endpoint": "http://127.0.0.1:8025",
+      "healthcheck": "/health",
+      "event_stream": "/api/runs",
+      "app_subdir": ".",
+      "source_repository": "https://github.com/bobthecomputer/neyvia-app-signal-briefs",
+      "source_ref": "codex/signal-briefs-neyvia-integration",
+      "source_commit": "f4011b8f4829f33fa17ce39e3a3e8abf3ceceb8b",
+      "nas_project_root": "Y:/projects/neyvia/development/signal-briefs",
       "verification_commands": [
-        "npm run typecheck",
-        "npm run test:data",
-        "npm run test:sidecar",
+        "npm test",
         "npm run build"
       ]
     },
     "auth": {
-      "mode": "local_session",
-      "scopes": ["dashboard.read", "watchlist.write", "feeds.read", "camera.read", "briefing.read"]
+      "mode": "provider_owned_sessions",
+      "scopes": ["source-graph.read", "briefing.run", "briefing.read", "approval.internal"]
     },
-    "permissions": ["task.run", "context.read", "approval.request", "feed.read", "delivery.receipt"],
+    "permissions": ["task.run", "network.read", "context.read", "artifact.write", "approval.request", "delivery.receipt"],
     "tasks": [
       {
-        "task_id": "verify-intelligence-feeds",
-        "label": "Verify intelligence feeds",
-        "description": "Run Solantir's app-native checks for RSS, live news, camera, briefing, and workspace data readiness.",
+        "task_id": "build-evidence-brief",
+        "label": "Build evidence brief",
+        "description": "Collect a followed-account graph and bounded public timelines, run Codex analysis plus an independent local review, then stop at operator approval.",
         "requires_approval": false
       },
       {
-        "task_id": "refresh-watchlist",
-        "label": "Refresh watchlist",
-        "description": "Run the app-native watchlist refresh workflow after feed health is visible.",
+        "task_id": "approve-evidence-brief",
+        "label": "Approve evidence brief internally",
+        "description": "Mark a verified bundle publishable inside Neyvia without posting, sending, uploading, or changing a release pointer.",
         "requires_approval": true
       }
     ],
     "context_surfaces": [
       {
-        "surface_id": "watchlist",
-        "label": "Watchlist",
-        "description": "Current analyst watchlist state.",
+        "surface_id": "source-graph",
+        "label": "Source Graph",
+        "description": "Captured followed accounts, bounded timelines, source URLs, and source-route health.",
         "access": "read"
       },
       {
-        "surface_id": "intelligence-feeds",
-        "label": "Intelligence Feeds",
-        "description": "RSS, news, market, social, camera, and briefing pipeline readiness from the Solantir terminal workspace.",
+        "surface_id": "progressive-preview",
+        "label": "Progressive Preview",
+        "description": "Scroll-through snapshots showing each durable stage of the evidence run.",
         "access": "read"
       },
       {
-        "surface_id": "runtime-readiness",
-        "label": "Runtime Readiness",
-        "description": "Solantir scripts, contracts, terminal package, and verification commands Fluxio can supervise.",
+        "surface_id": "proof-and-control",
+        "label": "Proof and Control",
+        "description": "Model routes, traces, hashes, artifacts, evidence checks, and the internal approval boundary.",
         "access": "read"
       }
     ],
     "action_hooks": [
       {
-        "hook_id": "verify-feeds",
-        "label": "Verify feeds",
-        "description": "Run Solantir's non-mutating feed and readiness checks from the NAS workspace.",
+        "hook_id": "check-signal-briefs-health",
+        "label": "Check Signal Briefs health",
+        "description": "Read the local runtime health and source-route declaration without mutating a run.",
         "mutability": "read",
         "risk_level": "low",
         "requires_approval": false,
-        "execution_kind": "command",
-        "execution_command": "npm run typecheck && npm run test:data && npm run test:sidecar && npm run build",
-        "health_url": "local://solantir-terminal/typecheck"
+        "execution_kind": "http",
+        "health_url": "http://127.0.0.1:8025/health"
       },
       {
-        "hook_id": "ack-alert",
-        "label": "Acknowledge alert",
-        "description": "Mark a surfaced alert as acknowledged inside the app.",
+        "hook_id": "approve-brief-internally",
+        "label": "Approve brief internally",
+        "description": "Approve only the selected durable artifact bundle inside Neyvia; no external destination is invoked.",
         "mutability": "write",
         "risk_level": "medium",
         "requires_approval": true
       }
     ],
     "ui_hints": {
-      "category": "operations",
-      "bridgeRole": "intelligence_terminal",
-      "workspaceRoot": "Y:/projects/solantir-mindtower-fusion/Solantir",
-      "runtimeManager": "solantir-feed-and-briefing-manager",
-      "appUrl": "http://127.0.0.1:4173/",
-      "settingsUrl": "http://127.0.0.1:4173/settings.html",
-      "previewCommand": "npm run preview",
+      "category": "intelligence",
+      "bridgeRole": "evidence_briefing",
+      "runtimeManager": "signal-briefs-runtime",
+      "appUrl": "http://127.0.0.1:3025/",
+      "previewCommand": "npm run dev",
       "requiresUserPresent": true,
       "verificationLoop": true,
-      "primarySurfaces": ["RSS", "Live news", "Camera feeds", "Briefing studio", "Watchlists"]
+      "primarySurfaces": ["Source graph", "Progressive preview", "Traces", "Artifacts", "Approval"]
+    }
+  },
+  {
+    "manifest_id": "manifest_neyvia_app_solentir",
+    "schema_version": "neyvia.app-capability/v1",
+    "app_id": "neyvia.app.solentir",
+    "name": "Solentir",
+    "description": "Neyvia-native intelligence programs that supervise Signal Briefs evidence runs, progressive proof, artifacts, model routes, and internal approval.",
+    "bridge": {
+      "transport": "http",
+      "endpoint": "http://127.0.0.1:8035",
+      "healthcheck": "/health",
+      "event_stream": "/api/workspace",
+      "app_subdir": ".",
+      "workspace_root": "C:/Users/paul/projects/neyvia-app-solentir",
+      "source_repository": "https://github.com/bobthecomputer/neyvia-app-solentir",
+      "source_ref": "codex/solentir-native-rebuild",
+      "source_commit": "a9dea968ca85446ef9b0613db8482b8821d5ea36",
+      "nas_project_root": "Y:/projects/neyvia/development/solentir",
+      "verification_commands": [
+        "npm test",
+        "npm run build"
+      ]
+    },
+    "auth": {
+      "mode": "provider_owned_sessions",
+      "scopes": ["program.read", "program.write", "evidence.run", "approval.internal"]
+    },
+    "permissions": ["task.run", "context.read", "applications.invoke:neyvia.app.signal-briefs", "artifact.read", "approval.request"],
+    "tasks": [
+      {
+        "task_id": "supervise-intelligence-program",
+        "label": "Supervise intelligence program",
+        "description": "Create or inspect a durable program, launch its Signal Briefs evidence run, and expose progressive proof through the internal approval boundary.",
+        "requires_approval": false
+      },
+      {
+        "task_id": "approve-program-evidence",
+        "label": "Approve program evidence internally",
+        "description": "Approve the selected durable evidence bundle inside Neyvia without posting, sending, uploading, or changing a release pointer.",
+        "requires_approval": true
+      }
+    ],
+    "context_surfaces": [
+      {
+        "surface_id": "intelligence-programs",
+        "label": "Intelligence Programs",
+        "description": "Durable named programs, objectives, source handles, and active run selection.",
+        "access": "read"
+      },
+      {
+        "surface_id": "evidence-supervision",
+        "label": "Evidence Supervision",
+        "description": "Signal Briefs engine health, run metrics, model routes, and approval boundary.",
+        "access": "read"
+      },
+      {
+        "surface_id": "progressive-proof",
+        "label": "Progressive Proof",
+        "description": "Scroll-through snapshots, traces, hashes, and durable artifacts for the selected run.",
+        "access": "read"
+      }
+    ],
+    "action_hooks": [
+      {
+        "hook_id": "check-solentir-health",
+        "label": "Check Solentir health",
+        "description": "Read native Solentir and evidence-engine readiness without mutating program state.",
+        "mutability": "read",
+        "risk_level": "low",
+        "requires_approval": false,
+        "execution_kind": "http",
+        "health_url": "http://127.0.0.1:8035/health"
+      },
+      {
+        "hook_id": "approve-program-internally",
+        "label": "Approve program evidence internally",
+        "description": "Approve only the selected evidence bundle inside Neyvia; no external destination is invoked.",
+        "mutability": "write",
+        "risk_level": "medium",
+        "requires_approval": true
+      }
+    ],
+    "ui_hints": {
+      "category": "intelligence",
+      "bridgeRole": "intelligence_program_supervisor",
+      "runtimeManager": "solentir-runtime",
+      "appUrl": "http://127.0.0.1:3035/",
+      "previewCommand": "npm run dev",
+      "requiresUserPresent": true,
+      "verificationLoop": true,
+      "dependsOn": ["neyvia.app.signal-briefs"],
+      "primarySurfaces": ["Programs", "Evidence supervision", "Progressive proof", "Artifacts", "Approval"]
     }
   }
 ]

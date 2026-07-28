@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from typing import Iterator
 
+from .runtimes.base import runtime_subprocess_env, runtime_which
 from .subprocess_utils import hidden_windows_subprocess_kwargs
 
 
@@ -651,6 +652,7 @@ def _probe_harness_command(command: str, root: Path) -> tuple[bool, str, str]:
             errors="replace",
             timeout=8,
             check=False,
+            env=runtime_subprocess_env(root),
             **hidden_windows_subprocess_kwargs(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -671,7 +673,12 @@ def build_harness_catalog(root: Path, runtime_statuses: list[dict[str, Any]] | N
     rows: list[dict[str, Any]] = []
     for spec in HARNESS_SPECS:
         status = status_by_id.get(spec.execution_adapter, {})
-        command = str(status.get("command") or shutil.which(spec.command_name) or "")
+        command = str(
+            status.get("command")
+            or runtime_which(spec.command_name, root)
+            or shutil.which(spec.command_name)
+            or ""
+        )
         installed = spec.harness_id == "fluxio-hybrid" or bool(command)
         readiness_detail = ""
         probed_version = ""

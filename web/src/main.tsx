@@ -12,7 +12,7 @@ import { registerFluxioPwa } from "./pwa";
 const rootElement = document.getElementById("root");
 
 if (!rootElement) {
-  throw new Error("Fluxio web root element is missing.");
+  throw new Error("Neyvia web root element is missing.");
 }
 
 createRoot(rootElement).render(
